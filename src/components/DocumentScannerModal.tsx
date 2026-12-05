@@ -5,9 +5,9 @@ import { PotentialCustomer, DictionaryItem, DEFAULT_APPLICANT_CAPACITIES } from 
 import { breakdownArabicName } from "../lib/dictionary";
 import { extractBirthDateFromNationalId, normalizeDigits } from "../lib/fastCustomerParser";
 
-// Client-side image optimizer: downscales large smartphone photos to crisp ~1100px JPEG
-// Cuts upload bytes nearly in half for ultra-fast OpenAI Vision OCR while keeping text razor sharp.
-async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1100, quality = 0.82): Promise<string> {
+// Client-side image optimizer: downscales photos to compact crisp ~840px JPEG
+// Keeps 16:9 ID card captures inside 2 OpenAI Vision tiles (3x fewer vision tokens & ~50% smaller upload).
+async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 840, quality = 0.78): Promise<string> {
   return new Promise((resolve) => {
     const processImg = (img: HTMLImageElement) => {
       try {
@@ -98,9 +98,13 @@ export default function DocumentScannerModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Scanned Images previews (Front + Back captured BEFORE OCR)
+  // Scanned Images previews (Front + Back captured BEFORE showing verify form)
   const [frontImage, setFrontImage] = useState<string | null>(null);
   const [backImage, setBackImage] = useState<string | null>(null);
+
+  // Speculative background OCR promise for front side (runs silently while user flips card to back!)
+  const frontScanIdRef = useRef<number>(0);
+  const frontScanPromiseRef = useRef<Promise<Awaited<ReturnType<typeof scanDocumentWithAI>> | null> | null>(null);
 
   // Loading & Scanning Status
   const [isScanning, setIsScanning] = useState<boolean>(false);
@@ -194,8 +198,8 @@ export default function DocumentScannerModal({
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const rawData = canvas.toDataURL("image/jpeg", 0.9);
-    return await optimizeImageForOcr(rawData, 1100, 0.82);
+    const rawData = canvas.toDataURL("image/jpeg", 0.88);
+    return await optimizeImageForOcr(rawData, 840, 0.78);
   };
 
   // Auto-translate Arabic Name using Dictionary
@@ -209,42 +213,75 @@ export default function DocumentScannerModal({
     } catch {}
   };
 
-  // Batch OCR: Read Front + Back together in ONE single API request
+  // Start silent background OCR on the front photo immediately while user flips the card (zero UI blocking)
+  const startBackgroundFrontScan = (frontBase64: string) => {
+    const scanId = ++frontScanIdRef.current;
+    frontScanPromiseRef.current = scanDocumentWithAI({
+      frontImage: frontBase64,
+      documentType: "national_id_front",
+    })
+      .then((res) => (frontScanIdRef.current === scanId ? res : null))
+      .catch((err) => {
+        console.warn("Background front OCR failed, will retry on final step:", err?.message || err);
+        return null;
+      });
+  };
+
+  // Batch OCR: Merge already-running Front scan with fast Back-only scan in parallel
   const runBatchOcr = async (frontBase64: string, backBase64: string | null) => {
     stopCamera();
     setIsScanning(true);
     setErrorNotice(null);
     setScanMessage(
       backBase64
-        ? "جاري قراءة وجه وظهر البطاقة واستخراج البيانات دفعة واحدة..."
+        ? "جاري قراءة بيانات البطاقة بسرعة..."
         : "جاري قراءة وجه البطاقة واستخراج البيانات..."
     );
 
     try {
-      const res = await scanDocumentWithAI({
-        frontImage: frontBase64,
-        backImage: backBase64 || undefined,
-        documentType: backBase64 ? "national_id_both" : "national_id_front",
-      });
+      const existingFrontPromise = frontScanPromiseRef.current;
+      const frontPromise = existingFrontPromise
+        ? existingFrontPromise.then((res) =>
+            res
+              ? res
+              : scanDocumentWithAI({
+                  frontImage: frontBase64,
+                  documentType: "national_id_front",
+                })
+          )
+        : scanDocumentWithAI({
+            frontImage: frontBase64,
+            documentType: "national_id_front",
+          });
 
-      if (res.extracted) {
-        const ext = res.extracted;
-        if (ext.arabicName) {
-          setArabicName(ext.arabicName);
-          autoTranslateName(ext.arabicName);
-        }
-        if (ext.nationalId) {
-          setNationalId(ext.nationalId);
-        }
-        if (ext.birthDate) {
-          setBirthDate(ext.birthDate);
-        } else if (ext.nationalId && ext.nationalId.length === 14) {
-          const bd = extractBirthDateFromNationalId(ext.nationalId);
-          if (bd) setBirthDate(bd);
-        }
-        if (ext.profession) {
-          setProfession(ext.profession);
-        }
+      const backPromise = backBase64
+        ? scanDocumentWithAI({
+            backImage: backBase64,
+            documentType: "national_id_back",
+          })
+        : Promise.resolve(null);
+
+      const [frontRes, backRes] = await Promise.all([frontPromise, backPromise]);
+      const ext = {
+        ...(frontRes?.extracted || {}),
+        ...(backRes?.extracted?.profession ? { profession: backRes.extracted.profession } : {}),
+      };
+
+      if (ext.arabicName) {
+        setArabicName(ext.arabicName);
+        autoTranslateName(ext.arabicName);
+      }
+      if (ext.nationalId) {
+        setNationalId(ext.nationalId);
+      }
+      if (ext.birthDate) {
+        setBirthDate(ext.birthDate);
+      } else if (ext.nationalId && ext.nationalId.length === 14) {
+        const bd = extractBirthDateFromNationalId(ext.nationalId);
+        if (bd) setBirthDate(bd);
+      }
+      if (ext.profession) {
+        setProfession(ext.profession);
       }
 
       setIdStep("verify");
@@ -259,12 +296,13 @@ export default function DocumentScannerModal({
   };
 
   // Handle a newly captured/selected/pasted image according to current step:
-  // Step 1 (front): save front immediately (NO waiting!) and jump straight to Step 2 (back) while camera stays live.
-  // Step 2 (back): save back and immediately run ONE batch OCR for BOTH images together!
+  // Step 1 (front): save front immediately (NO waiting!), jump to Step 2, and silently pre-read front in background.
+  // Step 2 (back): save back, scan back in parallel with the already-running front scan, and display all fields together!
   const handleImageReceived = async (base64Image: string) => {
     setErrorNotice(null);
     if (idStep === "front") {
       setFrontImage(base64Image);
+      startBackgroundFrontScan(base64Image);
       setIdStep("back");
     } else if (idStep === "back") {
       setBackImage(base64Image);
@@ -273,6 +311,7 @@ export default function DocumentScannerModal({
         await runBatchOcr(front, base64Image);
       } else {
         setFrontImage(base64Image);
+        startBackgroundFrontScan(base64Image);
         setIdStep("back");
       }
     }
@@ -291,7 +330,7 @@ export default function DocumentScannerModal({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const optimizedBase64 = await optimizeImageForOcr(file, 1100, 0.82);
+      const optimizedBase64 = await optimizeImageForOcr(file, 840, 0.78);
       if (optimizedBase64) {
         await handleImageReceived(optimizedBase64);
       }
@@ -313,7 +352,7 @@ export default function DocumentScannerModal({
           const blob = items[i].getAsFile();
           if (blob) {
             e.preventDefault();
-            const optimized = await optimizeImageForOcr(blob, 1100, 0.82);
+            const optimized = await optimizeImageForOcr(blob, 840, 0.78);
             if (optimized) {
               await handleImageReceived(optimized);
             }
@@ -344,6 +383,8 @@ export default function DocumentScannerModal({
   // Reset scanner for fresh start
   const handleReset = () => {
     stopCamera();
+    frontScanIdRef.current++;
+    frontScanPromiseRef.current = null;
     setIdStep("front");
     setFrontImage(null);
     setBackImage(null);
@@ -450,6 +491,8 @@ export default function DocumentScannerModal({
                   <button
                     type="button"
                     onClick={() => {
+                      frontScanIdRef.current++;
+                      frontScanPromiseRef.current = null;
                       setFrontImage(null);
                       setBackImage(null);
                       setIdStep("front");

@@ -641,7 +641,7 @@ export async function scanDocumentWithAI(params: {
   image?: string;
   frontImage?: string;
   backImage?: string;
-  documentType: "national_id_both" | "national_id_front";
+  documentType: "national_id_both" | "national_id_front" | "national_id_back";
 }): Promise<{
   status: string;
   provider?: "openai" | "gemini";
