@@ -644,6 +644,7 @@ export async function scanDocumentWithAI(params: {
   documentType: "national_id_both" | "national_id_front";
 }): Promise<{
   status: string;
+  provider?: "openai" | "gemini";
   extracted: {
     arabicName?: string;
     nationalId?: string;

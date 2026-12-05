@@ -3015,38 +3015,73 @@ app.post("/api/db/settings", async (req, res) => {
 // ========================================================
 
 // 1. AI Document Scanner (Egyptian National ID — Front + Back in a single batch call)
+// Prioritizes OpenAI Vision API (server-side OPENAI_API_KEY) for ultra-fast extraction,
+// with automatic fallback to Gemini Vision if OpenAI is not yet configured or unavailable.
 app.post("/api/ocr/scan-document", async (req, res) => {
-  const { image, frontImage, backImage, documentType } = req.body;
+  const { image, frontImage, backImage, documentType } = req.body || {};
   const primaryImage = frontImage || image;
 
-  if (!primaryImage) {
+  if (!primaryImage || typeof primaryImage !== "string" || !primaryImage.trim()) {
     return res.status(400).json({ error: "لم يتم استلام صورة البطاقة للمسح" });
   }
 
-  const parseDataUrl = (raw: string): { mimeType: string; data: string } => {
+  const ALLOWED_IMAGE_MIMES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
+  const MAX_IMAGE_CHARS = 10_000_000; // ~7.5MB binary safety limit per image
+
+  const parseAndValidateImage = (raw: string): { mimeType: string; data: string } | null => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > MAX_IMAGE_CHARS) {
+      return null;
+    }
+
     let mimeType = "image/jpeg";
-    let data = raw;
-    if (raw.startsWith("data:")) {
-      const parts = raw.split(";base64,");
-      if (parts.length === 2) {
-        mimeType = parts[0].replace("data:", "").split(";")[0] || "image/jpeg";
-        data = parts[1];
+    let data = trimmed;
+
+    if (trimmed.startsWith("data:")) {
+      const match = trimmed.match(/^data:([a-zA-Z0-9.+/-]+);base64,([A-Za-z0-9+/=\s]+)$/);
+      if (!match) {
+        return null;
+      }
+      mimeType = match[1].toLowerCase();
+      data = match[2].replace(/\s+/g, "");
+    } else {
+      data = trimmed.replace(/\s+/g, "");
+      if (!/^[A-Za-z0-9+/=]+$/.test(data)) {
+        return null;
       }
     }
+
+    if (mimeType === "image/jpg") {
+      mimeType = "image/jpeg";
+    }
+    if (!ALLOWED_IMAGE_MIMES.has(mimeType) || !data) {
+      return null;
+    }
+
     return { mimeType, data };
   };
 
-  if (!ai) {
+  const frontParsed = parseAndValidateImage(primaryImage);
+  if (!frontParsed) {
+    return res.status(400).json({ error: "صورة وجه البطاقة غير صالحة أو حجمها كبير جداً (المسموح: JPG / PNG / WebP)." });
+  }
+
+  const hasBack = typeof backImage === "string" && backImage.trim().length > 0;
+  const backParsed = hasBack ? parseAndValidateImage(backImage) : null;
+  if (hasBack && !backParsed) {
+    return res.status(400).json({ error: "صورة ظهر البطاقة غير صالحة أو حجمها كبير جداً (المسموح: JPG / PNG / WebP)." });
+  }
+
+  const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+  const openAiModel = (process.env.OPENAI_OCR_MODEL || "gpt-4o-mini").trim() || "gpt-4o-mini";
+
+  if (!openAiKey && !ai) {
     return res.status(503).json({
-      error: "ميزة التصوير والمسح الذكي تتطلب ضبط GEMINI_API_KEY بالخادم."
+      error: "ميزة قراءة البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم (Settings > Secrets)."
     });
   }
 
   try {
-    const frontParsed = parseDataUrl(primaryImage);
-    const hasBack = typeof backImage === "string" && backImage.trim().length > 0;
-    const backParsed = hasBack ? parseDataUrl(backImage) : null;
-
     let prompt = "";
     if (hasBack) {
       prompt = `أنت نظام ذكي رسمي لاستخراج البيانات من بطاقة الرقم القومي المصرية (الوجه والظهر معاً).
@@ -3068,78 +3103,185 @@ app.post("/api/ocr/scan-document", async (req, res) => {
 - لا تخمّن أي بيانات غير واضحة؛ اترك الحقل فارغاً "" إن لم يكن مقروءاً.`;
     }
 
-    const parts: any[] = [
-      {
-        inlineData: {
-          mimeType: frontParsed.mimeType || "image/jpeg",
-          data: frontParsed.data,
+    let rawText = "";
+    let provider: "openai" | "gemini" = openAiKey ? "openai" : "gemini";
+    let openAiFailureMessage = "";
+
+    // Primary Engine: OpenAI Vision API (gpt-4o-mini by default for lowest latency)
+    if (openAiKey) {
+      const userContent: any[] = [
+        { type: "text", text: prompt },
+        {
+          type: "image_url",
+          image_url: {
+            url: `data:${frontParsed.mimeType};base64,${frontParsed.data}`,
+            detail: "high",
+          },
         },
-      },
-    ];
-    if (backParsed) {
-      parts.push({
-        inlineData: {
-          mimeType: backParsed.mimeType || "image/jpeg",
-          data: backParsed.data,
-        },
-      });
-    }
-    parts.push({ text: prompt });
+      ];
+      if (backParsed) {
+        userContent.push({
+          type: "image_url",
+          image_url: {
+            url: `data:${backParsed.mimeType};base64,${backParsed.data}`,
+            detail: "high",
+          },
+        });
+      }
 
-    const ocrSchema = {
-      type: Type.OBJECT,
-      properties: {
-        arabicName: { type: Type.STRING, description: "Full name in Arabic from the front of the Egyptian National ID" },
-        nationalId: { type: Type.STRING, description: "14-digit Egyptian National ID in Western digits 0-9" },
-        profession: { type: Type.STRING, description: "Profession / occupation in Arabic from the back of the ID (max 32 chars)" },
-      },
-    };
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
+      try {
+        const oaResponse = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${openAiKey}`,
+          },
+          body: JSON.stringify({
+            model: openAiModel,
+            temperature: 0,
+            max_tokens: 250,
+            messages: [
+              {
+                role: "system",
+                content: "You are a high-precision OCR extractor for Egyptian National ID cards. Always return strict JSON matching the schema with zero hallucination.",
+              },
+              {
+                role: "user",
+                content: userContent,
+              },
+            ],
+            response_format: {
+              type: "json_schema",
+              json_schema: {
+                name: "egyptian_national_id_ocr",
+                strict: true,
+                schema: {
+                  type: "object",
+                  properties: {
+                    arabicName: { type: "string" },
+                    nationalId: { type: "string" },
+                    profession: { type: "string" },
+                  },
+                  required: ["arabicName", "nationalId", "profession"],
+                  additionalProperties: false,
+                },
+              },
+            },
+          }),
+          signal: controller.signal,
+        });
 
-    const candidateModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
-    let aiResponse: any = null;
-    let lastError: any = null;
-
-    for (const modelName of candidateModels) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const ocrConfig: any = {
-            responseMimeType: "application/json",
-            responseSchema: ocrSchema,
-          };
-          if (modelName === "gemini-4-hydrogen") {
-            ocrConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        const oaJson: any = await oaResponse.json().catch(() => ({}));
+        if (oaResponse.ok && oaJson?.choices?.[0]?.message?.content) {
+          rawText = String(oaJson.choices[0].message.content);
+          provider = "openai";
+        } else {
+          const oaErrCode = oaJson?.error?.code || oaJson?.error?.type || `HTTP_${oaResponse.status}`;
+          console.warn(`[OCR OpenAI] Failed with status ${oaResponse.status} (${oaErrCode})`);
+          if (oaResponse.status === 401) {
+            openAiFailureMessage = "مفتاح OpenAI API غير صالح، يرجى التحقق من OPENAI_API_KEY في الإعدادات.";
+          } else if (oaResponse.status === 429) {
+            openAiFailureMessage = "تم تجاوز رصيد أو حد استخدام OpenAI API حالياً.";
+          } else {
+            openAiFailureMessage = "تعذر قراءة البطاقة عبر OpenAI حالياً، يرجى المحاولة مجدداً.";
           }
-          aiResponse = await ai.models.generateContent({
-            model: modelName,
-            contents: { parts },
-            config: ocrConfig,
-          });
-          if (aiResponse && aiResponse.text) {
+        }
+      } catch (oaErr: any) {
+        const isAbort = oaErr?.name === "AbortError";
+        console.warn(`[OCR OpenAI] Request error (${isAbort ? "timeout" : oaErr?.message || "network"})`);
+        openAiFailureMessage = isAbort
+          ? "انتهت مهلة الاتصال بخدمة OpenAI، يرجى إعادة المحاولة."
+          : "تعذر الاتصال بخدمة OpenAI حالياً.";
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+
+    // Automatic Fallback: Gemini Vision (only when OpenAI key is missing or OpenAI request failed)
+    if (!rawText && ai) {
+      const parts: any[] = [
+        {
+          inlineData: {
+            mimeType: frontParsed.mimeType || "image/jpeg",
+            data: frontParsed.data,
+          },
+        },
+      ];
+      if (backParsed) {
+        parts.push({
+          inlineData: {
+            mimeType: backParsed.mimeType || "image/jpeg",
+            data: backParsed.data,
+          },
+        });
+      }
+      parts.push({ text: prompt });
+
+      const ocrSchema = {
+        type: Type.OBJECT,
+        properties: {
+          arabicName: { type: Type.STRING, description: "Full name in Arabic from the front of the Egyptian National ID" },
+          nationalId: { type: Type.STRING, description: "14-digit Egyptian National ID in Western digits 0-9" },
+          profession: { type: Type.STRING, description: "Profession / occupation in Arabic from the back of the ID (max 32 chars)" },
+        },
+      };
+
+      const candidateModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+      let aiResponse: any = null;
+      let lastError: any = null;
+
+      for (const modelName of candidateModels) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const ocrConfig: any = {
+              responseMimeType: "application/json",
+              responseSchema: ocrSchema,
+            };
+            if (modelName === "gemini-4-hydrogen") {
+              ocrConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+            }
+            aiResponse = await ai.models.generateContent({
+              model: modelName,
+              contents: { parts },
+              config: ocrConfig,
+            });
+            if (aiResponse && aiResponse.text) {
+              break;
+            }
+          } catch (err: any) {
+            lastError = err;
+            const errMsg = err?.message || JSON.stringify(err);
+            const isTransient = errMsg.includes("503") || errMsg.includes("UNAVAILABLE") || errMsg.includes("429") || errMsg.includes("high demand");
+            if (isTransient && attempt === 0) {
+              console.warn(`[OCR Retry] ${modelName} encountered spike (503/429), retrying in 500ms...`);
+              await new Promise((r) => setTimeout(r, 500));
+              continue;
+            }
+            console.warn(`[OCR Fallback] ${modelName} unavailable, switching to next candidate model...`, err?.message || err);
             break;
           }
-        } catch (err: any) {
-          lastError = err;
-          const errMsg = err?.message || JSON.stringify(err);
-          const isTransient = errMsg.includes("503") || errMsg.includes("UNAVAILABLE") || errMsg.includes("429") || errMsg.includes("high demand");
-          if (isTransient && attempt === 0) {
-            console.warn(`[OCR Retry] ${modelName} encountered spike (503/429), retrying in 500ms...`);
-            await new Promise((r) => setTimeout(r, 500));
-            continue;
-          }
-          console.warn(`[OCR Fallback] ${modelName} unavailable, switching to next candidate model...`, err?.message || err);
+        }
+        if (aiResponse && aiResponse.text) {
           break;
         }
       }
+
       if (aiResponse && aiResponse.text) {
-        break;
+        rawText = aiResponse.text;
+        provider = "gemini";
+      } else if (!openAiFailureMessage) {
+        throw lastError || new Error("تعذر قراءة البطاقة حالياً بسبب ضغط مؤقت على الخدمة، يرجى إعادة المحاولة.");
       }
     }
 
-    if (!aiResponse || !aiResponse.text) {
-      throw lastError || new Error("تعذر قراءة البطاقة حالياً بسبب ضغط مؤقت على الخدمة، يرجى إعادة المحاولة.");
+    if (!rawText) {
+      return res.status(502).json({
+        error: openAiFailureMessage || "تعذر قراءة البطاقة حالياً، يرجى إعادة المحاولة.",
+      });
     }
 
-    const rawText = aiResponse.text || "{}";
     let extracted: any = {};
     try {
       const cleanJson = rawText.replace(/```(?:json)?\n?/gi, "").replace(/```/g, "").trim();
@@ -3180,13 +3322,14 @@ app.post("/api/ocr/scan-document", async (req, res) => {
 
     res.json({
       status: "success",
+      provider,
       extracted,
       documentType: documentType || (hasBack ? "national_id_both" : "national_id_front"),
       message: "تم استخراج بيانات البطاقة (الوجه والظهر) بنجاح دفعة واحدة"
     });
   } catch (err: any) {
-    console.error("AI OCR Document Scanner Error:", err);
-    res.status(500).json({ error: "فشل استخراج البيانات من البطاقة: " + err.message });
+    console.error("AI OCR Document Scanner Error:", err?.message || err);
+    res.status(500).json({ error: "فشل استخراج البيانات من البطاقة، يرجى إعادة المحاولة." });
   }
 });
 

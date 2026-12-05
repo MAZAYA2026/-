@@ -5,9 +5,9 @@ import { PotentialCustomer, DictionaryItem, DEFAULT_APPLICANT_CAPACITIES } from 
 import { breakdownArabicName } from "../lib/dictionary";
 import { extractBirthDateFromNationalId, normalizeDigits } from "../lib/fastCustomerParser";
 
-// Client-side image optimizer: downscales large smartphone photos to crisp ~1400px JPEG
-// Ensures sub-second upload and high-precision OCR accuracy for Egyptian National ID cards.
-async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1400, quality = 0.84): Promise<string> {
+// Client-side image optimizer: downscales large smartphone photos to crisp ~1100px JPEG
+// Cuts upload bytes nearly in half for ultra-fast OpenAI Vision OCR while keeping text razor sharp.
+async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1100, quality = 0.82): Promise<string> {
   return new Promise((resolve) => {
     const processImg = (img: HTMLImageElement) => {
       try {
@@ -195,7 +195,7 @@ export default function DocumentScannerModal({
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const rawData = canvas.toDataURL("image/jpeg", 0.9);
-    return await optimizeImageForOcr(rawData, 1400, 0.85);
+    return await optimizeImageForOcr(rawData, 1100, 0.82);
   };
 
   // Auto-translate Arabic Name using Dictionary
@@ -291,7 +291,7 @@ export default function DocumentScannerModal({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const optimizedBase64 = await optimizeImageForOcr(file, 1400, 0.85);
+      const optimizedBase64 = await optimizeImageForOcr(file, 1100, 0.82);
       if (optimizedBase64) {
         await handleImageReceived(optimizedBase64);
       }
@@ -313,7 +313,7 @@ export default function DocumentScannerModal({
           const blob = items[i].getAsFile();
           if (blob) {
             e.preventDefault();
-            const optimized = await optimizeImageForOcr(blob, 1400, 0.85);
+            const optimized = await optimizeImageForOcr(blob, 1100, 0.82);
             if (optimized) {
               await handleImageReceived(optimized);
             }
