@@ -638,8 +638,10 @@ export async function deletePotentialCustomerOnServer(id: string): Promise<void>
 }
 
 export async function scanDocumentWithAI(params: {
-  image: string; // base64 or data URL
-  documentType: "national_id_front" | "national_id_back" | "birth_certificate";
+  image?: string;
+  frontImage?: string;
+  backImage?: string;
+  documentType: "national_id_both" | "national_id_front";
 }): Promise<{
   status: string;
   extracted: {
@@ -660,7 +662,7 @@ export async function scanDocumentWithAI(params: {
   });
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(errData.error || "فشل مسح وقراءة بيانات المستند بالذكاء الاصطناعي");
+    throw new Error(errData.error || "فشل مسح وقراءة بيانات البطاقة بالذكاء الاصطناعي");
   }
   return response.json();
 }

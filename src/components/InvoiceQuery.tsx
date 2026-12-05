@@ -16,6 +16,7 @@ interface InvoiceQueryProps {
   onInvoiceDeleted: (invoiceId: number) => void;
   onInvoicesLoaded?: (invoices: Invoice[]) => void;
   governmentFines?: GovernmentFine[];
+  onOpenFirstContact?: (preset?: { customerName?: string; phone?: string; topic?: string }) => void;
 }
 
 export default function InvoiceQuery({ 
@@ -26,7 +27,8 @@ export default function InvoiceQuery({
   onInvoiceUpdated, 
   onInvoiceDeleted,
   onInvoicesLoaded,
-  governmentFines = []
+  governmentFines = [],
+  onOpenFirstContact
 }: InvoiceQueryProps) {
   const applicantCapacityOptions = (settings.applicantCapacities && settings.applicantCapacities.length > 0)
     ? settings.applicantCapacities
@@ -364,9 +366,14 @@ export default function InvoiceQuery({
     const cust = inv.customers[custIdx];
     const srv = cust?.services[sIdx];
     const matched = srv ? services.find(s => s.id === srv.serviceId || s.name === srv.serviceId) : undefined;
+    const completedName = matched?.name || srv?.serviceId || "";
     const vars = buildInvoiceTemplateVariables(inv, services, settings, {
       customerName: cust?.arabicName,
-      servicesSummary: matched?.name || srv?.serviceId,
+      servicesSummary: completedName,
+      completedServiceName: completedName,
+      completedAt: srv?.completedAt || new Date().toISOString().split("T")[0],
+      completedCustomerIdx: custIdx,
+      completedServiceIdx: sIdx,
       executionNote: srv?.executionNote || "",
       fullMessage: msg,
     });
@@ -1047,6 +1054,31 @@ export default function InvoiceQuery({
                       </>
                     )}
                   </button>
+
+                  {onOpenFirstContact && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetCustomer =
+                          inv.customers.find((c) => c.phone && c.phone.trim().length > 0) ||
+                          inv.customers[0];
+                        const names =
+                          inv.customers.length > 1
+                            ? inv.customers.map((c) => c.arabicName).join(" و ")
+                            : targetCustomer?.arabicName || "";
+                        onOpenFirstContact({
+                          customerName: names,
+                          phone: targetCustomer?.phone?.trim() || "",
+                          topic: `متابعة الفاتورة رقم #${inv.invoiceId}`,
+                        });
+                      }}
+                      className="border border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100 font-bold font-cairo text-[11px] px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+                      title="مراسلة العميل لأول مرة (بدء محادثة جديدة عبر قالب أول مرة)"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      مراسلة أول مرة
+                    </button>
+                  )}
                 </div>
               </div>
 

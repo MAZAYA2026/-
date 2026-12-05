@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Invoice, Service, AppSettings, Employee, CollectionClosing, DictionaryItem, GovernmentFine, PotentialCustomer } from "./types";
 import { fetchDB, saveDB, updateEmployeesOnServer } from "./lib/api";
+import { countDueUnsentPassportReminders } from "./lib/whatsapp";
 import EmployeeLogin from "./components/EmployeeLogin";
 import InvoiceCreator from "./components/InvoiceCreator";
 import InvoiceQuery from "./components/InvoiceQuery";
@@ -10,6 +11,7 @@ import CollectionPanel from "./components/CollectionPanel";
 import ServicesConfig from "./components/ServicesConfig";
 import SettingsConfig from "./components/SettingsConfig";
 import PotentialCustomersPanel from "./components/PotentialCustomersPanel";
+import FirstContactWhatsAppModal, { FirstContactPreset } from "./components/FirstContactWhatsAppModal";
 import { 
   PlusCircle, 
   Search, 
@@ -24,7 +26,8 @@ import {
   Activity, 
   Flame,
   HelpCircle,
-  Users
+  Users,
+  MessageCircle
 } from "lucide-react";
 
 export default function App() {
@@ -36,14 +39,25 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [closings, setClosings] = useState<CollectionClosing[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const duePassportRemindersCount = useMemo(
+    () => countDueUnsentPassportReminders(invoices, services),
+    [invoices, services]
+  );
   const [dictionary, setDictionary] = useState<DictionaryItem[]>([]);
   const [governmentFines, setGovernmentFines] = useState<GovernmentFine[]>([]);
   const [potentialCustomers, setPotentialCustomers] = useState<PotentialCustomer[]>([]);
   const [customersToCreate, setCustomersToCreate] = useState<PotentialCustomer[] | null>(null);
+  const [isFirstContactOpen, setIsFirstContactOpen] = useState(false);
+  const [firstContactPreset, setFirstContactPreset] = useState<FirstContactPreset | null>(null);
   
   const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "reminders" | "collection" | "services" | "settings" | "prospects">("create");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+
+  const openFirstContactModal = (preset?: FirstContactPreset) => {
+    setFirstContactPreset(preset || null);
+    setIsFirstContactOpen(true);
+  };
 
   // Load the full database on login / mount
   const syncDatabase = async () => {
@@ -229,7 +243,17 @@ export default function App() {
           </div>
 
           {/* Logged Employee Actions */}
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2.5 sm:gap-3.5">
+            <button
+              type="button"
+              onClick={() => openFirstContactModal()}
+              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-extrabold font-cairo flex items-center gap-1.5 shadow-md hover:shadow-emerald-500/20 transition-all cursor-pointer whitespace-nowrap"
+              title="بدء محادثة واتساب مع عميل لأول مرة باستخدام قالب المراسلة الأولى"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>مراسلة عميل لأول مرة</span>
+            </button>
+
             <div className="text-right">
               <div className="text-xs font-bold font-cairo text-slate-300 flex items-center gap-1">
                 <User className="w-3.5 h-3.5 text-amber-500" />
@@ -328,11 +352,11 @@ export default function App() {
           >
             <span className="flex items-center gap-2">
               <Bell className="w-4.5 h-4.5" />
-              التذكيرات والإشعارات
+              التذكيرات والإشعارات (#)
             </span>
-            {invoices.filter(inv => !inv.notificationSent).length > 0 && (
+            {duePassportRemindersCount > 0 && (
               <span className="bg-rose-500 text-white text-[9px] px-1.5 py-0.5 rounded-full font-mono font-bold">
-                {invoices.filter(inv => !inv.notificationSent).length}
+                {duePassportRemindersCount}
               </span>
             )}
           </button>
@@ -412,6 +436,7 @@ export default function App() {
               onInvoiceDeleted={handleInvoiceDeleted} 
               onInvoicesLoaded={(loadedInvoices) => setInvoices(loadedInvoices)}
               governmentFines={governmentFines}
+              onOpenFirstContact={openFirstContactModal}
             />
           )}
 
@@ -431,6 +456,7 @@ export default function App() {
           {activeTab === "reminders" && (
             <NotificationsPanel 
               invoices={invoices} 
+              services={services}
               settings={settings || { officeName: "مكتب مزايا للجوازات", phone: "", deliveryTerms: "" }} 
               onInvoiceUpdated={handleInvoiceUpdated} 
             />
@@ -517,11 +543,34 @@ export default function App() {
               }}
               dictionary={dictionary}
               settings={settings || undefined}
+              onOpenFirstContact={openFirstContactModal}
             />
           )}
         </main>
 
       </div>
+
+      {/* First-Time Customer Contact Modal (Start Conversation via Mojeeb Template) */}
+      <FirstContactWhatsAppModal
+        isOpen={isFirstContactOpen}
+        onClose={() => setIsFirstContactOpen(false)}
+        settings={
+          settings || {
+            headerText: "مكتب مزايا للجوازات",
+            footerText: "",
+            welcomeMessage: "",
+            readyMessage: "",
+            deliveryMessage: "",
+          }
+        }
+        activeEmployee={activeEmployee}
+        preset={firstContactPreset}
+        onOpenSettings={
+          activeEmployee.role === "admin"
+            ? () => setActiveTab("settings")
+            : undefined
+        }
+      />
 
     </div>
   );

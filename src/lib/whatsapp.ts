@@ -1,4 +1,4 @@
-import { Invoice, Service, AppSettings, MojeebTemplateConfig, MojeebTemplateScenario } from "../types";
+import { Invoice, InvoiceStatus, Service, AppSettings, MojeebTemplateConfig, MojeebTemplateScenario } from "../types";
 import { getArabicDayName, recalculateCustomerServicesDeliveryDates, formatArabicInvoiceDateTime } from "./businessDays";
 import { sendWhatsAppViaMojeeb, sendWhatsAppTemplateViaMojeeb, MojeebSendResponse, MojeebTemplateButtonInput } from "./api";
 
@@ -293,6 +293,205 @@ _{الترويسة_الفرعية}_
 📍 {اسم_المكتب}
 📞 للاستفسار والمتابعة: {هاتف_التواصل}`;
 
+export const DEFAULT_REMINDER_MESSAGE = `⏰ *{اسم_المكتب}*
+_{الترويسة_الفرعية}_
+
+────────────────────────────
+
+عزيزنا {اسم_العميل}،
+نذكّركم بموعد استلام معاملتكم الخاصة بالفاتورة رقم #{رقم_الفاتورة} ✨
+
+📋 *الخدمات المستحقة:* {الخدمات_المستحقة}
+📅 *موعد التسليم:* {تاريخ_الموعد} ({حالة_الموعد})
+📌 *تعليمات الاستلام:* {تعليمات_التسليم}
+
+برجاء إحضار أصل الفاتورة الحرارية وبطاقة الرقم القومي سارية عند الاستلام.
+
+────────────────────────────
+
+📍 {اسم_المكتب}
+📞 للاستفسار والمتابعة: {هاتف_التواصل}`;
+
+/**
+ * Number of days before a passport (#) delivery date when reminders become due
+ * so the customer has enough time to prepare.
+ */
+export const PASSPORT_REMINDER_ADVANCE_DAYS = 2;
+
+/**
+ * Formats a local calendar date (with optional day offset) as YYYY-MM-DD
+ * to avoid UTC timezone off-by-one shifts.
+ */
+export function getLocalDateString(offsetDays = 0): string {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + offsetDays);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Resolves a service's display name from the catalog (falling back to serviceId).
+ */
+export function resolveServiceDisplayName(serviceId: string, services: Service[]): string {
+  const matched = services.find((srv) => srv.id === serviceId || srv.name === serviceId);
+  return (matched?.name || serviceId || "").trim();
+}
+
+/**
+ * Counts unsent reminder records strictly for non-delivered passport services
+ * (starting with #) whose delivery date is within the advance notice window
+ * (default: 2 days before delivery, plus tomorrow, today, and overdue).
+ */
+export function countDueUnsentPassportReminders(
+  invoices: Invoice[],
+  services: Service[],
+  advanceDays: number = PASSPORT_REMINDER_ADVANCE_DAYS
+): number {
+  const cutoffDateStr = getLocalDateString(advanceDays);
+  let count = 0;
+
+  invoices.forEach((inv) => {
+    if (inv.status === InvoiceStatus.DELIVERED || inv.notificationSent) return;
+    inv.customers.forEach((cust) => {
+      const hasDuePassport = cust.services.some((s) => {
+        if (!s.deliveryDate) return false;
+        const serviceName = resolveServiceDisplayName(s.serviceId, services);
+        return isPassportServiceName(serviceName) && s.deliveryDate <= cutoffDateStr;
+      });
+      if (hasDuePassport) count += 1;
+    });
+  });
+
+  return count;
+}
+
+/**
+ * Computes a clean Arabic status label for a delivery reminder date relative to today.
+ */
+export function computeReminderStatusLabel(deliveryDate?: string): string {
+  const raw = (deliveryDate || "").trim();
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return "موعد التسليم المحدد";
+  const todayStr = getLocalDateString(0);
+  const todayDate = new Date(`${todayStr}T00:00:00`);
+  const targetDate = new Date(`${raw}T00:00:00`);
+  const diffDays = Math.round((targetDate.getTime() - todayDate.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays === 0) return "يستحق الاستلام اليوم";
+  if (diffDays === 1) return "يستحق الاستلام غداً";
+  if (diffDays === 2) return "متبقي يومان على الموعد";
+  if (diffDays > 2) return `متبقي ${diffDays} أيام على الموعد`;
+  if (diffDays === -1) return "متأخر بيوم واحد عن الموعد";
+  if (diffDays === -2) return "متأخر بيومين عن الموعد";
+  return `متأخر بـ ${Math.abs(diffDays)} أيام عن الموعد`;
+}
+
+/**
+ * Generates a formatted WhatsApp delivery date reminder message.
+ */
+export function generateWhatsAppReminderMessage(params: {
+  invoice: Invoice;
+  customerName: string;
+  servicesDue: string[];
+  deliveryDate: string;
+  services: Service[];
+  settings: AppSettings;
+}): string {
+  const { invoice, customerName, servicesDue, deliveryDate, services, settings } = params;
+  const template = settings.reminderMessage?.trim() || DEFAULT_REMINDER_MESSAGE;
+  const vars = buildInvoiceTemplateVariables(invoice, services, settings, {
+    customerName,
+    servicesSummary: servicesDue.map((s) => s.replace(/^#+\s*/, "").trim() || s).join(" + "),
+    dueServicesSummary: servicesDue.map((s) => s.replace(/^#+\s*/, "").trim() || s).join(" + "),
+    deliveryDate,
+  });
+
+  let msg = applyTemplateVariables(template, {
+    ...vars,
+    "{فاصل}": WHATSAPP_DIVIDER,
+  });
+  msg = msg.replace(/\n{3,}/g, "\n\n").trim();
+  return msg;
+}
+
+export const DEFAULT_FIRST_CONTACT_MESSAGE = `👋 مرحباً أ/ {اسم_العميل}،
+معكم *{اسم_المكتب}*
+_{الترويسة_الفرعية}_
+
+نود التواصل معكم بخصوص: {موضوع_المراسلة}.
+يُرجى الرد على هذه الرسالة لفتح المحادثة والمتابعة معكم فوراً ✨
+
+📞 للاستفسار والمتابعة: {هاتف_التواصل}`;
+
+/**
+ * Generates a first-time conversation starter WhatsApp message (no invoice required).
+ */
+export function generateFirstContactWhatsAppMessage(params: {
+  customerName?: string;
+  topic?: string;
+  employeeName?: string;
+  settings: AppSettings;
+}): string {
+  const { settings } = params;
+  const template = settings.firstContactMessage?.trim() || DEFAULT_FIRST_CONTACT_MESSAGE;
+  const header = (settings.headerText || "مكتب مزايا للجوازات").trim();
+  const subHeader = (settings.subHeaderText !== undefined ? settings.subHeaderText : "جوازات طنطا والمعاملات الحكومية").trim();
+  const contact = (settings.contactPhone || "").trim();
+  const customerName = params.customerName?.trim() || "عميلنا العزيز";
+  const topic = params.topic?.trim() || "متابعة طلبكم وخدماتنا بالمكتب";
+  const employeeName = params.employeeName?.trim() || "فريق خدمة العملاء";
+  const todayFormatted = formatArabicInvoiceDateTime(new Date());
+
+  let msg = template
+    .replace(/{اسم_المكتب}/g, header)
+    .replace(/{الترويسة_الفرعية}/g, subHeader)
+    .replace(/{اسم_العميل}/g, customerName)
+    .replace(/{الاسم}/g, customerName)
+    .replace(/{موضوع_المراسلة}/g, topic)
+    .replace(/{الموظف}/g, employeeName)
+    .replace(/{تاريخ_اليوم}/g, todayFormatted)
+    .replace(/{هاتف_التواصل}/g, contact || "-")
+    .replace(/{رقم_التواصل}/g, contact || "-")
+    .replace(/{فاصل}/g, WHATSAPP_DIVIDER);
+
+  msg = msg.replace(/\n{3,}/g, "\n\n").trim();
+  return msg;
+}
+
+/**
+ * Builds template variable mappings for first-time conversation starter messages (no invoice required).
+ */
+export function buildFirstContactTemplateVariables(params: {
+  customerName?: string;
+  topic?: string;
+  employeeName?: string;
+  settings: AppSettings;
+  fullMessage?: string;
+}): Record<string, string> {
+  const { settings } = params;
+  const header = (settings.headerText || "مكتب مزايا للجوازات").trim();
+  const subHeader = (settings.subHeaderText !== undefined ? settings.subHeaderText : "جوازات طنطا والمعاملات الحكومية").trim();
+  const contact = (settings.contactPhone || "").trim();
+  const customerName = params.customerName?.trim() || "عميلنا العزيز";
+  const topic = params.topic?.trim() || "متابعة طلبكم وخدماتنا بالمكتب";
+  const employeeName = params.employeeName?.trim() || "فريق خدمة العملاء";
+  const todayFormatted = formatArabicInvoiceDateTime(new Date());
+
+  return {
+    "{اسم_العميل}": customerName,
+    "{الاسم}": customerName,
+    "{اسم_المكتب}": header,
+    "{الترويسة_الفرعية}": subHeader,
+    "{موضوع_المراسلة}": topic,
+    "{الموظف}": employeeName,
+    "{تاريخ_اليوم}": todayFormatted,
+    "{هاتف_التواصل}": contact || "-",
+    "{رقم_التواصل}": contact || "-",
+    "{الرسالة_الكاملة}": params.fullMessage || "-",
+  };
+}
+
 /**
  * Generates a WhatsApp notification for partial service execution.
  */
@@ -317,16 +516,23 @@ export function generateWhatsAppPartialReadyMessage(
   const completionDateText = targetService?.completedAt ? `📅 موعد الانتهاء: ${targetService.completedAt}` : "";
   const executionNoteText = targetService?.executionNote?.trim() ? `📝 ملاحظة الإنجاز: ${targetService.executionNote.trim()}` : "";
 
-  // Collect other uncompleted services across all customers in the invoice
+  // Collect completed & remaining services across all customers in the invoice
   const remainingServicesList: string[] = [];
+  const completedServicesList: string[] = [];
+  let totalServicesCount = 0;
+  let completedServicesCount = 0;
+
   inv.customers.forEach((c, cI) => {
     c.services.forEach((s, sI) => {
-      // Skip the currently completed service
-      if (cI === custIdx && sI === sIdx) return;
-      if (!s.completed) {
-        const m = services.find(srv => srv.id === s.serviceId || srv.name === s.serviceId);
-        const name = m?.name || s.serviceId;
-        const prefix = inv.customers.length > 1 ? `[${c.arabicName}] ` : "";
+      totalServicesCount += 1;
+      const m = services.find(srv => srv.id === s.serviceId || srv.name === s.serviceId);
+      const name = m?.name || s.serviceId;
+      const prefix = inv.customers.length > 1 ? `[${c.arabicName}] ` : "";
+      const isThisCompleted = (cI === custIdx && sI === sIdx) || Boolean(s.completed);
+      if (isThisCompleted) {
+        completedServicesCount += 1;
+        completedServicesList.push(`• ${prefix}${name}`);
+      } else {
         remainingServicesList.push(`• ${prefix}${name}`);
       }
     });
@@ -334,7 +540,13 @@ export function generateWhatsAppPartialReadyMessage(
 
   const remainingText = remainingServicesList.length > 0
     ? remainingServicesList.join("\n")
-    : "• جاري فحص وإنهاء الإجراءات المتبقية";
+    : "• تم إنجاز كافة خدمات الفاتورة";
+  const completedText = completedServicesList.length > 0
+    ? completedServicesList.join("\n")
+    : `• ${serviceName}`;
+  const progressText = totalServicesCount > 0
+    ? `${completedServicesCount} من ${totalServicesCount}`
+    : "1 من 1";
 
   let msg = template
     .replace(/{اسم_المكتب}/g, header)
@@ -345,6 +557,8 @@ export function generateWhatsAppPartialReadyMessage(
     .replace(/{تاريخ_الانجاز}/g, completionDateText)
     .replace(/{ملاحظة_التنفيذ}/g, executionNoteText)
     .replace(/{الخدمات_المتبقية}/g, remainingText)
+    .replace(/{الخدمات_المنجزة}/g, completedText)
+    .replace(/{نسبة_الانجاز}/g, progressText)
     .replace(/{هاتف_التواصل}/g, contact)
     .replace(/{رقم_التواصل}/g, contact)
     .replace(/{فاصل}/g, WHATSAPP_DIVIDER);
@@ -631,6 +845,16 @@ export function getWhatsAppUrl(phone: string, text: string): string {
   return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
 }
 
+export const RECOMMENDED_FIRST_CONTACT_META_TEMPLATE_TEXT = `مرحباً أ/ {{1}}، معكم {{2}}.
+نود التواصل معكم بخصوص {{3}}.
+يُرجى الرد على هذه الرسالة لفتح المحادثة والمتابعة معكم فوراً.`;
+
+export const RECOMMENDED_FIRST_CONTACT_META_TEMPLATE_PARAMS: { key: string; value: string }[] = [
+  { key: "1", value: "{اسم_العميل}" },
+  { key: "2", value: "{اسم_المكتب}" },
+  { key: "3", value: "{موضوع_المراسلة}" },
+];
+
 export const RECOMMENDED_UNIFIED_META_TEMPLATE_TEXT = `مرحباً أ/ {{1}}، تم تسجيل فاتورتك رقم #{{2}} لدى {{3}}.
 📋 تفاصيل المعاملة: {{4}}
 📅 موعد الاستلام المتوقع: {{5}}
@@ -646,11 +870,52 @@ export const RECOMMENDED_UNIFIED_META_TEMPLATE_PARAMS: { key: string; value: str
   { key: "6", value: "{السعر}" },
 ];
 
+export const RECOMMENDED_PARTIAL_READY_META_TEMPLATE_TEXT = `مرحباً أ/ {{1}}، نفيدكم بأنه تم إنجاز خدمة ({{2}}) من فاتورتكم رقم #{{3}} لدى {{4}} بتاريخ {{5}}.
+⏳ الخدمات المتبقية قيد التنفيذ: {{6}}.
+📝 ملاحظة: {{7}}.
+سنقوم بإشعاركم فور الانتهاء من باقي المعاملات.`;
+
+export const RECOMMENDED_PARTIAL_READY_META_TEMPLATE_PARAMS: { key: string; value: string }[] = [
+  { key: "1", value: "{اسم_العميل}" },
+  { key: "2", value: "{الخدمة_المنجزة}" },
+  { key: "3", value: "{رقم_الفاتورة}" },
+  { key: "4", value: "{اسم_المكتب}" },
+  { key: "5", value: "{تاريخ_الانجاز}" },
+  { key: "6", value: "{الخدمات_المتبقية}" },
+  { key: "7", value: "{ملاحظة_التنفيذ}" },
+];
+
+export const RECOMMENDED_REMINDER_META_TEMPLATE_TEXT = `مرحباً أ/ {{1}}، نذكّركم بموعد استلام معاملتكم ({{2}}) الخاصة بالفاتورة رقم #{{3}} لدى {{4}}.
+📅 موعد التسليم: {{5}} ({{6}}).
+📋 تعليمات الاستلام: {{7}}.
+للاستفسار يُرجى الرد على هذه الرسالة.`;
+
+export const RECOMMENDED_REMINDER_META_TEMPLATE_PARAMS: { key: string; value: string }[] = [
+  { key: "1", value: "{اسم_العميل}" },
+  { key: "2", value: "{الخدمات_المستحقة}" },
+  { key: "3", value: "{رقم_الفاتورة}" },
+  { key: "4", value: "{اسم_المكتب}" },
+  { key: "5", value: "{تاريخ_الموعد}" },
+  { key: "6", value: "{حالة_الموعد}" },
+  { key: "7", value: "{تعليمات_التسليم}" },
+];
+
 export const MOJEEB_TEMPLATE_PLACEHOLDERS: { token: string; label: string }[] = [
+  { token: "{موضوع_المراسلة}", label: "💬 موضوع بدء المحادثة (أول مرة)" },
   { token: "{تفاصيل_المعاملة_المختصرة}", label: "⭐ تفاصيل المعاملة الموحدة (الخدمات + الجوازات + تعليمات التسليم)" },
   { token: "{اسم_العميل}", label: "اسم العميل" },
   { token: "{رقم_الفاتورة}", label: "رقم الفاتورة" },
-  { token: "{الخدمات}", label: "الخدمات فقط" },
+  { token: "{الخدمة_المنجزة}", label: "✅ الخدمة المنجزة (إشعار جزئي)" },
+  { token: "{تاريخ_الانجاز}", label: "📅 تاريخ إنجاز الخدمة (إشعار جزئي)" },
+  { token: "{الخدمات_المتبقية}", label: "⏳ الخدمات المتبقية قيد التنفيذ (إشعار جزئي)" },
+  { token: "{الخدمات_المنجزة}", label: "📋 جميع الخدمات المنجزة حتى الآن" },
+  { token: "{نسبة_الانجاز}", label: "📊 عدد الخدمات المنجزة (مثال: 1 من 3)" },
+  { token: "{ملاحظة_التنفيذ}", label: "📝 ملاحظة التنفيذ (إشعار جزئي)" },
+  { token: "{تاريخ_الموعد}", label: "⏰ تاريخ موعد التسليم (تذكير موعد)" },
+  { token: "{يوم_الموعد}", label: "🗓️ يوم الموعد بالعربي (تذكير موعد)" },
+  { token: "{حالة_الموعد}", label: "🔔 حالة الموعد: اليوم/غداً/متبقي/متأخر (تذكير موعد)" },
+  { token: "{الخدمات_المستحقة}", label: "📌 الخدمات المستحقة في هذا الموعد (تذكير موعد)" },
+  { token: "{الخدمات}", label: "كل الخدمات بالفاتورة" },
   { token: "{تعليمات_التسليم}", label: "تعليمات تسليم الخدمة" },
   { token: "{موعد_التسليم}", label: "موعد التسليم" },
   { token: "{السعر}", label: "الإجمالي" },
@@ -663,7 +928,6 @@ export const MOJEEB_TEMPLATE_PLACEHOLDERS: { token: string; label: string }[] = 
   { token: "{هاتف_التواصل}", label: "هاتف المكتب" },
   { token: "{تاريخ_اليوم}", label: "تاريخ ووقت الفاتورة (يوم/تاريخ/وقت)" },
   { token: "{الموظف}", label: "الموظف" },
-  { token: "{ملاحظة_التنفيذ}", label: "ملاحظة التنفيذ" },
 ];
 
 /**
@@ -806,6 +1070,13 @@ export function buildInvoiceTemplateVariables(
     deliveryDate?: string;
     executionNote?: string;
     fullMessage?: string;
+    completedServiceName?: string;
+    completedAt?: string;
+    remainingServices?: string;
+    completedCustomerIdx?: number;
+    completedServiceIdx?: number;
+    dueServicesSummary?: string;
+    reminderStatusLabel?: string;
   }
 ): Record<string, string> {
   const header = (settings.headerText || "مكتب مزايا للجوازات").trim();
@@ -817,14 +1088,21 @@ export function buildInvoiceTemplateVariables(
 
   const allDeliveryDates: string[] = [];
   const allServicesSummary: string[] = [];
+  const completedServicesSummary: string[] = [];
+  const remainingServicesSummary: string[] = [];
+  let totalServicesCount = 0;
+  let lastCompletedName = "";
+  let lastCompletedDate = "";
+
   const englishNames: string[] = [];
   const professions: string[] = [];
   const capacities: string[] = [];
   const nationalIds: string[] = [];
   const uniqueDeliveryInstructions: string[] = [];
   const seenInstr = new Set<string>();
+  const isMultiCustomer = (inv.customers || []).length > 1;
 
-  (inv.customers || []).forEach((cust) => {
+  (inv.customers || []).forEach((cust, cIdx) => {
     if (cust.englishName?.trim()) englishNames.push(cust.englishName.trim());
     if (cust.profession?.trim()) professions.push(cust.profession.trim());
     if (cust.applicantCapacity?.trim()) capacities.push(cust.applicantCapacity.trim());
@@ -837,11 +1115,29 @@ export function buildInvoiceTemplateVariables(
       customHolidays,
       includeSaturday
     );
-    seqServices.forEach((s) => {
+    seqServices.forEach((s, sIdx) => {
+      totalServicesCount += 1;
       const matched = services.find((srv) => srv.id === s.serviceId || srv.name === s.serviceId);
       const rawName = matched?.name || s.serviceId;
       const srvName = rawName.replace(/^#+\s*/, "").trim() || rawName;
-      allServicesSummary.push(s.quantity > 1 ? `${srvName} (×${s.quantity})` : srvName);
+      const labelWithQty = s.quantity > 1 ? `${srvName} (×${s.quantity})` : srvName;
+      allServicesSummary.push(labelWithQty);
+
+      const custPrefix = isMultiCustomer ? `${cust.arabicName}: ` : "";
+      const isTargetedService =
+        extra?.completedCustomerIdx !== undefined &&
+        extra?.completedServiceIdx !== undefined &&
+        cIdx === extra.completedCustomerIdx &&
+        sIdx === extra.completedServiceIdx;
+
+      if (isTargetedService || s.completed) {
+        completedServicesSummary.push(`${custPrefix}${labelWithQty}`);
+        lastCompletedName = srvName;
+        if (s.completedAt) lastCompletedDate = s.completedAt;
+      } else {
+        remainingServicesSummary.push(`${custPrefix}${labelWithQty}`);
+      }
+
       if (s.deliveryDate && !allDeliveryDates.includes(s.deliveryDate)) {
         allDeliveryDates.push(s.deliveryDate);
       }
@@ -858,6 +1154,36 @@ export function buildInvoiceTemplateVariables(
   const formattedDelivery = maxDeliveryDate
     ? `${maxDayName ? maxDayName + " " : ""}${maxDeliveryDate}`
     : "حسب جهة الإصدار";
+  const reminderStatusText = extra?.reminderStatusLabel?.trim() || computeReminderStatusLabel(maxDeliveryDate);
+  const dueServicesText = extra?.dueServicesSummary?.trim() || extra?.servicesSummary?.trim() || allServicesSummary.join(" + ") || "-";
+
+  const rawCompletedDate = (extra?.completedAt || lastCompletedDate || "").trim();
+  const completedDayName = rawCompletedDate && /^\d{4}-\d{2}-\d{2}$/.test(rawCompletedDate)
+    ? getArabicDayName(rawCompletedDate)
+    : "";
+  const formattedCompletedDate = rawCompletedDate
+    ? `${completedDayName ? completedDayName + " " : ""}${rawCompletedDate}`
+    : formatArabicInvoiceDateTime(new Date());
+
+  const resolvedCompletedService = (extra?.completedServiceName || lastCompletedName || extra?.servicesSummary || "")
+    .replace(/^#+\s*/, "")
+    .trim() || "-";
+
+  const resolvedRemainingServices =
+    extra?.remainingServices?.trim() ||
+    (remainingServicesSummary.length > 0
+      ? remainingServicesSummary.join(" + ")
+      : "تم إنجاز كافة الخدمات");
+
+  const resolvedCompletedServicesAll =
+    completedServicesSummary.length > 0
+      ? completedServicesSummary.join(" + ")
+      : resolvedCompletedService;
+
+  const progressSummary =
+    totalServicesCount > 0
+      ? `${completedServicesSummary.length} من ${totalServicesCount}`
+      : "-";
 
   const customerNames = extra?.customerName || (
     inv.customers.length > 1
@@ -886,8 +1212,17 @@ export function buildInvoiceTemplateVariables(
     "{تاريخ_الفاتورة}": invoiceDateFormatted,
     "{الموظف}": inv.employeeName || "-",
     "{حالة_الفاتورة}": statusText,
+    "{الخدمة_المنجزة}": resolvedCompletedService,
+    "{تاريخ_الانجاز}": formattedCompletedDate,
+    "{الخدمات_المتبقية}": resolvedRemainingServices,
+    "{الخدمات_المنجزة}": resolvedCompletedServicesAll,
+    "{نسبة_الانجاز}": progressSummary,
+    "{تاريخ_الموعد}": formattedDelivery,
+    "{يوم_الموعد}": maxDayName || "-",
+    "{حالة_الموعد}": reminderStatusText,
+    "{الخدمات_المستحقة}": dueServicesText,
     "{الخدمات}": extra?.servicesSummary || allServicesSummary.join(" + ") || "-",
-    "{تعليمات_التسليم}": uniqueDeliveryInstructions.join(" | ") || "-",
+    "{تعليمات_التسليم}": uniqueDeliveryInstructions.join(" | ") || "برجاء إحضار أصل الفاتورة والبطاقة الشخصية سارية",
     "{موعد_التسليم}": formattedDelivery,
     "{السعر}": `${Number(inv.totalAmount || 0).toFixed(2)} ج.م`,
     "{رقم_الارشيف}": inv.archiveDrawer || "درج الحفظ المخصص",
@@ -897,7 +1232,7 @@ export function buildInvoiceTemplateVariables(
     "{المهنة}": professions.join(" | ") || "-",
     "{صفة_مقدم_الطلب}": capacities.join(" | ") || "-",
     "{الرقم_القومي}": nationalIds.join(" | ") || "-",
-    "{ملاحظة_التنفيذ}": extra?.executionNote || "-",
+    "{ملاحظة_التنفيذ}": extra?.executionNote?.trim() || "جاري استكمال باقي المعاملات",
     "{الرسالة_الكاملة}": extra?.fullMessage || "-",
   };
 }

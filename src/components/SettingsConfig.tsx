@@ -65,10 +65,18 @@ import {
 
 import { GovernmentFine } from "../types";
 import {
+  DEFAULT_FIRST_CONTACT_MESSAGE,
   DEFAULT_READY_PASSPORT_MESSAGE,
   DEFAULT_READY_GENERAL_MESSAGE,
   DEFAULT_PARTIAL_READY_MESSAGE,
+  DEFAULT_REMINDER_MESSAGE,
   MOJEEB_TEMPLATE_PLACEHOLDERS,
+  RECOMMENDED_FIRST_CONTACT_META_TEMPLATE_TEXT,
+  RECOMMENDED_FIRST_CONTACT_META_TEMPLATE_PARAMS,
+  RECOMMENDED_PARTIAL_READY_META_TEMPLATE_TEXT,
+  RECOMMENDED_PARTIAL_READY_META_TEMPLATE_PARAMS,
+  RECOMMENDED_REMINDER_META_TEMPLATE_TEXT,
+  RECOMMENDED_REMINDER_META_TEMPLATE_PARAMS,
   RECOMMENDED_UNIFIED_META_TEMPLATE_TEXT,
   RECOMMENDED_UNIFIED_META_TEMPLATE_PARAMS,
   resolveMojeebTemplatePayload
@@ -106,10 +114,12 @@ export default function SettingsConfig({
   const [headerText, setHeaderText] = useState(settings.headerText || "مكتب مزايا للجوازات والمعاملات");
   const [subHeaderText, setSubHeaderText] = useState(settings.subHeaderText ?? "جوازات طنطا والمعاملات الحكومية");
   const [contactPhone, setContactPhone] = useState(settings.contactPhone || "01020304050");
+  const [firstContactMessage, setFirstContactMessage] = useState(settings.firstContactMessage || DEFAULT_FIRST_CONTACT_MESSAGE);
   const [welcomeMessage, setWelcomeMessage] = useState(settings.welcomeMessage || "");
   const [readyMessage, setReadyMessage] = useState(settings.readyMessage || DEFAULT_READY_GENERAL_MESSAGE);
   const [readyPassportMessage, setReadyPassportMessage] = useState(settings.readyPassportMessage || DEFAULT_READY_PASSPORT_MESSAGE);
   const [partialReadyMessage, setPartialReadyMessage] = useState(settings.partialReadyMessage || DEFAULT_PARTIAL_READY_MESSAGE);
+  const [reminderMessage, setReminderMessage] = useState(settings.reminderMessage || DEFAULT_REMINDER_MESSAGE);
   const [deliveryMessage, setDeliveryMessage] = useState(settings.deliveryMessage || "");
   const [googleSheetUrl, setGoogleSheetUrl] = useState(settings.googleSheetUrl || "");
   const [googleSheetWebhookUrl, setGoogleSheetWebhookUrl] = useState(settings.googleSheetWebhookUrl || settings.googleSheetUrl || "");
@@ -118,7 +128,7 @@ export default function SettingsConfig({
   const [mojeebAgentId, setMojeebAgentId] = useState(settings.mojeebAgentId || "");
   const [mojeebFromPhone, setMojeebFromPhone] = useState(settings.mojeebFromPhone || "");
   const [mojeebTemplates, setMojeebTemplates] = useState<MojeebTemplatesSettings>(settings.mojeebTemplates || {});
-  const [activeMojeebScenario, setActiveMojeebScenario] = useState<MojeebTemplateScenario>("welcome");
+  const [activeMojeebScenario, setActiveMojeebScenario] = useState<MojeebTemplateScenario>("firstContact");
   const [mojeebTestSendKind, setMojeebTestSendKind] = useState<"template" | "text">("template");
   const [mojeebTestMode, setMojeebTestMode] = useState<"phone" | "username">("phone");
   const [mojeebTestRecipient, setMojeebTestRecipient] = useState("");
@@ -126,12 +136,21 @@ export default function SettingsConfig({
   const [mojeebTestLoading, setMojeebTestLoading] = useState(false);
   const [mojeebTestFeedback, setMojeebTestFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [copiedUnifiedMetaTemplate, setCopiedUnifiedMetaTemplate] = useState(false);
+  const [copiedFirstContactMetaTemplate, setCopiedFirstContactMetaTemplate] = useState(false);
+  const [copiedPartialReadyMetaTemplate, setCopiedPartialReadyMetaTemplate] = useState(false);
+  const [copiedReminderMetaTemplate, setCopiedReminderMetaTemplate] = useState(false);
 
   useEffect(() => {
     setMojeebAgentId(settings.mojeebAgentId || "");
     setMojeebFromPhone(settings.mojeebFromPhone || "");
     setMojeebTemplates(settings.mojeebTemplates || {});
-  }, [settings.mojeebAgentId, settings.mojeebFromPhone, settings.mojeebTemplates]);
+    if (settings.firstContactMessage !== undefined) {
+      setFirstContactMessage(settings.firstContactMessage || DEFAULT_FIRST_CONTACT_MESSAGE);
+    }
+    if (settings.reminderMessage !== undefined) {
+      setReminderMessage(settings.reminderMessage || DEFAULT_REMINDER_MESSAGE);
+    }
+  }, [settings.mojeebAgentId, settings.mojeebFromPhone, settings.mojeebTemplates, settings.firstContactMessage, settings.reminderMessage]);
 
   const getScenarioTemplate = (scenario: MojeebTemplateScenario): MojeebTemplateConfig => {
     const existing = mojeebTemplates[scenario];
@@ -256,10 +275,12 @@ export default function SettingsConfig({
         headerText: headerText.trim(),
         subHeaderText: subHeaderText.trim(),
         contactPhone: contactPhone.trim(),
+        firstContactMessage: firstContactMessage.trim(),
         welcomeMessage: welcomeMessage.trim(),
         readyMessage: readyMessage.trim(),
         readyPassportMessage: readyPassportMessage.trim(),
         partialReadyMessage: partialReadyMessage.trim(),
+        reminderMessage: reminderMessage.trim(),
         deliveryMessage: deliveryMessage.trim(),
         googleSheetUrl: googleSheetUrl.trim(),
         googleSheetWebhookUrl: googleSheetWebhookUrl.trim(),
@@ -311,10 +332,12 @@ export default function SettingsConfig({
         headerText: headerText.trim(),
         subHeaderText: subHeaderText.trim(),
         contactPhone: contactPhone.trim(),
+        firstContactMessage: firstContactMessage.trim(),
         welcomeMessage: welcomeMessage.trim(),
         readyMessage: readyMessage.trim(),
         readyPassportMessage: readyPassportMessage.trim(),
         partialReadyMessage: partialReadyMessage.trim(),
+        reminderMessage: reminderMessage.trim(),
         deliveryMessage: deliveryMessage.trim(),
         googleSheetId: settings.googleSheetId || "",
         googleSheetUrl: googleSheetUrl.trim(),
@@ -733,10 +756,12 @@ export default function SettingsConfig({
         headerText: headerText.trim(),
         subHeaderText: subHeaderText.trim(),
         contactPhone: contactPhone.trim(),
+        firstContactMessage: firstContactMessage.trim(),
         welcomeMessage: welcomeMessage.trim(),
         readyMessage: readyMessage.trim(),
         readyPassportMessage: readyPassportMessage.trim(),
         partialReadyMessage: partialReadyMessage.trim(),
+        reminderMessage: reminderMessage.trim(),
         deliveryMessage: deliveryMessage.trim(),
         googleSheetId: settings.googleSheetId || "",
         googleSheetUrl: googleSheetUrl.trim(),
@@ -1083,10 +1108,12 @@ export default function SettingsConfig({
                       headerText: headerText.trim(),
                       subHeaderText: subHeaderText.trim(),
                       contactPhone: contactPhone.trim(),
+                      firstContactMessage: firstContactMessage.trim(),
                       welcomeMessage: welcomeMessage.trim(),
                       readyMessage: readyMessage.trim(),
                       readyPassportMessage: readyPassportMessage.trim(),
                       partialReadyMessage: partialReadyMessage.trim(),
+                      reminderMessage: reminderMessage.trim(),
                       deliveryMessage: deliveryMessage.trim(),
                       googleSheetId: settings.googleSheetId || "",
                       googleSheetUrl: googleSheetUrl.trim(),
@@ -1220,7 +1247,8 @@ export default function SettingsConfig({
           {/* Approved WhatsApp Templates Configuration (First-Time / Proactive Messaging) */}
           {(() => {
             const scenarios: { key: MojeebTemplateScenario; label: string; badge?: string }[] = [
-              { key: "welcome", label: "الترحيب / أول مرة", badge: "أساسي" },
+              { key: "firstContact", label: "مراسلة أول مرة (بدء محادثة)", badge: "لبدء محادثة" },
+              { key: "welcome", label: "الترحيب بالفاتورة", badge: "أساسي" },
               { key: "ready", label: "جاهز للتسليم" },
               { key: "delivered", label: "تم التسليم" },
               { key: "partialReady", label: "إشعار جزئي" },
@@ -1336,56 +1364,207 @@ export default function SettingsConfig({
                     </div>
                   </div>
 
-                  {/* Solution 1: Ready Unified Template Preset (Multi-Service & Passport Details) */}
-                  <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 space-y-2.5">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <span className="text-xs font-extrabold text-blue-950 block">
-                          ⭐ نموذج القالب الموحّد (يدعم تعدد الخدمات + تفاصيل الجوازات تلقائياً في متغيّر واحد):
-                        </span>
-                        <span className="text-[10px] text-blue-800 block mt-0.5">
-                          متغيّر <code className="font-mono font-bold bg-blue-100 px-1 rounded">{"{تفاصيل_المعاملة_المختصرة}"}</code> يجمع تلقائياً كل الخدمات ومواعيدها + الاسم الإنجليزي والمهنة وصفة مقدم الطلب والرقم القومي + <strong>تعليمات تسليم الخدمة</strong> بسطر واحد متوافق مع قواعد ميتا.
-                        </span>
+                  {activeMojeebScenario === "firstContact" ? (
+                    <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-extrabold text-emerald-950 block">
+                            💬 نموذج قالب «مراسلة العميل لأول مرة / بدء محادثة» الجاهز للاعتماد على مجيب وميتا (Utility):
+                          </span>
+                          <span className="text-[10px] text-emerald-800 block mt-0.5">
+                            انسخ هذا النص وأضفه كقالب <strong>Utility</strong> في لوحة مجيب/ميتا، ثم اكتب اسمه بالأعلى واضغط <strong>تطبيق المتغيّرات الـ 3 تلقائياً</strong> لتبدأ المحادثة مع أي عميل جديد بضغطة زر.
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(RECOMMENDED_FIRST_CONTACT_META_TEMPLATE_TEXT);
+                              setCopiedFirstContactMetaTemplate(true);
+                              setTimeout(() => setCopiedFirstContactMetaTemplate(false), 2500);
+                            }}
+                            className="px-2.5 py-1.5 bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            {copiedFirstContactMetaTemplate ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedFirstContactMetaTemplate ? "تم النسخ!" : "نسخ النص لمجيب"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateScenarioTemplate("firstContact", {
+                                enabled: true,
+                                language: currentTpl.language || "ar",
+                                parameters: RECOMMENDED_FIRST_CONTACT_META_TEMPLATE_PARAMS.map((p) => ({ ...p })),
+                              });
+                            }}
+                            className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>تطبيق المتغيّرات الـ 3 تلقائياً</span>
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard?.writeText(RECOMMENDED_UNIFIED_META_TEMPLATE_TEXT);
-                            setCopiedUnifiedMetaTemplate(true);
-                            setTimeout(() => setCopiedUnifiedMetaTemplate(false), 2500);
-                          }}
-                          className="px-2.5 py-1.5 bg-white hover:bg-blue-100 text-blue-900 border border-blue-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                        >
-                          {copiedUnifiedMetaTemplate ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                          <span>{copiedUnifiedMetaTemplate ? "تم النسخ!" : "نسخ النص لمجيب"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            updateScenarioTemplate(activeMojeebScenario, {
-                              enabled: true,
-                              language: currentTpl.language || "ar",
-                              parameters: RECOMMENDED_UNIFIED_META_TEMPLATE_PARAMS.map((p) => ({ ...p })),
-                            });
-                          }}
-                          className="px-2.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
-                        >
-                          <CheckCircle className="w-3.5 h-3.5" />
-                          <span>تطبيق المتغيّرات الـ 6 تلقائياً</span>
-                        </button>
+
+                      <pre className="bg-white border border-emerald-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
+                        {RECOMMENDED_FIRST_CONTACT_META_TEMPLATE_TEXT}
+                      </pre>
+
+                      <div className="text-[10px] text-slate-600 bg-white/80 border border-emerald-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                        <strong className="text-emerald-900">شرح المتغيّرات الـ 3:</strong>{" "}
+                        <span>{"{{1}}"} = اسم العميل | {"{{2}}"} = اسم المكتب | {"{{3}}"} = موضوع بدء المحادثة (مثل: متابعة طلبكم واستكمال الأوراق). وبمجرد رد العميل تُفتح نافذة المحادثة الحرة لـ 24 ساعة.</span>
                       </div>
                     </div>
+                  ) : activeMojeebScenario === "partialReady" ? (
+                    <div className="bg-sky-50/80 border border-sky-200 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-extrabold text-sky-950 block">
+                            ⏳ نموذج قالب «إشعار الإنجاز الجزئي للخدمة» الجاهز للاعتماد على مجيب وميتا (Utility):
+                          </span>
+                          <span className="text-[10px] text-sky-800 block mt-0.5">
+                            يُدرج تلقائياً <strong>الخدمة المنجزة</strong> و<strong>تاريخ إنجازها</strong> و<strong>الخدمات المتبقية</strong> و<strong>ملاحظة التنفيذ</strong> (مع إمكانية استخدام <code className="font-mono font-bold bg-sky-100 px-1 rounded">{"{الخدمات_المنجزة}"}</code> و<code className="font-mono font-bold bg-sky-100 px-1 rounded">{"{نسبة_الانجاز}"}</code>).
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(RECOMMENDED_PARTIAL_READY_META_TEMPLATE_TEXT);
+                              setCopiedPartialReadyMetaTemplate(true);
+                              setTimeout(() => setCopiedPartialReadyMetaTemplate(false), 2500);
+                            }}
+                            className="px-2.5 py-1.5 bg-white hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            {copiedPartialReadyMetaTemplate ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedPartialReadyMetaTemplate ? "تم النسخ!" : "نسخ النص لمجيب"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateScenarioTemplate("partialReady", {
+                                enabled: true,
+                                language: currentTpl.language || "ar",
+                                parameters: RECOMMENDED_PARTIAL_READY_META_TEMPLATE_PARAMS.map((p) => ({ ...p })),
+                              });
+                            }}
+                            className="px-2.5 py-1.5 bg-sky-700 hover:bg-sky-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>تطبيق المتغيّرات الـ 7 تلقائياً</span>
+                          </button>
+                        </div>
+                      </div>
 
-                    <pre className="bg-white border border-blue-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
-                      {RECOMMENDED_UNIFIED_META_TEMPLATE_TEXT}
-                    </pre>
+                      <pre className="bg-white border border-sky-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
+                        {RECOMMENDED_PARTIAL_READY_META_TEMPLATE_TEXT}
+                      </pre>
 
-                    <div className="text-[10px] text-slate-600 bg-white/80 border border-blue-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                      <strong className="text-blue-900">مثال لما سيُرسل في {"{{4}}"} تلقائياً:</strong>{" "}
-                      <span>استخراج جواز سفر مستعجل (تسليم 2026-11-25) + شهادة تحركات (تسليم 2026-11-29) - EN: AHMED ALI - المهنة: مهندس - الصفة: بنفسه - قومي: 29501011234567 | تعليمات التسليم: يسلم الجواز الجديد لصاحب الشأن أو مقدم الطلب من جوازات طنطا من 8ص إلى 2ظهراً</span>
+                      <div className="text-[10px] text-slate-600 bg-white/80 border border-sky-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                        <strong className="text-sky-900">شرح المتغيّرات الـ 7:</strong>{" "}
+                        <span>{"{{1}}"} = اسم العميل | {"{{2}}"} = الخدمة المنجزة | {"{{3}}"} = رقم الفاتورة | {"{{4}}"} = اسم المكتب | {"{{5}}"} = تاريخ الإنجاز | {"{{6}}"} = الخدمات المتبقية | {"{{7}}"} = ملاحظة التنفيذ.</span>
+                      </div>
                     </div>
-                  </div>
+                  ) : activeMojeebScenario === "reminder" ? (
+                    <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-extrabold text-amber-950 block">
+                            ⏰ نموذج قالب «تذكير موعد التسليم» الجاهز للاعتماد على مجيب وميتا (Utility):
+                          </span>
+                          <span className="text-[10px] text-amber-900 block mt-0.5">
+                            يُدرج تلقائياً <strong>الخدمات المستحقة</strong> و<strong>تاريخ الموعد</strong> و<strong>حالة الموعد</strong> (اليوم/غداً/متبقي/متأخر) و<strong>تعليمات الاستلام</strong> (مع توفر متغيّر <code className="font-mono font-bold bg-amber-100 px-1 rounded">{"{يوم_الموعد}"}</code> أيضاً).
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(RECOMMENDED_REMINDER_META_TEMPLATE_TEXT);
+                              setCopiedReminderMetaTemplate(true);
+                              setTimeout(() => setCopiedReminderMetaTemplate(false), 2500);
+                            }}
+                            className="px-2.5 py-1.5 bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            {copiedReminderMetaTemplate ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedReminderMetaTemplate ? "تم النسخ!" : "نسخ النص لمجيب"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateScenarioTemplate("reminder", {
+                                enabled: true,
+                                language: currentTpl.language || "ar",
+                                parameters: RECOMMENDED_REMINDER_META_TEMPLATE_PARAMS.map((p) => ({ ...p })),
+                              });
+                            }}
+                            className="px-2.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>تطبيق المتغيّرات الـ 7 تلقائياً</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <pre className="bg-white border border-amber-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
+                        {RECOMMENDED_REMINDER_META_TEMPLATE_TEXT}
+                      </pre>
+
+                      <div className="text-[10px] text-slate-600 bg-white/80 border border-amber-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                        <strong className="text-amber-950">شرح المتغيّرات الـ 7:</strong>{" "}
+                        <span>{"{{1}}"} = اسم العميل | {"{{2}}"} = الخدمات المستحقة | {"{{3}}"} = رقم الفاتورة | {"{{4}}"} = اسم المكتب | {"{{5}}"} = تاريخ الموعد | {"{{6}}"} = حالة الموعد | {"{{7}}"} = تعليمات الاستلام.</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-extrabold text-blue-950 block">
+                            ⭐ نموذج القالب الموحّد (يدعم تعدد الخدمات + تفاصيل الجوازات تلقائياً في متغيّر واحد):
+                          </span>
+                          <span className="text-[10px] text-blue-800 block mt-0.5">
+                            متغيّر <code className="font-mono font-bold bg-blue-100 px-1 rounded">{"{تفاصيل_المعاملة_المختصرة}"}</code> يجمع تلقائياً كل الخدمات ومواعيدها + الاسم الإنجليزي والمهنة وصفة مقدم الطلب والرقم القومي + <strong>تعليمات تسليم الخدمة</strong> بسطر واحد متوافق مع قواعد ميتا.
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(RECOMMENDED_UNIFIED_META_TEMPLATE_TEXT);
+                              setCopiedUnifiedMetaTemplate(true);
+                              setTimeout(() => setCopiedUnifiedMetaTemplate(false), 2500);
+                            }}
+                            className="px-2.5 py-1.5 bg-white hover:bg-blue-100 text-blue-900 border border-blue-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            {copiedUnifiedMetaTemplate ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedUnifiedMetaTemplate ? "تم النسخ!" : "نسخ النص لمجيب"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateScenarioTemplate(activeMojeebScenario, {
+                                enabled: true,
+                                language: currentTpl.language || "ar",
+                                parameters: RECOMMENDED_UNIFIED_META_TEMPLATE_PARAMS.map((p) => ({ ...p })),
+                              });
+                            }}
+                            className="px-2.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>تطبيق المتغيّرات الـ 6 تلقائياً</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <pre className="bg-white border border-blue-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
+                        {RECOMMENDED_UNIFIED_META_TEMPLATE_TEXT}
+                      </pre>
+
+                      <div className="text-[10px] text-slate-600 bg-white/80 border border-blue-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                        <strong className="text-blue-900">مثال لما سيُرسل في {"{{4}}"} تلقائياً:</strong>{" "}
+                        <span>استخراج جواز سفر مستعجل (تسليم 2026-11-25) + شهادة تحركات (تسليم 2026-11-29) - EN: AHMED ALI - المهنة: مهندس - الصفة: بنفسه - قومي: 29501011234567 | تعليمات التسليم: يسلم الجواز الجديد لصاحب الشأن أو مقدم الطلب من جوازات طنطا من 8ص إلى 2ظهراً</span>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Body Parameters Builder */}
                   <div className="space-y-2 border-t border-slate-100 pt-3">
@@ -1738,6 +1917,7 @@ export default function SettingsConfig({
                             return;
                           }
                           const sampleVars: Record<string, string> = {
+                            "{موضوع_المراسلة}": "متابعة طلبكم واستكمال بيانات المعاملة بالمكتب",
                             "{تفاصيل_المعاملة_المختصرة}": "استخراج جواز سفر مستعجل (تسليم 2026-11-25) + شهادة تحركات (تسليم 2026-11-29) - EN: AHMED MOHAMED ALI - المهنة: مهندس - الصفة: بنفسه - قومي: 29501011234567 | تعليمات التسليم: يسلم الجواز الجديد لصاحب الشأن أو مقدم الطلب من جوازات طنطا من 8ص إلى 2ظهراً",
                             "{اسم_المكتب}": headerText.trim() || "مكتب مزايا للجوازات",
                             "{الترويسة_الفرعية}": subHeaderText.trim() || "جوازات طنطا والمعاملات الحكومية",
@@ -1748,6 +1928,15 @@ export default function SettingsConfig({
                             "{الموظف}": activeEmployee.name || "الموظف",
                             "{حالة_الفاتورة}": "جديدة",
                             "{الخدمات}": "استخراج جواز سفر مستعجل + شهادة تحركات",
+                            "{الخدمة_المنجزة}": "قيد عائلي مميكن",
+                            "{تاريخ_الانجاز}": `${getArabicDayName(new Date().toISOString().split("T")[0])} ${new Date().toISOString().split("T")[0]}`,
+                            "{الخدمات_المتبقية}": "استخراج جواز سفر مستعجل + شهادة تحركات",
+                            "{الخدمات_المنجزة}": "قيد عائلي مميكن",
+                            "{نسبة_الانجاز}": "1 من 3",
+                            "{تاريخ_الموعد}": `${getArabicDayName(new Date().toISOString().split("T")[0])} ${new Date().toISOString().split("T")[0]}`,
+                            "{يوم_الموعد}": getArabicDayName(new Date().toISOString().split("T")[0]) || "اليوم",
+                            "{حالة_الموعد}": "يستحق الاستلام اليوم",
+                            "{الخدمات_المستحقة}": "استخراج جواز سفر مستعجل + شهادة تحركات",
                             "{تعليمات_التسليم}": "يسلم الجواز الجديد لصاحب الشأن أو مقدم الطلب من جوازات طنطا من 8ص إلى 2ظهراً",
                             "{موعد_التسليم}": new Date().toISOString().split("T")[0],
                             "{السعر}": "1850.00 ج.م",
@@ -1758,7 +1947,7 @@ export default function SettingsConfig({
                             "{المهنة}": "مهندس",
                             "{صفة_مقدم_الطلب}": "بنفسه",
                             "{الرقم_القومي}": "29501011234567",
-                            "{ملاحظة_التنفيذ}": "رسالة اختبار",
+                            "{ملاحظة_التنفيذ}": "تم استلام القيد العائلي وجاري تقديم الجواز",
                             "{الرسالة_الكاملة}": mojeebTestBody.trim(),
                           };
                           const resolvedTemplate = resolveMojeebTemplatePayload(tplCfg, sampleVars);
@@ -1842,6 +2031,57 @@ export default function SettingsConfig({
           </h3>
 
           <div className="space-y-4">
+            {/* First Contact / Start New Conversation WhatsApp Message */}
+            <div className="space-y-2 border border-emerald-200 bg-emerald-50/40 rounded-xl p-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="text-xs font-bold text-emerald-950 block">
+                  💬 قالب رسالة مراسلة العميل لأول مرة (بدء محادثة جديدة):
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setFirstContactMessage(DEFAULT_FIRST_CONTACT_MESSAGE)}
+                  className="text-[10px] font-bold text-emerald-800 hover:text-emerald-950 bg-white border border-emerald-300 px-2 py-1 rounded-lg hover:bg-emerald-100/50 transition-colors shadow-2xs self-start sm:self-auto cursor-pointer"
+                >
+                  استعادة قالب المراسلة لأول مرة الافتراضي 🔄
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                يُستخدم هذا القالب عند الضغط على زر <strong>«مراسلة عميل لأول مرة»</strong> لبدء محادثة جديدة مع أي عميل عبر الواتساب (ويُرسل تلقائياً عبر قالب ميتا المعتمد «مراسلة أول مرة» أعلاه عند تفعيله).
+              </p>
+              <textarea
+                value={firstContactMessage}
+                onChange={(e) => setFirstContactMessage(e.target.value)}
+                placeholder="قالب رسالة بدء المحادثة لأول مرة..."
+                rows={5}
+                className="w-full bg-white border border-emerald-200 rounded-xl p-3 text-xs font-mono leading-relaxed"
+                dir="rtl"
+              />
+              <div className="space-y-1 text-[10px]">
+                <div className="font-bold text-slate-600">المتغيرات الصالحة للإدراج السريع:</div>
+                <div className="flex flex-wrap gap-1.5 font-mono">
+                  {[
+                    "{اسم_العميل}",
+                    "{موضوع_المراسلة}",
+                    "{اسم_المكتب}",
+                    "{الترويسة_الفرعية}",
+                    "{الموظف}",
+                    "{تاريخ_اليوم}",
+                    "{هاتف_التواصل}",
+                    "{فاصل}",
+                  ].map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setFirstContactMessage((prev) => prev + " " + tag)}
+                      className="bg-white border border-emerald-200 px-1.5 py-0.5 rounded text-emerald-800 font-bold hover:bg-emerald-50 transition-colors cursor-pointer"
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             {/* First Welcome WhatsApp Message */}
             <div className="space-y-2 border border-blue-100 bg-blue-50/40 rounded-xl p-3.5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -2069,6 +2309,8 @@ _{الترويسة_الفرعية}_
                     "{تاريخ_الانجاز}",
                     "{ملاحظة_التنفيذ}",
                     "{الخدمات_المتبقية}",
+                    "{الخدمات_المنجزة}",
+                    "{نسبة_الانجاز}",
                     "{اسم_المكتب}",
                     "{الترويسة_الفرعية}",
                     "{هاتف_التواصل}",
@@ -2079,6 +2321,62 @@ _{الترويسة_الفرعية}_
                       type="button"
                       onClick={() => setPartialReadyMessage((prev) => prev + " " + tag)}
                       className="bg-white border border-slate-200 px-1.5 py-0.5 rounded text-sky-900 font-bold hover:bg-sky-50 transition-colors cursor-pointer"
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Delivery Date Reminder Message */}
+            <div className="space-y-2 border border-amber-200 bg-amber-50/40 rounded-xl p-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                  <span>⏰</span>
+                  <span>قالب رسالة تذكير موعد التسليم (شاشة التذكيرات والإشعارات):</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setReminderMessage(DEFAULT_REMINDER_MESSAGE)}
+                  className="text-[10px] font-bold text-amber-800 hover:text-amber-950 bg-white border border-amber-300 px-2 py-1 rounded-lg hover:bg-amber-100/50 transition-colors shadow-2xs self-start sm:self-auto cursor-pointer"
+                >
+                  استعادة قالب تذكير الموعد الافتراضي 🔄
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                يُستخدم هذا القالب عند إرسال تذكير بموعد التسليم من شاشة <strong>التذكيرات والإشعارات</strong> (ويُرسل تلقائياً عبر قالب ميتا المعتمد «تذكير موعد» أعلاه عند تفعيله).
+              </p>
+              <textarea
+                value={reminderMessage}
+                onChange={(e) => setReminderMessage(e.target.value)}
+                placeholder="قالب رسالة تذكير موعد التسليم..."
+                rows={6}
+                className="w-full bg-white border border-amber-200 rounded-xl p-3 text-xs font-mono leading-relaxed"
+                dir="rtl"
+              />
+              <div className="space-y-1 text-[10px]">
+                <div className="font-bold text-slate-600">المتغيرات الصالحة للإدراج تلقائياً:</div>
+                <div className="flex flex-wrap gap-1.5 font-mono">
+                  {[
+                    "{اسم_العميل}",
+                    "{رقم_الفاتورة}",
+                    "{الخدمات_المستحقة}",
+                    "{تاريخ_الموعد}",
+                    "{يوم_الموعد}",
+                    "{حالة_الموعد}",
+                    "{تعليمات_التسليم}",
+                    "{رقم_الارشيف}",
+                    "{اسم_المكتب}",
+                    "{الترويسة_الفرعية}",
+                    "{هاتف_التواصل}",
+                    "{فاصل}",
+                  ].map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setReminderMessage((prev) => prev + " " + tag)}
+                      className="bg-white border border-amber-200 px-1.5 py-0.5 rounded text-amber-900 font-bold hover:bg-amber-50 transition-colors cursor-pointer"
                     >
                       {tag}
                     </button>

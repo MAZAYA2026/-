@@ -3014,89 +3014,105 @@ app.post("/api/db/settings", async (req, res) => {
 // 🎯 Potential Customers & AI Document OCR Endpoints
 // ========================================================
 
-// 1. AI Document Scanner (Egyptian National ID & Birth Certificate)
+// 1. AI Document Scanner (Egyptian National ID — Front + Back in a single batch call)
 app.post("/api/ocr/scan-document", async (req, res) => {
-  const { image, documentType } = req.body;
-  if (!image) {
-    return res.status(400).json({ error: "لم يتم استلام صورة المستند للمسح" });
+  const { image, frontImage, backImage, documentType } = req.body;
+  const primaryImage = frontImage || image;
+
+  if (!primaryImage) {
+    return res.status(400).json({ error: "لم يتم استلام صورة البطاقة للمسح" });
   }
 
-  let mimeType = "image/jpeg";
-  let base64Data = image;
-
-  if (image.startsWith("data:")) {
-    const parts = image.split(";base64,");
-    if (parts.length === 2) {
-      mimeType = parts[0].replace("data:", "").split(";")[0] || "image/jpeg";
-      base64Data = parts[1];
+  const parseDataUrl = (raw: string): { mimeType: string; data: string } => {
+    let mimeType = "image/jpeg";
+    let data = raw;
+    if (raw.startsWith("data:")) {
+      const parts = raw.split(";base64,");
+      if (parts.length === 2) {
+        mimeType = parts[0].replace("data:", "").split(";")[0] || "image/jpeg";
+        data = parts[1];
+      }
     }
-  }
+    return { mimeType, data };
+  };
 
   if (!ai) {
     return res.status(503).json({
-      error: "ميزة المسح الذكي بالذكاء الاصطناعي تتطلب ضبط GEMINI_API_KEY بالخادم."
+      error: "ميزة التصوير والمسح الذكي تتطلب ضبط GEMINI_API_KEY بالخادم."
     });
   }
 
   try {
+    const frontParsed = parseDataUrl(primaryImage);
+    const hasBack = typeof backImage === "string" && backImage.trim().length > 0;
+    const backParsed = hasBack ? parseDataUrl(backImage) : null;
+
     let prompt = "";
-    if (documentType === "national_id_front") {
-      prompt = `أنت نظام ذكي رسمي لاستخراج البيانات من وجه بطاقة الرقم القومي المصرية (Egyptian National ID Card - Front).
-اقرأ البيانات واستخرج التالي وأرجعه حصراً بصيغة كائن JSON بدون أي ماركداون:
-{
-  "arabicName": "الاسم الرباعي أو الخماسي المكتوب باللغة العربية على البطاقة",
-  "nationalId": "الرقم القومي المكون من 14 رقماً بالضبط بأرقام إنجليزية (0-9)"
-}
-قواعد دقيقة:
-1. الرقم القومي 14 رقم بالضبط بدون مسافات.
-2. الاسم يجب أن يكون باللغة العربية كاملاً.`;
-    } else if (documentType === "national_id_back") {
-      prompt = `أنت نظام ذكي رسمي لاستخراج البيانات من ظهر بطاقة الرقم القومي المصرية (Egyptian National ID Card - Back).
-اقرأ المهنة والوظيفة المكتوبة بخلف البطاقة المصرية واستخرجها وأرجع كائن JSON حصراً:
-{
-  "profession": "المهنة أو الوظيفة المكتوبة باللغة العربية بحد أقصى 32 حرف (مثل: حاصل على بكالوريوس تجارة، مهندس، ربة منزل، محاسب، طالب، عامل، مدرس، طبيب، سائق، بدون عمل، إلخ)"
-}`;
-    } else if (documentType === "birth_certificate") {
-      prompt = `أنت نظام ذكي رسمي لاستخراج البيانات من شهادة الميلاد المصرية المميكنة (Egyptian Birth Certificate).
-اقرأ البيانات واستخرج التالي وأرجع كائن JSON حصراً:
-{
-  "arabicName": "الاسم الكامل للمولود باللغة العربية",
-  "nationalId": "الرقم القومي للمولود المكون من 14 رقماً بالضبط بأرقام إنجليزية (0-9)",
-  "birthDate": "تاريخ الميلاد بصيغة YYYY-MM-DD"
-}
-قواعد:
-1. استخرج الاسم والرقم القومي 14 رقم بدقة.`;
+    if (hasBack) {
+      prompt = `أنت نظام ذكي رسمي لاستخراج البيانات من بطاقة الرقم القومي المصرية (الوجه والظهر معاً).
+تم إرفاق صورتين:
+- الصورة الأولى: وجه بطاقة الرقم القومي المصرية (Front).
+- الصورة الثانية: ظهر بطاقة الرقم القومي المصرية (Back).
+
+اقرأ الصورتين بدقة عالية واستخرج جميع الحقول التالية دفعة واحدة:
+- arabicName: الاسم الكامل باللغة العربية من وجه البطاقة (ادمج سطر الاسم الأول مع سطر باقي الاسم أسفله بالكامل دون اختصار).
+- nationalId: الرقم القومي المكون من 14 رقماً بالضبط من وجه البطاقة بأرقام إنجليزية (0-9) بدون مسافات (اقرأ الأرقام العربية الهندية أسفل البطاقة وحوّلها بدقة تامة إلى 0-9).
+- profession: المهنة أو الوظيفة المكتوبة أعلى ظهر البطاقة باللغة العربية بحد أقصى 32 حرف (مثل: حاصل على بكالوريوس تجارة، مهندس، ربة منزل، محاسب، طالب، عامل، مدرس، طبيب، سائق، بدون عمل، إلخ).
+- لا تخمّن أي بيانات غير واضحة؛ اترك الحقل فارغاً "" إن لم يكن مقروءاً.`;
     } else {
-      prompt = `أنت قارئ مستندات رسمي مصري (بطاقة رقم قومي أو شهادة ميلاد). استخرج الاسم والرقم القومي والمهنة إن وجدت وأرجع كائن JSON:
-{
-  "arabicName": "الاسم بالعربي",
-  "nationalId": "الرقم القومي 14 رقم",
-  "profession": "المهنة إن وجدت"
-}`;
+      prompt = `أنت نظام ذكي رسمي لاستخراج البيانات من وجه بطاقة الرقم القومي المصرية (Egyptian National ID Card - Front).
+اقرأ البيانات بدقة عالية من الصورة:
+- arabicName: الاسم الكامل باللغة العربية (ادمج سطر الاسم الأول مع سطر باقي الاسم أسفله بالكامل دون اختصار).
+- nationalId: الرقم القومي المكون من 14 رقماً بالضبط بأرقام إنجليزية (0-9) بدون مسافات (اقرأ الأرقام العربية الهندية أسفل البطاقة وحوّلها إلى 0-9 بدقة تامة).
+- profession: اتركه "" ما لم تظهر المهنة في الصورة.
+- لا تخمّن أي بيانات غير واضحة؛ اترك الحقل فارغاً "" إن لم يكن مقروءاً.`;
     }
 
-    const imagePart = {
-      inlineData: {
-        mimeType: mimeType || "image/jpeg",
-        data: base64Data
-      }
-    };
-    const textPart = { text: prompt };
+    const parts: any[] = [
+      {
+        inlineData: {
+          mimeType: frontParsed.mimeType || "image/jpeg",
+          data: frontParsed.data,
+        },
+      },
+    ];
+    if (backParsed) {
+      parts.push({
+        inlineData: {
+          mimeType: backParsed.mimeType || "image/jpeg",
+          data: backParsed.data,
+        },
+      });
+    }
+    parts.push({ text: prompt });
 
-    // Ultra-fast Gemini Vision OCR using gemini-3.1-flash-lite with JSON response constraint
-    const candidateModels = ["gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3.8-flash"];
+    const ocrSchema = {
+      type: Type.OBJECT,
+      properties: {
+        arabicName: { type: Type.STRING, description: "Full name in Arabic from the front of the Egyptian National ID" },
+        nationalId: { type: Type.STRING, description: "14-digit Egyptian National ID in Western digits 0-9" },
+        profession: { type: Type.STRING, description: "Profession / occupation in Arabic from the back of the ID (max 32 chars)" },
+      },
+    };
+
+    const candidateModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
     let aiResponse: any = null;
     let lastError: any = null;
 
     for (const modelName of candidateModels) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
+          const ocrConfig: any = {
+            responseMimeType: "application/json",
+            responseSchema: ocrSchema,
+          };
+          if (modelName === "gemini-4-hydrogen") {
+            ocrConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+          }
           aiResponse = await ai.models.generateContent({
             model: modelName,
-            contents: { parts: [imagePart, textPart] },
-            config: {
-              responseMimeType: "application/json",
-            }
+            contents: { parts },
+            config: ocrConfig,
           });
           if (aiResponse && aiResponse.text) {
             break;
@@ -3120,7 +3136,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     }
 
     if (!aiResponse || !aiResponse.text) {
-      throw lastError || new Error("تعذر قراءة المستند حالياً بسبب ضغط مؤقت على الخدمة، يرجى إعادة المحاولة.");
+      throw lastError || new Error("تعذر قراءة البطاقة حالياً بسبب ضغط مؤقت على الخدمة، يرجى إعادة المحاولة.");
     }
 
     const rawText = aiResponse.text || "{}";
@@ -3139,40 +3155,38 @@ app.post("/api/ocr/scan-document", async (req, res) => {
       };
     }
 
-    // Clean up National ID
+    if (extracted.arabicName) {
+      extracted.arabicName = String(extracted.arabicName).replace(/\s+/g, " ").trim();
+    }
+    if (extracted.profession) {
+      extracted.profession = String(extracted.profession).replace(/\s+/g, " ").trim().slice(0, 32);
+    }
+
     if (extracted.nationalId) {
       extracted.nationalId = String(extracted.nationalId)
         .replace(/[٠-٩]/g, (d: string) => "٠١٢٣٤٥٦٧٨٩".indexOf(d).toString())
-        .replace(/\D/g, "");
+        .replace(/\D/g, "")
+        .slice(0, 14);
     }
 
-    // Extract exact birth date and age from 14-digit Egyptian National ID
     if (extracted.nationalId && extracted.nationalId.length === 14) {
       const nidInfo = parseEgyptianNationalId(extracted.nationalId);
       if (nidInfo) {
         extracted.birthDate = nidInfo.birthDate;
         extracted.calculatedAge = nidInfo.age;
         extracted.gender = nidInfo.gender;
-        
-        // As per user specification for birth certificate:
-        // "وكذلك عند تصوير شهادة الميلاد يقوم النظام بقراءة الاسم والرقم القومى وتدوين المهنة اما طالب او طفل"
-        if (documentType === "birth_certificate") {
-          extracted.profession = nidInfo.age >= 6 ? "طالب" : "طفل";
-        }
       }
-    } else if (documentType === "birth_certificate" && (!extracted.profession || !extracted.profession.trim())) {
-      extracted.profession = "طالب";
     }
 
     res.json({
       status: "success",
       extracted,
-      documentType,
-      message: "تم استخراج البيانات بنجاح بواسطة الذكاء الاصطناعي ✨"
+      documentType: documentType || (hasBack ? "national_id_both" : "national_id_front"),
+      message: "تم استخراج بيانات البطاقة (الوجه والظهر) بنجاح دفعة واحدة"
     });
   } catch (err: any) {
     console.error("AI OCR Document Scanner Error:", err);
-    res.status(500).json({ error: "فشل استخراج البيانات من المستند: " + err.message });
+    res.status(500).json({ error: "فشل استخراج البيانات من البطاقة: " + err.message });
   }
 });
 

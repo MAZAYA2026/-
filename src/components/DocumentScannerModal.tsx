@@ -1,14 +1,13 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Camera, Upload, RefreshCw, CheckCircle2, AlertCircle, X, Sparkles, User, FileText, ArrowRight, ShieldCheck, HelpCircle, Video, Zap } from "lucide-react";
+import { Camera, Upload, RefreshCw, CheckCircle2, AlertCircle, X, User, ArrowRight, Video, Zap, Clipboard } from "lucide-react";
 import { scanDocumentWithAI } from "../lib/api";
 import { PotentialCustomer, DictionaryItem, DEFAULT_APPLICANT_CAPACITIES } from "../types";
 import { breakdownArabicName } from "../lib/dictionary";
 import { extractBirthDateFromNationalId, normalizeDigits } from "../lib/fastCustomerParser";
 
-// Client-side image optimizer: downscales large smartphone photos (e.g. 10MB) to crisp 1600px
-// Client-side image optimizer: downscales large smartphone photos to lightweight 1100px (~120KB)
-// This ensures sub-second upload over mobile cellular connections and crystal-clear OCR accuracy.
-async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1100, quality = 0.80): Promise<string> {
+// Client-side image optimizer: downscales large smartphone photos to crisp ~1400px JPEG
+// Ensures sub-second upload and high-precision OCR accuracy for Egyptian National ID cards.
+async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1400, quality = 0.84): Promise<string> {
   return new Promise((resolve) => {
     const processImg = (img: HTMLImageElement) => {
       try {
@@ -57,16 +56,21 @@ async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1
   });
 }
 
+export interface DocumentScanMeta {
+  fromPassportEnglish?: boolean;
+}
+
 interface DocumentScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSaveCustomer: (customer: Partial<PotentialCustomer>, useImmediately?: boolean) => void;
+  onSaveCustomer: (customer: Partial<PotentialCustomer>, useImmediately?: boolean, meta?: DocumentScanMeta) => void;
   dictionary?: DictionaryItem[];
   applicantCapacities?: string[];
   allowDirectUse?: boolean;
+  invoiceDirectMode?: boolean;
+  targetCustomerLabel?: string;
 }
 
-type ScanFlow = "id_card" | "birth_certificate";
 type IdStep = "front" | "back" | "verify";
 
 export default function DocumentScannerModal({
@@ -76,10 +80,11 @@ export default function DocumentScannerModal({
   dictionary = [],
   applicantCapacities = DEFAULT_APPLICANT_CAPACITIES,
   allowDirectUse = false,
+  invoiceDirectMode = false,
+  targetCustomerLabel,
 }: DocumentScannerModalProps) {
-  const [flow, setFlow] = useState<ScanFlow>("id_card");
   const [idStep, setIdStep] = useState<IdStep>("front");
-  
+
   // Media / Camera State
   const [useCamera, setUseCamera] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -87,13 +92,13 @@ export default function DocumentScannerModal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // File picker ref (for optional file/gallery upload)
+  // File picker & native mobile camera capture refs
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Scanned Images previews
+  // Scanned Images previews (Front + Back captured BEFORE OCR)
   const [frontImage, setFrontImage] = useState<string | null>(null);
   const [backImage, setBackImage] = useState<string | null>(null);
-  const [birthImage, setBirthImage] = useState<string | null>(null);
 
   // Loading & Scanning Status
   const [isScanning, setIsScanning] = useState<boolean>(false);
@@ -108,14 +113,13 @@ export default function DocumentScannerModal({
   const [profession, setProfession] = useState<string>("");
   const [phone, setPhone] = useState<string>("");
   const [applicantCapacity, setApplicantCapacity] = useState<string>("");
-  const [notes, setNotes] = useState<string>("");
 
-  // Start Live WebRTC Camera (Prioritized as requested: live camera broadcast is best)
+  // Start Live WebRTC Camera
   const startCamera = async () => {
     setCameraError(null);
 
     if (!navigator?.mediaDevices?.getUserMedia) {
-      setCameraError("متصفح الموبايل لا يدعم البث المباشر داخل الصفحة. يرجى التأكد من تشغيل الرابط عبر اتصال آمن (HTTPS) أو اختيار صورة من الملفات.");
+      setCameraError("المتصفح لا يدعم البث المباشر للكاميرا هنا. يمكنك استخدام زر كاميرا الهاتف أو اختيار صورة من الجهاز.");
       setUseCamera(false);
       return;
     }
@@ -126,15 +130,13 @@ export default function DocumentScannerModal({
       }
 
       let stream: MediaStream | null = null;
-      // 1. Try rear environment camera
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: "environment" } },
           audio: false,
         });
       } catch (err1) {
-        console.warn("First getUserMedia attempt failed, falling back to simple video:", err1);
-        // 2. Try generic video constraint if environment constraint was rejected
+        console.warn("Environment camera failed, falling back to generic video:", err1);
         stream = await navigator.mediaDevices.getUserMedia({
           video: true,
           audio: false,
@@ -146,12 +148,12 @@ export default function DocumentScannerModal({
       setUseCamera(true);
     } catch (err: any) {
       console.warn("Live camera access failed:", err);
-      setCameraError("تعذر تشغيل بث الكاميرا المباشر. يرجى التأكد من إعطاء إذن الكاميرا للمتصفح، أو رفع صورة من الملفات.");
+      setCameraError("تعذر تشغيل بث الكاميرا المباشر. تأكد من إعطاء إذن الكاميرا للمتصفح، أو استخدم كاميرا الهاتف / رفع صورة.");
       setUseCamera(false);
     }
   };
 
-  // Attach active video stream once the video element is mounted in DOM
+  // Attach active video stream once mounted
   useEffect(() => {
     if (useCamera && activeStream && videoRef.current) {
       videoRef.current.srcObject = activeStream;
@@ -171,11 +173,11 @@ export default function DocumentScannerModal({
     setUseCamera(false);
   };
 
-  // Automatically start live camera broadcast when modal opens (user preferred mode)
+  // Start live camera when modal opens (and keep it running smoothly across front -> back)
   useEffect(() => {
     if (!isOpen) {
       stopCamera();
-    } else if (idStep !== "verify") {
+    } else if (idStep !== "verify" && !streamRef.current) {
       startCamera();
     }
   }, [isOpen, idStep]);
@@ -191,26 +193,7 @@ export default function DocumentScannerModal({
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const rawData = canvas.toDataURL("image/jpeg", 0.9);
-    return await optimizeImageForOcr(rawData, 1600, 0.85);
-  };
-
-  // Handle File Input Selection
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      setIsScanning(true);
-      setScanMessage("جاري تجهيز الصورة ومعالجتها للذكاء الاصطناعي... 🖼️");
-      const optimizedBase64 = await optimizeImageForOcr(file, 1600, 0.85);
-      if (optimizedBase64) {
-        processCapturedImage(optimizedBase64);
-      }
-    } catch (err: any) {
-      setErrorNotice("فشل قراءة الملف: " + (err.message || "حدث خطأ"));
-      setIsScanning(false);
-    } finally {
-      e.target.value = "";
-    }
+    return await optimizeImageForOcr(rawData, 1400, 0.85);
   };
 
   // Auto-translate Arabic Name using Dictionary
@@ -224,117 +207,130 @@ export default function DocumentScannerModal({
     } catch {}
   };
 
-  // Process captured image via AI OCR
-  const processCapturedImage = async (base64Image: string) => {
+  // Batch OCR: Read Front + Back together in ONE single API request
+  const runBatchOcr = async (frontBase64: string, backBase64: string | null) => {
     stopCamera();
     setIsScanning(true);
     setErrorNotice(null);
+    setScanMessage(
+      backBase64
+        ? "جاري قراءة وجه وظهر البطاقة واستخراج البيانات دفعة واحدة..."
+        : "جاري قراءة وجه البطاقة واستخراج البيانات..."
+    );
 
     try {
-      if (flow === "id_card") {
-        if (idStep === "front") {
-          setFrontImage(base64Image);
-          setScanMessage("جاري قراءة وجه البطاقة واستخراج الاسم والرقم القومي بالذكاء الاصطناعي... 🔍");
-          const res = await scanDocumentWithAI({
-            image: base64Image,
-            documentType: "national_id_front",
-          });
+      const res = await scanDocumentWithAI({
+        frontImage: frontBase64,
+        backImage: backBase64 || undefined,
+        documentType: backBase64 ? "national_id_both" : "national_id_front",
+      });
 
-          if (res.extracted) {
-            const ext = res.extracted;
-            if (ext.arabicName) {
-              setArabicName(ext.arabicName);
-              autoTranslateName(ext.arabicName);
-            }
-            if (ext.nationalId) {
-              setNationalId(ext.nationalId);
-            }
-            if (ext.birthDate) {
-              setBirthDate(ext.birthDate);
-            }
-          }
-          // Move to Step 2: Back of ID
-          setIdStep("back");
-          setScanMessage("");
-        } else if (idStep === "back") {
-          setBackImage(base64Image);
-          setScanMessage("جاري قراءة ظهر البطاقة وتدوين المهنة بالذكاء الاصطناعي... 🔍");
-          const res = await scanDocumentWithAI({
-            image: base64Image,
-            documentType: "national_id_back",
-          });
-
-          if (res.extracted && res.extracted.profession) {
-            setProfession(res.extracted.profession);
-          }
-          // Move to Verification step
-          setIdStep("verify");
-          setScanMessage("");
+      if (res.extracted) {
+        const ext = res.extracted;
+        if (ext.arabicName) {
+          setArabicName(ext.arabicName);
+          autoTranslateName(ext.arabicName);
         }
-      } else if (flow === "birth_certificate") {
-        setBirthImage(base64Image);
-        setScanMessage("جاري قراءة شهادة الميلاد وتحديد الاسم والرقم القومي والمهنة (طالب/طفل)... 🔍");
-        const res = await scanDocumentWithAI({
-          image: base64Image,
-          documentType: "birth_certificate",
-        });
-
-        if (res.extracted) {
-          const ext = res.extracted;
-          if (ext.arabicName) {
-            setArabicName(ext.arabicName);
-            autoTranslateName(ext.arabicName);
-          }
-          if (ext.nationalId) {
-            setNationalId(ext.nationalId);
-          }
-          if (ext.birthDate) {
-            setBirthDate(ext.birthDate);
-          }
-          if (ext.profession) {
-            setProfession(ext.profession);
-          } else {
-            // Default based on age if known, otherwise طالب
-            setProfession("طالب");
-          }
+        if (ext.nationalId) {
+          setNationalId(ext.nationalId);
         }
-        setIdStep("verify");
-        setScanMessage("");
+        if (ext.birthDate) {
+          setBirthDate(ext.birthDate);
+        } else if (ext.nationalId && ext.nationalId.length === 14) {
+          const bd = extractBirthDateFromNationalId(ext.nationalId);
+          if (bd) setBirthDate(bd);
+        }
+        if (ext.profession) {
+          setProfession(ext.profession);
+        }
       }
+
+      setIdStep("verify");
+      setScanMessage("");
     } catch (err: any) {
       console.error(err);
-      setErrorNotice(err.message || "حدث خطأ أثناء قراءة المستند.");
+      setErrorNotice(err.message || "حدث خطأ أثناء قراءة البطاقة.");
+      setIdStep("back");
     } finally {
       setIsScanning(false);
     }
   };
 
+  // Handle a newly captured/selected/pasted image according to current step:
+  // Step 1 (front): save front immediately (NO waiting!) and jump straight to Step 2 (back) while camera stays live.
+  // Step 2 (back): save back and immediately run ONE batch OCR for BOTH images together!
+  const handleImageReceived = async (base64Image: string) => {
+    setErrorNotice(null);
+    if (idStep === "front") {
+      setFrontImage(base64Image);
+      setIdStep("back");
+    } else if (idStep === "back") {
+      setBackImage(base64Image);
+      const front = frontImage;
+      if (front) {
+        await runBatchOcr(front, base64Image);
+      } else {
+        setFrontImage(base64Image);
+        setIdStep("back");
+      }
+    }
+  };
+
+  // Handle Live Camera Capture Button
   const handleCaptureClick = async () => {
     const photo = await capturePhoto();
     if (photo) {
-      processCapturedImage(photo);
+      await handleImageReceived(photo);
     }
   };
 
-  // Capture photo locally and skip AI OCR completely for instant manual entry
-  const handleCaptureWithoutAI = async () => {
-    const photo = await capturePhoto();
-    stopCamera();
-    if (photo) {
-      if (flow === "birth_certificate") {
-        setBirthImage(photo);
-      } else if (idStep === "front") {
-        setFrontImage(photo);
-      } else if (idStep === "back") {
-        setBackImage(photo);
+  // Handle File / Native Camera Selection
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const optimizedBase64 = await optimizeImageForOcr(file, 1400, 0.85);
+      if (optimizedBase64) {
+        await handleImageReceived(optimizedBase64);
       }
+    } catch (err: any) {
+      setErrorNotice("فشل قراءة الملف: " + (err.message || "حدث خطأ"));
+    } finally {
+      e.target.value = "";
     }
-    setIsScanning(false);
-    setScanMessage("");
-    setIdStep("verify");
   };
 
-  // Skip AI right away from upload/scanning state
+  // Support pasting an image directly from clipboard (Ctrl+V — e.g. from WhatsApp Desktop)
+  useEffect(() => {
+    if (!isOpen || idStep === "verify" || isScanning) return;
+    const handlePaste = async (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith("image/")) {
+          const blob = items[i].getAsFile();
+          if (blob) {
+            e.preventDefault();
+            const optimized = await optimizeImageForOcr(blob, 1400, 0.85);
+            if (optimized) {
+              await handleImageReceived(optimized);
+            }
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [isOpen, idStep, isScanning, frontImage]);
+
+  // Read front side only if employee chooses to skip back
+  const handleReadFrontOnly = async () => {
+    if (!frontImage || isScanning) return;
+    await runBatchOcr(frontImage, null);
+  };
+
+  // Skip AI and go directly to manual entry
   const handleSkipToFastEntry = () => {
     stopCamera();
     setIsScanning(false);
@@ -349,7 +345,6 @@ export default function DocumentScannerModal({
     setIdStep("front");
     setFrontImage(null);
     setBackImage(null);
-    setBirthImage(null);
     setArabicName("");
     setEnglishName("");
     setNationalId("");
@@ -357,7 +352,6 @@ export default function DocumentScannerModal({
     setProfession("");
     setPhone("");
     setApplicantCapacity("");
-    setNotes("");
     setErrorNotice(null);
     setIsScanning(false);
   };
@@ -368,22 +362,25 @@ export default function DocumentScannerModal({
       setErrorNotice("يرجى إدخال أو مراجعة اسم العميل بالعربية.");
       return;
     }
-    if (!nationalId.trim() || nationalId.length !== 14) {
+    if (!invoiceDirectMode && (!nationalId.trim() || nationalId.length !== 14)) {
       setErrorNotice("الرقم القومي يجب أن يتكون من 14 رقماً بالكامل.");
+      return;
+    }
+    if (invoiceDirectMode && nationalId.trim() && nationalId.trim().length !== 14) {
+      setErrorNotice("في حال إدخال الرقم القومي يجب أن يتكون من 14 رقماً بالكامل، أو اتركه فارغاً لغير الجوازات.");
       return;
     }
 
     const newCustomer: Partial<PotentialCustomer> = {
       arabicName: arabicName.trim(),
       englishName: englishName.trim() || undefined,
-      nationalId: nationalId.trim(),
+      nationalId: nationalId.trim() || undefined,
       birthDate: birthDate.trim() || undefined,
-      profession: profession.trim() || (flow === "birth_certificate" ? "طالب" : ""),
-      documentType: flow === "id_card" ? "بطاقة_رقم_قومي" : "شهادة_ميلاد",
+      profession: profession.trim() || "",
+      documentType: "بطاقة_رقم_قومي",
       phone: phone.trim() || undefined,
       applicantCapacity: applicantCapacity.trim() || undefined,
-      notes: notes.trim() || undefined,
-      cardFrontImage: frontImage || birthImage || undefined,
+      cardFrontImage: frontImage || undefined,
       cardBackImage: backImage || undefined,
       status: "جديد",
       createdAt: new Date().toISOString().split("T")[0],
@@ -397,9 +394,9 @@ export default function DocumentScannerModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs font-cairo">
+    <div dir="rtl" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs font-cairo">
       <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
-        
+
         {/* Modal Header */}
         <div className="px-6 py-4 bg-linear-to-r from-slate-900 via-slate-800 to-indigo-950 text-white flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -407,18 +404,21 @@ export default function DocumentScannerModal({
               <Camera className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold flex items-center gap-2">
-                <span>مسح المستندات بالذكاء الاصطناعي</span>
-                <span className="text-[10px] bg-indigo-500/30 text-indigo-200 px-2 py-0.5 rounded-full border border-indigo-400/30 font-mono">
-                  Gemini OCR
-                </span>
+              <h2 className="text-base font-bold flex flex-wrap items-center gap-2">
+                <span>تصوير البطاقة الشخصية (وجه + ظهر)</span>
+                {targetCustomerLabel && (
+                  <span className="text-[11px] bg-emerald-500/25 text-emerald-200 px-2.5 py-0.5 rounded-full border border-emerald-400/35 font-bold">
+                    تعبئة: {targetCustomerLabel}
+                  </span>
+                )}
               </h2>
               <p className="text-xs text-slate-300">
-                استخراج فوري للاسم، الرقم القومي، والمهنة من البطاقة أو شهادة الميلاد
+                التقط وجه البطاقة ثم الظهر مباشرة، وسيتم قراءة جميع البيانات من الصورتين دفعة واحدة
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={() => {
               stopCamera();
               onClose();
@@ -431,72 +431,70 @@ export default function DocumentScannerModal({
 
         {/* Modal Content Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          
-          {/* Top Document Mode Selector (Only on step 1 or if not verified yet) */}
+
+          {/* 2-Step Visual Stepper for National ID (Front -> Back -> Batch Read) */}
           {idStep !== "verify" && (
-            <div className="grid grid-cols-2 gap-3 p-1 bg-slate-100 rounded-2xl">
-              <button
-                type="button"
-                onClick={() => {
-                  setFlow("id_card");
-                  handleReset();
-                }}
-                className={`py-2.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  flow === "id_card"
-                    ? "bg-white text-indigo-900 shadow-xs border border-indigo-200"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <User className="w-4 h-4 text-indigo-600" />
-                <span>🆔 بطاقة رقم قومي (وجه + ظهر)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setFlow("birth_certificate");
-                  handleReset();
-                }}
-                className={`py-2.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  flow === "birth_certificate"
-                    ? "bg-white text-indigo-900 shadow-xs border border-indigo-200"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <FileText className="w-4 h-4 text-emerald-600" />
-                <span>📜 شهادة ميلاد مميكنة (طالب/طفل)</span>
-              </button>
-            </div>
-          )}
-
-          {/* Stepper info banner for ID card */}
-          {flow === "id_card" && idStep !== "verify" && (
-            <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-xs">
               <div className="flex items-center gap-2">
-                <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
+                <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-extrabold ${
                   idStep === "front" ? "bg-indigo-600 text-white" : "bg-emerald-600 text-white"
                 }`}>
                   {idStep === "front" ? "1" : "✓"}
                 </span>
-                <span className={idStep === "front" ? "font-bold text-slate-900" : "text-slate-500"}>
-                  الخطوة 1: وجه البطاقة (الاسم والرقم القومي)
+                <span className={idStep === "front" ? "font-extrabold text-slate-900" : "font-bold text-emerald-700"}>
+                  1. تصوير وجه البطاقة
                 </span>
+                {frontImage && idStep === "back" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFrontImage(null);
+                      setBackImage(null);
+                      setIdStep("front");
+                    }}
+                    className="text-[10px] text-indigo-600 hover:underline font-bold mr-1 cursor-pointer"
+                  >
+                    (إعادة الوجه)
+                  </button>
+                )}
               </div>
-              <ArrowRight className="w-4 h-4 text-slate-400 rotate-180" />
+
+              <ArrowRight className="w-4 h-4 text-slate-400 rotate-180 hidden sm:block" />
+
               <div className="flex items-center gap-2">
-                <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
+                <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-extrabold ${
                   idStep === "back" ? "bg-indigo-600 text-white" : "bg-slate-200 text-slate-600"
                 }`}>
                   2
                 </span>
-                <span className={idStep === "back" ? "font-bold text-slate-900" : "text-slate-500"}>
-                  الخطوة 2: ظهر البطاقة (المهنة)
+                <span className={idStep === "back" ? "font-extrabold text-slate-900" : "text-slate-500"}>
+                  2. تصوير ظهر البطاقة ثم القراءة دفعة واحدة
                 </span>
               </div>
             </div>
           )}
 
-          {/* Notification / Error box */}
+          {/* Captured Front Thumbnail Strip while capturing Back */}
+          {idStep === "back" && frontImage && !isScanning && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <img src={frontImage} alt="وجه البطاقة" className="w-14 h-9 object-cover rounded-lg border border-emerald-300 shadow-2xs shrink-0" />
+                <div className="text-xs">
+                  <p className="font-extrabold text-emerald-900">تم التقاط وجه البطاقة بنجاح</p>
+                  <p className="text-[11px] text-emerald-800">اقلب البطاقة الآن لالتقاط الظهر، ثم ستُقرأ البيانات دفعة واحدة.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleReadFrontOnly}
+                className="px-3 py-1.5 bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors"
+              >
+                قراءة الوجه فقط
+              </button>
+            </div>
+          )}
+
+          {/* Error Notice */}
           {errorNotice && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -505,198 +503,220 @@ export default function DocumentScannerModal({
           )}
 
           {/* Camera Error banner */}
-          {cameraError && (
+          {cameraError && !isScanning && idStep !== "verify" && (
             <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-950 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
               <div className="flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold">{cameraError}</p>
-                  <p className="text-[11px] text-amber-800 mt-0.5">
-                    تأكد من إعطاء إذن الكاميرا للمتصفح، أو ارفع صورة المستند من ملفاتك مباشرة.
-                  </p>
-                </div>
+                <p className="font-bold leading-relaxed">{cameraError}</p>
               </div>
               <button
                 type="button"
                 onClick={startCamera}
-                className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 self-end sm:self-center cursor-pointer shadow-xs shrink-0"
+                className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 self-end sm:self-center cursor-pointer shrink-0"
               >
                 <Video className="w-3.5 h-3.5" />
-                <span>إعادة تشغيل البث 🎥</span>
+                <span>إعادة تشغيل الكاميرا</span>
               </button>
             </div>
           )}
 
-          {/* Main Scanning Viewport (when not in verify step) */}
+          {/* Main Scanning Viewport (Front / Back Capture & Batch OCR Spinner) */}
           {idStep !== "verify" && (
-            <div className="space-y-4">
-              
-              {/* Camera or Upload Area */}
-              <div className="relative border-2 border-dashed border-slate-300 rounded-2xl bg-slate-50 overflow-hidden flex flex-col items-center justify-center min-h-[260px] p-4 text-center">
-                
-                {isScanning ? (
-                  <div className="flex flex-col items-center justify-center py-10 space-y-3">
-                    <div className="relative">
-                      <RefreshCw className="w-10 h-10 text-indigo-600 animate-spin" />
-                      <Sparkles className="w-4 h-4 text-amber-500 absolute -top-1 -right-1 animate-pulse" />
+            <div className="relative border-2 border-dashed border-slate-300 rounded-2xl bg-slate-50 overflow-hidden flex flex-col items-center justify-center min-h-[260px] p-4 text-center">
+
+              {isScanning ? (
+                <div className="flex flex-col items-center justify-center py-8 space-y-4">
+                  {/* Show both captured thumbnails while reading */}
+                  <div className="flex items-center justify-center gap-3">
+                    {frontImage && (
+                      <div className="border-2 border-indigo-200 rounded-xl p-1 bg-white shadow-xs">
+                        <img src={frontImage} alt="وجه البطاقة" className="w-24 h-16 object-cover rounded-lg" />
+                        <span className="text-[10px] font-bold text-slate-600 block mt-0.5">وجه البطاقة</span>
+                      </div>
+                    )}
+                    {backImage && (
+                      <div className="border-2 border-indigo-200 rounded-xl p-1 bg-white shadow-xs">
+                        <img src={backImage} alt="ظهر البطاقة" className="w-24 h-16 object-cover rounded-lg" />
+                        <span className="text-[10px] font-bold text-slate-600 block mt-0.5">ظهر البطاقة</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <RefreshCw className="w-9 h-9 text-indigo-600 animate-spin" />
+
+                  <div className="space-y-1">
+                    <p className="text-sm font-extrabold text-slate-900">{scanMessage}</p>
+                    <p className="text-xs text-slate-500">يتم استخراج الاسم والرقم القومي وتاريخ الميلاد والمهنة معاً...</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleSkipToFastEntry}
+                    className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-amber-600" />
+                    <span>تخطي والكتابة اليدوية</span>
+                  </button>
+                </div>
+              ) : useCamera ? (
+                <div className="w-full flex flex-col items-center space-y-3">
+                  <div className="relative w-full max-w-md rounded-2xl overflow-hidden border-2 border-indigo-400 bg-black aspect-video flex items-center justify-center shadow-lg">
+                    <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+                    <div className="absolute inset-4 border-2 border-dashed border-emerald-400/90 rounded-xl pointer-events-none flex items-center justify-center">
+                      <span className="text-[11px] font-extrabold text-white bg-slate-900/85 px-3 py-1 rounded-lg border border-white/20 shadow-xs">
+                        {idStep === "front" ? "1. ضع وجه البطاقة داخل الإطار" : "2. اقلب البطاقة وضع الظهر داخل الإطار"}
+                      </span>
                     </div>
-                    <div className="space-y-1">
-                      <p className="text-sm font-bold text-slate-900">{scanMessage}</p>
-                      <p className="text-xs text-slate-500">جاري معالجة وتدقيق الأحرف عبر نموذج Gemini Vision...</p>
-                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCaptureClick}
+                      className={`px-5 py-2.5 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-md cursor-pointer transition-all ${
+                        idStep === "front"
+                          ? "bg-indigo-600 hover:bg-indigo-700"
+                          : "bg-emerald-600 hover:bg-emerald-700"
+                      }`}
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>
+                        {idStep === "front"
+                          ? "1. التقاط وجه البطاقة"
+                          : "2. التقاط الظهر وقراءة البيانات"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-3.5 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>رفع صورة {idStep === "front" ? "الوجه" : "الظهر"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="px-3.5 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+                    >
+                      إيقاف الكاميرا
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                    <Clipboard className="w-3 h-3 text-slate-400" />
+                    <span>يمكنك أيضاً لصق صورة {idStep === "front" ? "وجه البطاقة" : "ظهر البطاقة"} مباشرة بـ Ctrl + V</span>
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4 py-6 w-full max-w-lg mx-auto">
+                  <div className="w-16 h-16 mx-auto bg-indigo-50 border border-indigo-200 rounded-2xl flex items-center justify-center text-indigo-600 shadow-xs">
+                    <User className="w-8 h-8" />
+                  </div>
+
+                  <div className="space-y-1 max-w-sm mx-auto">
+                    <h3 className="text-sm font-extrabold text-slate-800">
+                      {idStep === "front"
+                        ? "الخطوة 1: تصوير أو اختيار وجه البطاقة الشخصية"
+                        : "الخطوة 2: تصوير أو اختيار ظهر البطاقة الشخصية"}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      {idStep === "front"
+                        ? "بعد التقاط الوجه ستنتقل فوراً لتصوير الظهر بدون انتظار"
+                        : "بمجرد التقاط الظهر سيتم قراءة الاسم والرقم القومي وتاريخ الميلاد والمهنة دفعة واحدة"}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2 w-full">
+                    <button
+                      type="button"
+                      onClick={startCamera}
+                      className="px-4 py-3 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-indigo-600/20 cursor-pointer transition-all"
+                    >
+                      <Video className="w-4 h-4 text-emerald-300" />
+                      <span>بث الكاميرا المباشر</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => nativeCameraInputRef.current?.click()}
+                      className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-xs cursor-pointer transition-all"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>كاميرا الهاتف ({idStep === "front" ? "الوجه" : "الظهر"})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-4 py-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer transition-all"
+                    >
+                      <Upload className="w-4 h-4 text-indigo-600" />
+                      <span>صورة من الجهاز</span>
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1">
+                    <Clipboard className="w-3 h-3 text-slate-400" />
+                    <span>أو انسخ صورة {idStep === "front" ? "الوجه" : "الظهر"} من واتساب واضغط Ctrl + V</span>
+                  </p>
+
+                  <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
                     <button
                       type="button"
                       onClick={handleSkipToFastEntry}
-                      className="mt-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
+                      className="px-3.5 py-1.5 bg-slate-100 border border-slate-200 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <Zap className="w-4 h-4 text-amber-300" />
-                      <span>⚡ تأخر الذكاء الاصطناعي؟ تخطي والكتابة الفورية الآن</span>
+                      <Zap className="w-3.5 h-3.5 text-amber-600" />
+                      <span>كتابة يدوية مباشرة</span>
                     </button>
                   </div>
-                ) : useCamera ? (
-                  <div className="w-full flex flex-col items-center space-y-3">
-                    <div className="relative w-full max-w-md rounded-2xl overflow-hidden border-2 border-indigo-400 bg-black aspect-video flex items-center justify-center shadow-lg">
-                      <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-                      {/* Guide overlay outline for ID card */}
-                      <div className="absolute inset-4 border-2 border-dashed border-emerald-400/90 rounded-xl pointer-events-none flex items-center justify-center">
-                        <span className="text-[11px] font-bold text-white bg-slate-900/80 px-2.5 py-1 rounded-lg border border-white/20 shadow-xs">
-                          ضع {flow === "birth_certificate" ? "شهادة الميلاد" : (idStep === "front" ? "وجه البطاقة" : "ظهر البطاقة")} داخل الإطار
-                        </span>
-                      </div>
-                    </div>
-                    
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleCaptureClick}
-                        className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-md cursor-pointer transition-all"
-                      >
-                        <Camera className="w-4 h-4 text-emerald-300" />
-                        <span>📸 التقاط وقراءة ذكية</span>
-                      </button>
+                </div>
+              )}
 
-                      <button
-                        type="button"
-                        onClick={handleCaptureWithoutAI}
-                        className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
-                        title="التقاط الصورة والكتابة فوراً بدون انتظار الذكاء الاصطناعي"
-                      >
-                        <Zap className="w-4 h-4 text-amber-300" />
-                        <span>⚡ التقاط + كتابة فورية (بدون AI)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={stopCamera}
-                        className="px-3.5 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
-                      >
-                        إيقاف الكاميرا
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-4 py-6 w-full max-w-md mx-auto">
-                    <div className="w-16 h-16 mx-auto bg-indigo-50 border border-indigo-200 rounded-2xl flex items-center justify-center text-indigo-600 shadow-xs">
-                      {flow === "birth_certificate" ? <FileText className="w-8 h-8" /> : <User className="w-8 h-8" />}
-                    </div>
-
-                    <div className="space-y-1 max-w-sm mx-auto">
-                      <h3 className="text-sm font-bold text-slate-800">
-                        {flow === "birth_certificate"
-                          ? "تصوير أو رفع شهادة الميلاد المميكنة"
-                          : idStep === "front"
-                            ? "تصوير أو رفع وجه البطاقة الشخصية"
-                            : "تصوير أو رفع ظهر البطاقة لتسجيل المهنة"}
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        {flow === "birth_certificate"
-                          ? "سيقوم الذكاء الاصطناعي بقراءة الاسم والرقم القومي وتحديد المهنة كـ (طالب) أو (طفل) تلقائياً"
-                          : idStep === "front"
-                            ? "استخراج الاسم الرباعي والرقم القومي (14 رقم) وتاريخ الميلاد"
-                            : "قراءة خانة المهنة والوظيفة المكتوبة بخلف البطاقة"}
-                      </p>
-                    </div>
-
-                    {/* Camera and Upload Options */}
-                    <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2 w-full">
-                      <button
-                        type="button"
-                        onClick={startCamera}
-                        className="w-full sm:w-auto px-5 py-3 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-indigo-600/20 cursor-pointer transition-all"
-                        title="فتح بث كاميرا الموبايل المباشر داخل المتصفح"
-                      >
-                        <Video className="w-4 h-4 text-emerald-300" />
-                        <span>🎥 تشغيل بث الكاميرا المباشر</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="w-full sm:w-auto px-4 py-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer transition-all"
-                        title="اختيار صورة تم تصويرها مسبقاً من الاستوديو أو الملفات"
-                      >
-                        <Upload className="w-4 h-4 text-indigo-600" />
-                        <span>📁 صورة من المعرض / الملفات</span>
-                      </button>
-
-                      {/* Hidden regular file picker input */}
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleFileUpload}
-                        className="hidden"
-                      />
-                    </div>
-
-                    {/* Fast bypass without AI or skipping back of card */}
-                    <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
-                      {flow === "id_card" && idStep === "back" && (
-                        <button
-                          type="button"
-                          onClick={() => setIdStep("verify")}
-                          className="text-xs text-indigo-600 hover:underline font-bold cursor-pointer"
-                        >
-                          تخطي تصوير الظهر وكتابة المهنة يدوياً &larr;
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleSkipToFastEntry}
-                        className="px-3.5 py-1.5 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                      >
-                        <Zap className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>تخطي الذكاء الاصطناعي والكتابة الفورية</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              {/* Always-mounted hidden file & native camera inputs */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+              <input
+                ref={nativeCameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
             </div>
           )}
 
           {/* Verification & Extracted Data Form View */}
           {idStep === "verify" && (
             <div className="space-y-4">
-              
+
               <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex items-center justify-between text-xs text-emerald-900">
                 <div className="flex items-center gap-2 font-bold">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                  <span>تم استخراج وتدقيق البيانات بنجاح! يمكنك مراجعتها وتعديلها أدناه.</span>
+                  <span>تم استخراج بيانات البطاقة بنجاح! يمكنك مراجعتها وتعديلها أدناه.</span>
                 </div>
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="text-slate-500 hover:text-slate-900 flex items-center gap-1 font-bold text-[11px]"
+                  className="text-slate-600 hover:text-slate-900 flex items-center gap-1 font-bold text-[11px] cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>إعادة المسح</span>
+                  <span>إعادة التصوير</span>
                 </button>
               </div>
 
               {/* Form Fields Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                
+
                 {/* Arabic Name */}
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-700 block">
@@ -709,7 +729,7 @@ export default function DocumentScannerModal({
                       setArabicName(e.target.value);
                       autoTranslateName(e.target.value);
                     }}
-                    placeholder="الاسم الرباعي كما في المستند..."
+                    placeholder="الاسم الرباعي كما في البطاقة..."
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
@@ -731,7 +751,7 @@ export default function DocumentScannerModal({
                 {/* National ID */}
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-700 block">
-                    الرقم القومي (14 رقم) <span className="text-rose-500">*</span>
+                    الرقم القومي (14 رقم) {!invoiceDirectMode && <span className="text-rose-500">*</span>}
                   </label>
                   <input
                     type="text"
@@ -761,35 +781,11 @@ export default function DocumentScannerModal({
                   />
                 </div>
 
-                {/* Profession (with quick buttons for birth cert: طالب / طفل) */}
+                {/* Profession */}
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-700 block">
-                      المهنة بالاستمارة / البطاقة
-                    </label>
-                    {flow === "birth_certificate" && (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setProfession("طالب")}
-                          className={`text-[10px] px-2 py-0.5 rounded-md font-bold transition-colors ${
-                            profession === "طالب" ? "bg-indigo-600 text-white" : "bg-slate-200 text-slate-700 hover:bg-slate-300"
-                          }`}
-                        >
-                          طالب
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setProfession("طفل")}
-                          className={`text-[10px] px-2 py-0.5 rounded-md font-bold transition-colors ${
-                            profession === "طفل" ? "bg-indigo-600 text-white" : "bg-slate-200 text-slate-700 hover:bg-slate-300"
-                          }`}
-                        >
-                          طفل
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  <label className="text-xs font-bold text-slate-700 block">
+                    المهنة (من ظهر البطاقة)
+                  </label>
                   <input
                     type="text"
                     maxLength={32}
@@ -835,20 +831,14 @@ export default function DocumentScannerModal({
               <div className="flex items-center gap-3 pt-1">
                 {frontImage && (
                   <div className="relative border border-slate-200 rounded-xl p-1 bg-slate-50">
-                    <img src={frontImage} alt="وجه البطاقة" className="w-16 h-12 object-cover rounded-lg" />
+                    <img src={frontImage} alt="وجه البطاقة" className="w-20 h-13 object-cover rounded-lg" />
                     <span className="text-[9px] font-bold text-slate-500 block text-center mt-0.5">وجه البطاقة</span>
                   </div>
                 )}
                 {backImage && (
                   <div className="relative border border-slate-200 rounded-xl p-1 bg-slate-50">
-                    <img src={backImage} alt="ظهر البطاقة" className="w-16 h-12 object-cover rounded-lg" />
+                    <img src={backImage} alt="ظهر البطاقة" className="w-20 h-13 object-cover rounded-lg" />
                     <span className="text-[9px] font-bold text-slate-500 block text-center mt-0.5">ظهر البطاقة</span>
-                  </div>
-                )}
-                {birthImage && (
-                  <div className="relative border border-slate-200 rounded-xl p-1 bg-slate-50">
-                    <img src={birthImage} alt="شهادة الميلاد" className="w-16 h-12 object-cover rounded-lg" />
-                    <span className="text-[9px] font-bold text-slate-500 block text-center mt-0.5">شهادة الميلاد</span>
                   </div>
                 )}
               </div>
@@ -872,28 +862,32 @@ export default function DocumentScannerModal({
 
           {idStep === "verify" ? (
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleSave(false)}
-                className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-all"
-              >
-                <span>💾 حفظ في العملاء المحتملين</span>
-              </button>
+              {!invoiceDirectMode && (
+                <button
+                  type="button"
+                  onClick={() => handleSave(false)}
+                  className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-all"
+                >
+                  <span>حفظ في العملاء المحتملين</span>
+                </button>
+              )}
 
               {allowDirectUse && (
                 <button
                   type="button"
                   onClick={() => handleSave(true)}
-                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
                 >
-                  <Sparkles className="w-4 h-4" />
-                  <span>⚡ استخدام فوراً في الفاتورة</span>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{targetCustomerLabel ? `إدراج في ${targetCustomerLabel}` : "إدراج البيانات في الفاتورة"}</span>
                 </button>
               )}
             </div>
           ) : (
             <div className="text-xs text-slate-500">
-              {useCamera ? "اضغط زر الالتقاط لتصوير المستند" : "اختر فتح الكاميرا أو رفع ملف للبدء"}
+              {idStep === "front"
+                ? "الخطوة 1 من 2: صوّر وجه البطاقة أولاً"
+                : "الخطوة 2 من 2: صوّر ظهر البطاقة لاستخراج جميع البيانات معاً"}
             </div>
           )}
         </div>

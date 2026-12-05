@@ -12,7 +12,8 @@ import {
   FileSpreadsheet,
   CheckSquare,
   Square,
-  Zap
+  Zap,
+  MessageCircle
 } from "lucide-react";
 import { PotentialCustomer, DictionaryItem, AppSettings } from "../types";
 import { 
@@ -30,6 +31,7 @@ interface PotentialCustomersPanelProps {
   onUseCustomerInInvoice: (customers: PotentialCustomer | PotentialCustomer[]) => void;
   dictionary?: DictionaryItem[];
   settings?: AppSettings;
+  onOpenFirstContact?: (preset?: { customerName?: string; phone?: string; topic?: string }) => void;
 }
 
 export default function PotentialCustomersPanel({
@@ -38,6 +40,7 @@ export default function PotentialCustomersPanel({
   onUseCustomerInInvoice,
   dictionary = [],
   settings,
+  onOpenFirstContact,
 }: PotentialCustomersPanelProps) {
   // Search & Filter state
   const [searchTerm, setSearchTerm] = useState("");
@@ -708,6 +711,24 @@ export default function PotentialCustomersPanel({
                                   <Sparkles className="w-3 h-3" />
                                   <span>{isFamilyGroup ? "فاتورة فردية" : "إنشاء فاتورة"}</span>
                                 </button>
+
+                                {/* First-Time Contact WhatsApp */}
+                                {onOpenFirstContact && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenFirstContact({
+                                        customerName: cust.arabicName,
+                                        phone: cust.phone || "",
+                                        topic: "متابعة طلبكم وتجهيز بيانات المعاملة بالمكتب",
+                                      })
+                                    }
+                                    className="p-1.5 text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                                    title="مراسلة هذا العميل لأول مرة (بدء محادثة واتساب)"
+                                  >
+                                    <MessageCircle className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
 
                                 {/* Edit */}
                                 <button

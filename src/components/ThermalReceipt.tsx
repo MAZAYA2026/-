@@ -1,19 +1,81 @@
-import React, { useRef } from "react";
+import React, { useRef, useState, useEffect } from "react";
 import { Invoice, AppSettings, Service } from "../types";
 import { calculateWorkingDaysDeliveryDate, getArabicDayName, recalculateCustomerServicesDeliveryDates, formatArabicInvoiceDateTime } from "../lib/businessDays";
-import { Printer, X, Send, RefreshCw } from "lucide-react";
+import { Printer, X, Send, RefreshCw, Lock, CheckCircle2, AlertTriangle, SkipForward, MessageSquare } from "lucide-react";
 
 interface ThermalReceiptProps {
   invoice: Invoice;
   settings: AppSettings;
   services: Service[];
   onClose: () => void;
-  onSendWhatsApp?: () => void;
+  onSendWhatsApp?: () => Promise<boolean | void> | void;
   sendingWhatsApp?: boolean;
+  requireWhatsAppBeforePrint?: boolean;
+  onWhatsAppGateResolved?: (decision: "sent" | "skipped") => void;
+  whatsappNotice?: { type: "success" | "error"; text: string } | null;
 }
 
-export default function ThermalReceipt({ invoice, settings, services, onClose, onSendWhatsApp, sendingWhatsApp = false }: ThermalReceiptProps) {
+export default function ThermalReceipt({
+  invoice,
+  settings,
+  services,
+  onClose,
+  onSendWhatsApp,
+  sendingWhatsApp = false,
+  requireWhatsAppBeforePrint = false,
+  onWhatsAppGateResolved,
+  whatsappNotice = null,
+}: ThermalReceiptProps) {
   const receiptRef = useRef<HTMLDivElement>(null);
+  const [whatsAppGateStatus, setWhatsAppGateStatus] = useState<"pending" | "sent" | "skipped">(
+    requireWhatsAppBeforePrint && onSendWhatsApp ? "pending" : "sent"
+  );
+  const [resolvedInModal, setResolvedInModal] = useState<"sent" | "skipped" | null>(null);
+  const [showWhatsAppConfirm, setShowWhatsAppConfirm] = useState(false);
+
+  useEffect(() => {
+    setWhatsAppGateStatus(requireWhatsAppBeforePrint && onSendWhatsApp ? "pending" : "sent");
+    setResolvedInModal(null);
+    setShowWhatsAppConfirm(false);
+  }, [invoice.invoiceId]);
+
+  useEffect(() => {
+    if (requireWhatsAppBeforePrint && onSendWhatsApp && !resolvedInModal) {
+      setWhatsAppGateStatus("pending");
+    } else if (!requireWhatsAppBeforePrint && whatsAppGateStatus === "pending") {
+      setWhatsAppGateStatus("sent");
+    }
+  }, [requireWhatsAppBeforePrint]);
+
+  const isPrintLocked = Boolean(requireWhatsAppBeforePrint && onSendWhatsApp && whatsAppGateStatus === "pending");
+  const primaryCustomer =
+    invoice.customers.find((c) => c.phone && c.phone.trim().length > 0) || invoice.customers[0];
+
+  const handleWhatsAppButtonClick = () => {
+    if (!onSendWhatsApp || sendingWhatsApp) return;
+    if (isPrintLocked) {
+      setShowWhatsAppConfirm(true);
+      return;
+    }
+    onSendWhatsApp();
+  };
+
+  const handleConfirmSendWhatsApp = async () => {
+    if (!onSendWhatsApp || sendingWhatsApp) return;
+    await onSendWhatsApp();
+    setWhatsAppGateStatus("sent");
+    setResolvedInModal("sent");
+    onWhatsAppGateResolved?.("sent");
+    setShowWhatsAppConfirm(false);
+  };
+
+  const handleSkipToPrint = () => {
+    if (sendingWhatsApp) return;
+    setWhatsAppGateStatus("skipped");
+    setResolvedInModal("skipped");
+    onWhatsAppGateResolved?.("skipped");
+    setShowWhatsAppConfirm(false);
+  };
 
   const handlePrint = () => {
     const printContent = receiptRef.current?.innerHTML;
@@ -397,8 +459,51 @@ export default function ThermalReceipt({ invoice, settings, services, onClose, o
           </div>
         </div>
 
+        {/* Mandatory WhatsApp Step & Dispatch Feedback Strip */}
+        <div className="px-5 pt-3 bg-slate-50 border-t border-slate-200 space-y-2" dir="rtl">
+          {whatsappNotice && (
+            <div
+              className={`rounded-lg px-3 py-2 border text-xs font-bold font-cairo flex items-start gap-2 ${
+                whatsappNotice.type === "success"
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                  : "bg-rose-50 border-rose-200 text-rose-900"
+              }`}
+            >
+              {whatsappNotice.type === "success" ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              )}
+              <span className="leading-relaxed">{whatsappNotice.text}</span>
+            </div>
+          )}
+
+          {isPrintLocked && (
+            <div className="rounded-lg px-3 py-2 bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold font-cairo flex items-start gap-2">
+              <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">
+                خطوة إلزامية قبل الطباعة: اضغط أولاً على زر <strong className="text-emerald-800">«رسالة واتساب (API)»</strong> لتأكيد الإرسال أو التخطي، وبعدها سيُتاح زر الطباعة.
+              </span>
+            </div>
+          )}
+
+          {!isPrintLocked && resolvedInModal === "skipped" && (
+            <div className="rounded-lg px-3 py-1.5 bg-amber-50/70 border border-amber-200 text-amber-900 text-[11px] font-bold font-cairo flex items-center gap-1.5">
+              <SkipForward className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>تم تخطي إرسال الواتساب — زر الطباعة متاح الآن.</span>
+            </div>
+          )}
+
+          {!isPrintLocked && resolvedInModal === "sent" && !whatsappNotice && (
+            <div className="rounded-lg px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-bold font-cairo flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>تم تنفيذ خطوة الواتساب — زر الطباعة متاح الآن.</span>
+            </div>
+          )}
+        </div>
+
         {/* Footer Actions */}
-        <div className="px-6 py-4 bg-slate-50 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100">
+        <div className="px-5 py-3.5 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
           <button 
             type="button"
             onClick={onClose} 
@@ -412,8 +517,10 @@ export default function ThermalReceipt({ invoice, settings, services, onClose, o
               <button 
                 type="button"
                 disabled={sendingWhatsApp}
-                onClick={onSendWhatsApp} 
-                className="px-4 py-2 bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed rounded-lg text-sm font-bold font-cairo flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                onClick={handleWhatsAppButtonClick} 
+                className={`px-4 py-2 bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed rounded-lg text-sm font-bold font-cairo flex items-center gap-1.5 transition-all cursor-pointer shadow-xs ${
+                  isPrintLocked ? "ring-2 ring-emerald-400 ring-offset-1" : ""
+                }`}
                 title="إرسال رسالة ترحيبية وتفاصيل الفاتورة عبر واتساب (Mojeeb API)"
               >
                 {sendingWhatsApp ? (
@@ -431,14 +538,108 @@ export default function ThermalReceipt({ invoice, settings, services, onClose, o
             )}
             <button 
               type="button"
-              onClick={handlePrint} 
-              className="px-5 py-2 bg-slate-900 text-white hover:bg-slate-800 rounded-lg text-sm font-bold font-cairo flex items-center gap-2 transition-colors cursor-pointer shadow-xs"
+              disabled={isPrintLocked || sendingWhatsApp}
+              onClick={handlePrint}
+              title={isPrintLocked ? "يجب الضغط على زر رسالة واتساب أولاً لتفعيل الطباعة" : "طباعة الفاتورة الحرارية"}
+              className={`px-5 py-2 rounded-lg text-sm font-bold font-cairo flex items-center gap-2 transition-colors shadow-xs ${
+                isPrintLocked
+                  ? "bg-slate-300 text-slate-500 cursor-not-allowed"
+                  : "bg-slate-900 text-white hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+              }`}
             >
-              <Printer className="w-4 h-4" />
-              اطبع الآن
+              {isPrintLocked ? (
+                <>
+                  <Lock className="w-4 h-4" />
+                  اطبع الآن
+                </>
+              ) : (
+                <>
+                  <Printer className="w-4 h-4" />
+                  اطبع الآن
+                </>
+              )}
             </button>
           </div>
         </div>
+
+        {/* In-App Confirmation Dialog: Send WhatsApp vs Skip to Print */}
+        {showWhatsAppConfirm && (
+          <div
+            dir="rtl"
+            className="absolute inset-0 z-30 bg-slate-950/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden font-cairo">
+              <div className="bg-emerald-600 text-white px-5 py-4 flex items-center gap-3">
+                <div className="p-2 bg-white/15 rounded-xl shrink-0">
+                  <MessageSquare className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="font-extrabold text-sm">تأكيد إرسال رسالة واتساب</h4>
+                  <p className="text-[11px] text-emerald-100 mt-0.5">فاتورة رقم #{invoice.invoiceId}</p>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <p className="text-xs sm:text-sm font-bold text-slate-800 leading-relaxed">
+                  هل تريد إرسال رسالة الفاتورة عبر واتساب للعميل الآن، أم التخطي إلى الطباعة؟
+                </p>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 font-semibold">العميل:</span>
+                    <span className="font-bold text-slate-900 truncate">{primaryCustomer?.arabicName || "غير محدد"}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 font-semibold">رقم الهاتف:</span>
+                    <span className={`font-mono font-bold ${primaryCustomer?.phone?.trim() ? "text-emerald-700" : "text-rose-600"}`}>
+                      {primaryCustomer?.phone?.trim() || "غير مسجل"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={sendingWhatsApp}
+                    onClick={handleConfirmSendWhatsApp}
+                    className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-colors shadow-xs cursor-pointer"
+                  >
+                    {sendingWhatsApp ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        جاري إرسال رسالة واتساب...
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-4 h-4" />
+                        نعم، إرسال رسالة واتساب
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={sendingWhatsApp}
+                    onClick={handleSkipToPrint}
+                    className="w-full py-2.5 px-4 bg-amber-100 hover:bg-amber-200 border border-amber-300 disabled:opacity-60 disabled:cursor-not-allowed text-amber-950 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <SkipForward className="w-4 h-4" />
+                    تخطي إلى الطباعة
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={sendingWhatsApp}
+                    onClick={() => setShowWhatsAppConfirm(false)}
+                    className="w-full py-1.5 text-slate-500 hover:text-slate-800 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    رجوع
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
       </div>
     </div>
