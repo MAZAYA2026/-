@@ -69,6 +69,7 @@ interface DocumentScannerModalProps {
   allowDirectUse?: boolean;
   invoiceDirectMode?: boolean;
   targetCustomerLabel?: string;
+  confirmButtonLabel?: string;
 }
 
 type IdStep = "front" | "back" | "verify";
@@ -82,6 +83,7 @@ export default function DocumentScannerModal({
   allowDirectUse = false,
   invoiceDirectMode = false,
   targetCustomerLabel,
+  confirmButtonLabel,
 }: DocumentScannerModalProps) {
   const [idStep, setIdStep] = useState<IdStep>("front");
 
@@ -394,7 +396,7 @@ export default function DocumentScannerModal({
   if (!isOpen) return null;
 
   return (
-    <div dir="rtl" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs font-cairo">
+    <div dir="rtl" className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs font-cairo">
       <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
 
         {/* Modal Header */}
@@ -879,7 +881,12 @@ export default function DocumentScannerModal({
                   className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{targetCustomerLabel ? `إدراج في ${targetCustomerLabel}` : "إدراج البيانات في الفاتورة"}</span>
+                  <span>
+                    {confirmButtonLabel ||
+                      (targetCustomerLabel
+                        ? `إدراج في ${targetCustomerLabel}`
+                        : "إدراج البيانات في الفاتورة")}
+                  </span>
                 </button>
               )}
             </div>

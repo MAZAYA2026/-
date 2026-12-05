@@ -9,7 +9,6 @@ import {
   FileText, 
   User, 
   Sparkles, 
-  FileSpreadsheet,
   CheckSquare,
   Square,
   Zap,
@@ -20,8 +19,7 @@ import {
   savePotentialCustomers, 
   updatePotentialCustomerOnServer, 
   deletePotentialCustomerOnServer, 
-  syncPotentialCustomersToGoogleSheets, 
-  exportPotentialCustomersToExcel 
+  syncPotentialCustomersToGoogleSheets
 } from "../lib/api";
 import FastPotentialCustomerModal from "./FastPotentialCustomerModal";
 
@@ -269,19 +267,6 @@ export default function PotentialCustomersPanel({
     }
   };
 
-  // Export to Excel / CSV
-  const handleExportExcel = () => {
-    const listToExport = selectedIds.length > 0
-      ? potentialCustomers.filter((c) => selectedIds.includes(c.id))
-      : filteredCustomers;
-
-    if (listToExport.length === 0) {
-      alert("لا توجد بيانات عملاء لتصديرها.");
-      return;
-    }
-    exportPotentialCustomersToExcel(listToExport);
-  };
-
   // Sync to Google Sheet
   const handleSyncToGoogleSheets = async () => {
     const webhookUrl = settings?.googleSheetWebhookUrl;
@@ -335,16 +320,6 @@ export default function PotentialCustomersPanel({
           >
             <Zap className="w-4 h-4 text-amber-300" />
             <span>العملاء المحتملين</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            className="px-3.5 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
-            title="تصدير شيت إكسيل للعملاء المحتملين (ورقة جديدة مخصصة)"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-200" />
-            <span>تصدير إكسيل</span>
           </button>
 
           <button
@@ -491,13 +466,6 @@ export default function PotentialCustomersPanel({
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>إنشاء فاتورة للمحددين ({selectedIds.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleExportExcel}
-                className="px-2.5 py-1 bg-white border border-indigo-300 hover:bg-indigo-100 rounded-lg text-indigo-800 transition-colors cursor-pointer"
-              >
-                تصدير المحددين لإكسيل
               </button>
               <button
                 type="button"

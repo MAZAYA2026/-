@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
-  Zap,
   X,
   ClipboardPaste,
   Plus,
@@ -9,9 +8,7 @@ import {
   AlertCircle,
   Sparkles,
   Wand2,
-  Mic,
-  Square,
-  Loader2,
+  Camera,
   Check,
 } from "lucide-react";
 import {
@@ -19,7 +16,6 @@ import {
   PotentialCustomer,
   DEFAULT_APPLICANT_CAPACITIES,
 } from "../types";
-import { parseVoiceCustomerWithAI } from "../lib/api";
 import {
   ParsedFastCustomer,
   QUICK_PROFESSIONS,
@@ -31,6 +27,7 @@ import {
   parsePastedCustomerText,
   toPotentialCustomerPayload,
 } from "../lib/fastCustomerParser";
+import DocumentScannerModal from "./DocumentScannerModal";
 
 interface FastPotentialCustomerModalProps {
   isOpen: boolean;
@@ -61,334 +58,84 @@ export default function FastPotentialCustomerModal({
   onSaveBatch,
   allowDirectUse = true,
 }: FastPotentialCustomerModalProps) {
-  // Paste & Voice workspace state
+  // Paste & Photo workspace state
   const [pasteText, setPasteText] = useState("");
   const [pasteRows, setPasteRows] = useState<ParsedFastCustomer[]>([]);
 
-  // Voice dictation state
-  const [voiceStatus, setVoiceStatus] = useState<"idle" | "recording" | "processing">("idle");
-  const [voiceElapsedSec, setVoiceElapsedSec] = useState<number>(0);
-  const [voiceFeedback, setVoiceFeedback] = useState<{
+  // National ID Photography scanner state
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState<{
     type: "success" | "error";
     text: string;
-    transcript?: string;
   } | null>(null);
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const voiceTimerRef = useRef<number | null>(null);
-  const voiceCancelledRef = useRef<boolean>(false);
   const rowsTableRef = useRef<HTMLDivElement | null>(null);
 
   // Save & feedback state
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const cleanupVoiceResources = () => {
-    if (voiceTimerRef.current !== null) {
-      window.clearInterval(voiceTimerRef.current);
-      voiceTimerRef.current = null;
-    }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch {}
-      });
-      mediaStreamRef.current = null;
-    }
-    mediaRecorderRef.current = null;
-  };
-
-  const cancelVoiceDictation = () => {
-    voiceCancelledRef.current = true;
-    try {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-        mediaRecorderRef.current.stop();
-      }
-    } catch {}
-    cleanupVoiceResources();
-    setVoiceStatus("idle");
-    setVoiceElapsedSec(0);
-  };
-
-  const stopVoiceDictation = () => {
-    voiceCancelledRef.current = false;
-    try {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-        mediaRecorderRef.current.stop();
-      } else {
-        cleanupVoiceResources();
-        setVoiceStatus("idle");
-        setVoiceElapsedSec(0);
-      }
-    } catch {
-      cleanupVoiceResources();
-      setVoiceStatus("idle");
-      setVoiceElapsedSec(0);
-    }
-  };
-
   useEffect(() => {
     if (isOpen) {
       setErrorMsg(null);
     } else {
-      cancelVoiceDictation();
+      setIsScannerOpen(false);
     }
   }, [isOpen]);
 
-  useEffect(() => {
-    return () => {
-      voiceCancelledRef.current = true;
-      try {
-        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-          mediaRecorderRef.current.stop();
-        }
-      } catch {}
-      cleanupVoiceResources();
+  // Add photographed National ID card directly as a new row in the current family batch
+  const handleCardScanned = (cust: Partial<PotentialCustomer>) => {
+    const cleanName = (cust.arabicName || "").trim();
+    const cleanNid = normalizeDigits(cust.nationalId || "").replace(/\D/g, "").slice(0, 14);
+    const cleanPhone = normalizeDigits(cust.phone || "").replace(/\D/g, "").slice(0, 11);
+    const cleanProf = (cust.profession || "").trim().slice(0, 32);
+    const cleanCapacity = (cust.applicantCapacity || "").trim();
+
+    if (!cleanName && !cleanNid) return;
+
+    const derivedBirth =
+      extractBirthDateFromNationalId(cleanNid) ||
+      (cust.birthDate ? cust.birthDate.replace(/\//g, "-") : "");
+    const inferred = inferDocAndProfessionFromBirthDate(derivedBirth);
+    const finalProf = cleanProf || inferred.suggestedProfession || "";
+    const resolvedEnglish =
+      (cust.englishName || "").trim().toUpperCase() ||
+      (cleanName ? translateNameWithDictionary(cleanName, dictionary) : "");
+
+    const newRow: ParsedFastCustomer = {
+      tempId: `scan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      arabicName: cleanName,
+      englishName: resolvedEnglish,
+      nationalId: cleanNid,
+      birthDate: derivedBirth,
+      profession: finalProf,
+      phone: cleanPhone,
+      applicantCapacity: cleanCapacity,
+      documentType: "بطاقة_رقم_قومي",
+      notes: "",
     };
-  }, []);
 
-  const formatVoiceTimer = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-  };
+    const blockLines: string[] = [];
+    if (cleanName) blockLines.push(cleanName);
+    if (cleanNid) blockLines.push(`الرقم القومي: ${cleanNid}`);
+    if (finalProf) blockLines.push(`المهنة: ${finalProf}`);
+    if (cleanPhone) blockLines.push(`الهاتف: ${cleanPhone}`);
+    const blockText = blockLines.join("\n");
 
-  const startVoiceDictation = async () => {
-    if (voiceStatus !== "idle") return;
-
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === "undefined"
-    ) {
-      setVoiceFeedback({
-        type: "error",
-        text: "المتصفح الحالي لا يدعم تسجيل الصوت بالميكروفون. يرجى استخدام متصفح حديث مثل Chrome أو Edge.",
-      });
-      return;
+    if (blockText) {
+      setPasteText((prev) => (prev.trim() ? `${prev.trim()}\n\n${blockText}` : blockText));
     }
 
-    setVoiceFeedback(null);
+    setPasteRows((prev) => [...prev, newRow]);
     setErrorMsg(null);
+    setScanFeedback({
+      type: "success",
+      text: `تم تصوير البطاقة وإضافة «${cleanName || cleanNid}» في صف جديد — يمكنك تصوير بطاقة فرد آخر من الأسرة أو الحفظ الآن.`,
+    });
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-
-      const preferredTypes = [
-        "audio/webm;codecs=opus",
-        "audio/webm",
-        "audio/mp4",
-        "audio/ogg;codecs=opus",
-        "audio/ogg",
-      ];
-      const chosenType = preferredTypes.find((t) => {
-        try {
-          return MediaRecorder.isTypeSupported(t);
-        } catch {
-          return false;
-        }
-      });
-
-      const recorder = chosenType
-        ? new MediaRecorder(stream, { mimeType: chosenType })
-        : new MediaRecorder(stream);
-
-      mediaStreamRef.current = stream;
-      mediaRecorderRef.current = recorder;
-      audioChunksRef.current = [];
-      voiceCancelledRef.current = false;
-
-      recorder.ondataavailable = (event: BlobEvent) => {
-        if (event.data && event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      recorder.onerror = () => {
-        cleanupVoiceResources();
-        setVoiceStatus("idle");
-        setVoiceElapsedSec(0);
-        setVoiceFeedback({
-          type: "error",
-          text: "حدث خطأ غير متوقع أثناء التسجيل الصوتي. يرجى المحاولة مرة أخرى.",
-        });
-      };
-
-      recorder.onstop = async () => {
-        const wasCancelled = voiceCancelledRef.current;
-        const rawMime = recorder.mimeType || chosenType || "audio/webm";
-        const baseMime = rawMime.split(";")[0].trim() || "audio/webm";
-        const chunks = [...audioChunksRef.current];
-        audioChunksRef.current = [];
-        cleanupVoiceResources();
-
-        if (wasCancelled) {
-          setVoiceStatus("idle");
-          setVoiceElapsedSec(0);
-          return;
-        }
-
-        const audioBlob = new Blob(chunks, { type: baseMime });
-        if (audioBlob.size < 400) {
-          setVoiceStatus("idle");
-          setVoiceElapsedSec(0);
-          setVoiceFeedback({
-            type: "error",
-            text: "التسجيل قصير جداً أو لم يُلتقط صوت واضح. اضغط على الميكروفون وتحدث بجملة واضحة ثم اضغط إيقاف.",
-          });
-          return;
-        }
-
-        setVoiceStatus("processing");
-        try {
-          const dataUrl: string = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              if (typeof reader.result === "string") {
-                resolve(reader.result);
-              } else {
-                reject(new Error("تعذر قراءة الملف الصوتي."));
-              }
-            };
-            reader.onerror = () => reject(new Error("تعذر قراءة الملف الصوتي."));
-            reader.readAsDataURL(audioBlob);
-          });
-
-          const response = await parseVoiceCustomerWithAI({
-            audio: dataUrl,
-            mimeType: baseMime,
-            applicantCapacities,
-            allowMultiple: true,
-          });
-
-          const rawList =
-            Array.isArray(response.customers) && response.customers.length > 0
-              ? response.customers
-              : response.extracted
-                ? [response.extracted]
-                : [];
-
-          const newRows: ParsedFastCustomer[] = [];
-          const formattedBlocks: string[] = [];
-          const seedBase = Date.now();
-
-          rawList.forEach((ex, idx) => {
-            const cleanNid = normalizeDigits(ex?.nationalId || "").replace(/\D/g, "").slice(0, 14);
-            const cleanPhone = normalizeDigits(ex?.phone || "").replace(/\D/g, "").slice(0, 11);
-            const cleanName = (ex?.arabicName || "").trim();
-            const cleanProf = (ex?.profession || "").trim().slice(0, 32);
-            const cleanCapacity = (ex?.applicantCapacity || "").trim();
-
-            if (!cleanName && !cleanNid && !cleanProf && !cleanPhone) return;
-
-            const derivedBirth =
-              extractBirthDateFromNationalId(cleanNid) ||
-              (ex?.birthDate ? ex.birthDate.replace(/\//g, "-") : "");
-            const inferred = inferDocAndProfessionFromBirthDate(derivedBirth);
-            const finalProf = cleanProf || inferred.suggestedProfession || "";
-
-            const blockLines: string[] = [];
-            if (cleanName) blockLines.push(cleanName);
-            if (cleanNid) blockLines.push(`الرقم القومي: ${cleanNid}`);
-            if (finalProf) blockLines.push(`المهنة: ${finalProf}`);
-            if (cleanPhone) blockLines.push(`الهاتف: ${cleanPhone}`);
-            if (blockLines.length > 0) {
-              formattedBlocks.push(blockLines.join("\n"));
-            }
-
-            newRows.push({
-              tempId: `voice-${seedBase}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-              arabicName: cleanName,
-              englishName: cleanName ? translateNameWithDictionary(cleanName, dictionary) : "",
-              nationalId: cleanNid,
-              birthDate: derivedBirth,
-              profession: finalProf,
-              phone: cleanPhone,
-              applicantCapacity: cleanCapacity,
-              documentType: derivedBirth
-                ? inferred.documentType
-                : cleanNid
-                  ? "بطاقة_رقم_قومي"
-                  : "يدوي",
-              notes: "",
-            });
-          });
-
-          if (newRows.length === 0) {
-            setVoiceFeedback({
-              type: "error",
-              text: "لم يتم التعرف على بيانات عملاء من التسجيل الصوتي. يرجى ذكر الأسماء والأرقام القومية والمهن بوضوح.",
-              transcript: response.transcript || undefined,
-            });
-          } else {
-            const joinedBlocks = formattedBlocks.join("\n\n");
-            if (joinedBlocks) {
-              setPasteText((prev) =>
-                prev.trim() ? `${prev.trim()}\n\n${joinedBlocks}` : joinedBlocks
-              );
-            }
-
-            setPasteRows((prev) => [...prev, ...newRows]);
-
-            setTimeout(() => {
-              rowsTableRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-            }, 60);
-
-            setVoiceFeedback({
-              type: "success",
-              text:
-                newRows.length === 1
-                  ? "تم إنشاء صف جديد وإدراج بيانات العميل بالصوت تلقائياً — يمكنك الإملاء لفرد آخر أو الحفظ الآن."
-                  : `تم إنشاء (${newRows.length}) صفوف جديدة تلقائياً لكافة الأفراد من التسجيل الصوتي — يمكنك المراجعة أو إضافة المزيد أو الحفظ الآن.`,
-              transcript: response.transcript || undefined,
-            });
-          }
-        } catch (err: any) {
-          setVoiceFeedback({
-            type: "error",
-            text: err?.message || "تعذر تحليل التسجيل الصوتي، يرجى المحاولة مرة أخرى.",
-          });
-        } finally {
-          setVoiceStatus("idle");
-          setVoiceElapsedSec(0);
-        }
-      };
-
-      setVoiceElapsedSec(0);
-      setVoiceStatus("recording");
-      recorder.start(250);
-
-      voiceTimerRef.current = window.setInterval(() => {
-        setVoiceElapsedSec((prev) => {
-          const next = prev + 1;
-          if (next >= 120) {
-            stopVoiceDictation();
-          }
-          return next;
-        });
-      }, 1000);
-    } catch (err: any) {
-      cleanupVoiceResources();
-      let msg = "تعذر الوصول إلى الميكروفون. يرجى التأكد من توصيله والسماح به من إعدادات المتصفح.";
-      if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
-        msg = "تم رفض إذن الميكروفون. يرجى السماح للموقع باستخدام الميكروفون من شريط العنوان ثم المحاولة مجدداً.";
-      } else if (err?.name === "NotFoundError" || err?.name === "DevicesNotFoundError") {
-        msg = "لم يتم العثور على ميكروفون متصل بهذا الجهاز.";
-      }
-      setVoiceFeedback({
-        type: "error",
-        text: msg,
-      });
-    }
+    setTimeout(() => {
+      rowsTableRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 60);
   };
 
   // Auto-parse WhatsApp / text paste instantaneously on input change (0ms client-side)
@@ -475,7 +222,7 @@ export default function FastPotentialCustomerModal({
   const handleSaveAll = async (useFirstImmediately = false) => {
     setErrorMsg(null);
     if (nonEmptyRows.length === 0) {
-      setErrorMsg("أدخل بيانات عميل واحد على الأقل عبر اللصق أو الإملاء الصوتي قبل الحفظ.");
+      setErrorMsg("أدخل بيانات عميل واحد على الأقل عبر اللصق أو تصوير البطاقة قبل الحفظ.");
       return;
     }
     if (invalidRowsCount > 0) {
@@ -483,10 +230,6 @@ export default function FastPotentialCustomerModal({
         `يوجد ${invalidRowsCount} صف ينقصه الاسم بالعربي أو يحتوي على رقم قومي غير مكتمل (اتركه فارغاً أو أدخل 14 رقماً). يرجى استكماله أو حذفه.`
       );
       return;
-    }
-
-    if (voiceStatus !== "idle") {
-      cancelVoiceDictation();
     }
 
     setIsSaving(true);
@@ -508,7 +251,7 @@ export default function FastPotentialCustomerModal({
       await onSaveBatch(payloads, useFirstImmediately);
       setPasteText("");
       setPasteRows([]);
-      setVoiceFeedback(null);
+      setScanFeedback(null);
       onClose();
     } catch (err: any) {
       setErrorMsg(err?.message || "حدث خطأ أثناء الحفظ.");
@@ -533,7 +276,7 @@ export default function FastPotentialCustomerModal({
                 <span>العملاء المحتملين</span>
               </h2>
               <p className="text-xs text-slate-200/90">
-                أدخل بيانات العميل أو الأسرة بالكتابة أو اللصق أو الإملاء الصوتي ليتم استخراج البيانات والترجمة تلقائياً
+                أدخل بيانات العميل أو الأسرة بالكتابة أو اللصق أو تصوير البطاقة الشخصية (وجه + ظهر) ليتم استخراج البيانات والترجمة تلقائياً
               </p>
             </div>
           </div>
@@ -541,7 +284,7 @@ export default function FastPotentialCustomerModal({
           <button
             type="button"
             onClick={() => {
-              cancelVoiceDictation();
+              setIsScannerOpen(false);
               onClose();
             }}
             className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer shrink-0"
@@ -559,12 +302,12 @@ export default function FastPotentialCustomerModal({
             </div>
           )}
 
-          {/* Top Instruction + Voice Dictation Bar */}
+          {/* Top Instruction + National ID Photography Bar */}
           <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs text-emerald-950">
             <div className="flex items-start gap-2 min-w-0">
               <Wand2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
               <div className="min-w-0">
-                <p className="font-bold">الصق رسالة العميل من الواتساب أو أملِ البيانات بالصوت (عميل واحد أو أفراد أسرة كاملة)</p>
+                <p className="font-bold">الصق رسالة العميل من الواتساب أو صوّر البطاقة الشخصية (وجه + ظهر) لإضافة فرد أو أسرة كاملة</p>
                 <p className="text-[11px] text-emerald-800">
                   كل الأسماء المسجلة طالما هذه النافذة مفتوحة تُحفظ معاً كمجموعة أسرة واحدة متتابعة لتظهر مجمّعة في فاتورة واحدة عند الإنشاء.
                 </p>
@@ -572,65 +315,39 @@ export default function FastPotentialCustomerModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {/* Smart One-Sentence Voice Dictation Control */}
-              {voiceStatus === "recording" ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={stopVoiceDictation}
-                    className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs transition-colors"
-                    title="إيقاف التسجيل وإدراج بيانات العميل تلقائياً"
-                  >
-                    <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
-                    <Square className="w-3 h-3 fill-current" />
-                    <span>إيقاف وإدراج</span>
-                    <span className="font-mono tabular-nums text-[10px] bg-red-800/70 px-1.5 py-0.5 rounded">
-                      {formatVoiceTimer(voiceElapsedSec)}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={cancelVoiceDictation}
-                    className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap transition-colors"
-                  >
-                    إلغاء
-                  </button>
-                </>
-              ) : voiceStatus === "processing" ? (
-                <span className="px-3 py-1.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
-                  <span>جاري تفريغ الصوت...</span>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={startVoiceDictation}
-                  className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap transition-colors"
-                  title="إملاء بيانات العميل (الاسم والرقم القومي والمهنة والهاتف) بجملة واحدة عبر الميكروفون"
-                >
-                  <Mic className="w-3.5 h-3.5 shrink-0" />
-                  <span>إملاء بالصوت</span>
-                </button>
-              )}
+              {/* National ID Photography Trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  setScanFeedback(null);
+                  setErrorMsg(null);
+                  setIsScannerOpen(true);
+                }}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap transition-colors"
+                title="تصوير وجه وظهر البطاقة الشخصية لاستخراج بيانات العميل دفعة واحدة وإضافته صفاً جديداً"
+              >
+                <Camera className="w-4 h-4 shrink-0" />
+                <span>تصوير البطاقة (وجه + ظهر)</span>
+              </button>
 
               <button
                 type="button"
                 onClick={() => handlePasteTextChange(SAMPLE_WHATSAPP_TEXT)}
-                className="px-3 py-1.5 bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-900 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer whitespace-nowrap"
+                className="px-3 py-2 bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-900 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer whitespace-nowrap"
               >
                 تجربة مثال جاهز ✨
               </button>
 
-              {pasteText.trim() && (
+              {(pasteText.trim() || pasteRows.length > 0) && (
                 <button
                   type="button"
                   onClick={() => {
                     setPasteText("");
                     setPasteRows([]);
-                    setVoiceFeedback(null);
+                    setScanFeedback(null);
                     setErrorMsg(null);
                   }}
-                  className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer whitespace-nowrap transition-colors"
+                  className="px-2.5 py-2 bg-white border border-slate-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer whitespace-nowrap transition-colors"
                 >
                   مسح الكل
                 </button>
@@ -638,46 +355,26 @@ export default function FastPotentialCustomerModal({
             </div>
           </div>
 
-          {/* Live Recording Guidance Strip */}
-          {voiceStatus === "recording" && (
-            <div className="bg-red-50 border border-red-200 text-red-900 rounded-xl px-3.5 py-2.5 text-xs flex items-start gap-2">
-              <Mic className="w-4 h-4 text-red-600 shrink-0 mt-0.5 animate-pulse" />
-              <div className="min-w-0 leading-relaxed">
-                <span className="font-extrabold">جاري الاستماع... </span>
-                <span className="text-red-800">
-                  يمكنك إملاء فرد واحد أو <strong>عدة أفراد من الأسرة معاً في تسجيل واحد</strong> (مثل 6 أفراد) — مثال: «الأول أحمد محمد علي 2950812... محاسب 010...، الثاني سارة محمود 298... ربة منزل، الثالث يوسف أحمد 315... طالب...» وسيتم إنشاء صف مستقل لكل فرد تلقائياً فور الضغط على <strong>إيقاف وإدراج</strong>.
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* Voice Result / Error Feedback */}
-          {voiceFeedback && (
+          {/* Photo Scan Feedback */}
+          {scanFeedback && (
             <div
               className={`rounded-xl px-3.5 py-2 text-xs flex items-start justify-between gap-2 border ${
-                voiceFeedback.type === "success"
+                scanFeedback.type === "success"
                   ? "bg-emerald-50 border-emerald-200 text-emerald-900"
                   : "bg-rose-50 border-rose-200 text-rose-900"
               }`}
             >
-              <div className="min-w-0 space-y-0.5">
-                <div className="font-bold flex items-center gap-1.5">
-                  {voiceFeedback.type === "success" ? (
-                    <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                  ) : (
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                  )}
-                  <span>{voiceFeedback.text}</span>
-                </div>
-                {voiceFeedback.transcript && (
-                  <p className="text-[11px] opacity-85 truncate" title={voiceFeedback.transcript}>
-                    النص المسموع: «{voiceFeedback.transcript}»
-                  </p>
+              <div className="min-w-0 font-bold flex items-center gap-1.5">
+                {scanFeedback.type === "success" ? (
+                  <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
                 )}
+                <span>{scanFeedback.text}</span>
               </div>
               <button
                 type="button"
-                onClick={() => setVoiceFeedback(null)}
+                onClick={() => setScanFeedback(null)}
                 className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer shrink-0"
                 title="إغلاق التنبيه"
               >
@@ -690,7 +387,7 @@ export default function FastPotentialCustomerModal({
             rows={5}
             value={pasteText}
             onChange={(e) => handlePasteTextChange(e.target.value)}
-            placeholder={`الصق هنا بيانات عميل أو عدة عملاء من واتساب بأي تنسيق، أو اضغط زر «إملاء بالصوت» أعلاه، مثال:\nأحمد محمد علي حسن - 29508121601234 - محاسب - 01012345678\nأو على سطور منفصلة لكل عميل...`}
+            placeholder={`الصق هنا بيانات عميل أو عدة عملاء من واتساب بأي تنسيق، أو اضغط زر «تصوير البطاقة (وجه + ظهر)» أعلاه، مثال:\nأحمد محمد علي حسن - 29508121601234 - محاسب - 01012345678\nأو على سطور منفصلة لكل عميل...`}
             className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-xs font-bold text-slate-900 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
           />
 
@@ -708,14 +405,24 @@ export default function FastPotentialCustomerModal({
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setPasteRows((prev) => [...prev, createEmptyFastCustomer(prev.length)])}
-                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>إضافة صف</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsScannerOpen(true)}
+                    className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>تصوير فرد آخر</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPasteRows((prev) => [...prev, createEmptyFastCustomer(prev.length)])}
+                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة صف</span>
+                  </button>
+                </div>
               </div>
 
               <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white">
@@ -871,7 +578,7 @@ export default function FastPotentialCustomerModal({
             </div>
           ) : (
             <div className="text-center py-6 border border-dashed border-slate-200 rounded-2xl text-xs text-slate-400">
-              قم بلصق نص رسالة واتساب في المربع أعلاه أو اضغط «إملاء بالصوت» لتظهر النتائج فوراً هنا
+              قم بلصق نص رسالة واتساب في المربع أعلاه أو اضغط «تصوير البطاقة (وجه + ظهر)» لتظهر النتائج فوراً هنا
             </div>
           )}
         </div>
@@ -882,7 +589,7 @@ export default function FastPotentialCustomerModal({
             <button
               type="button"
               onClick={() => {
-                cancelVoiceDictation();
+                setIsScannerOpen(false);
                 onClose();
               }}
               className="px-4 py-2 border border-slate-300 text-slate-700 hover:bg-slate-200 rounded-xl font-bold cursor-pointer"
@@ -934,6 +641,18 @@ export default function FastPotentialCustomerModal({
           </div>
         </div>
       </div>
+
+      {/* National ID Front+Back Batch Photography Modal */}
+      <DocumentScannerModal
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onSaveCustomer={(cust) => handleCardScanned(cust)}
+        dictionary={dictionary}
+        applicantCapacities={applicantCapacities}
+        allowDirectUse={true}
+        invoiceDirectMode={true}
+        confirmButtonLabel="إضافة الفرد للجدول"
+      />
     </div>
   );
 }
