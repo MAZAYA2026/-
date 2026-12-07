@@ -307,9 +307,11 @@ export default function ThermalReceipt({
                         صفة مقدم الطلب: <span className="font-bold">{customer.applicantCapacity}</span>
                       </div>
                     )}
-                    <div className="text-[11px] text-black font-bold font-mono">
-                      الهاتف: {customer.phone}
-                    </div>
+                    {customer.phone?.trim() && (
+                      <div className="text-[11px] text-black font-bold font-mono">
+                        الهاتف: {customer.phone}
+                      </div>
+                    )}
 
                     <div className="border-t-2 border-dashed border-black my-2"></div>
 

@@ -110,7 +110,7 @@ export interface HolidayItem {
   shifted?: boolean; // تم ترحيلها بقرار حكومي
 }
 
-export type MojeebTemplateScenario = "firstContact" | "welcome" | "ready" | "delivered" | "partialReady" | "reminder";
+export type MojeebTemplateScenario = "firstContact" | "welcome" | "welcomePassport" | "ready" | "delivered" | "partialReady" | "reminder";
 
 export interface MojeebTemplateParamMapping {
   key: string;
@@ -137,6 +137,7 @@ export interface MojeebTemplateConfig {
 export interface MojeebTemplatesSettings {
   firstContact?: MojeebTemplateConfig;
   welcome?: MojeebTemplateConfig;
+  welcomePassport?: MojeebTemplateConfig;
   ready?: MojeebTemplateConfig;
   delivered?: MojeebTemplateConfig;
   partialReady?: MojeebTemplateConfig;
@@ -149,11 +150,13 @@ export interface AppSettings {
   footerText: string; // خاتمة الفاتورة
   contactPhone?: string; // رقم هاتف التواصل والشكاوى
   firstContactMessage?: string; // قالب رسالة مراسلة العميل لأول مرة (بدء محادثة جديدة)
-  welcomeMessage: string; // رسالة ترحيب واستلام الطلب الأولى
+  welcomeMessage: string; // رسالة ترحيب واستلام الطلب الأولى (لباقي الخدمات)
+  welcomePassportMessage?: string; // رسالة ترحيب واستلام الطلب المخصصة لخدمات الجوازات (التي تبدأ بـ # أو ##)
   readyMessage: string; // رسالة جاهز للتسليم (للمعاملات العامة)
   readyPassportMessage?: string; // رسالة جاهز للتسليم الخاصة بمعاملات جوازات السفر (التي تبدأ بـ #)
   partialReadyMessage?: string; // قالب رسالة الإنجاز الجزئي للخدمات واستكمال باقي المعاملات تباعاً
   reminderMessage?: string; // قالب رسالة تذكير بموعد تسليم المعاملة
+  urgentPassportReminderMessage?: string; // قالب رسالة التذكير العاجل المخصص لخدمات الجوازات (#) عبر واتساب
   deliveryMessage: string; // رسالة تم التسليم
   whatsappTemplate?: string; // (ملغي - البديل عنه رسالة الترحيب واستلام الطلب منعاً لتكرار البيانات)
   googleSheetWebhookUrl?: string; // Web App Webhook URL (https://script.google.com/macros/s/.../exec)

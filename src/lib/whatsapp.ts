@@ -230,6 +230,35 @@ export function buildReceiptFormattedWhatsAppMessage(
   return sections.join(`\n\n${WHATSAPP_DIVIDER}\n\n`);
 }
 
+export const DEFAULT_WELCOME_PASSPORT_MESSAGE = `🛂 *{اسم_المكتب}*
+_{الترويسة_الفرعية}_
+
+────────────────────────────
+
+📄 *رقم الفاتورة:* #{رقم_الفاتورة}
+📅 *تاريخ الفاتورة:* {تاريخ_اليوم}
+👤 *الموظف المسؤول:* {الموظف}
+📌 *حالة الفاتورة:* {حالة_الفاتورة}
+🕒 *موعد استلام الجواز المتوقع (أيام عمل رسمية):*
+📅 {موعد_التسليم}
+
+────────────────────────────
+
+{تفاصيل_الفاتورة}
+
+────────────────────────────
+
+⚠️ *تنبيهات هامة لخدمات جوازات السفر:*
+• يرجى مراجعة الاسم بالإنجليزي والبيانات المطبوعة أعلاه وإبلاغنا فوراً في حال وجود أي تعديل.
+• يرجى الاحتفاظ بأصل الفاتورة الحرارية وإحضار أصل بطاقة الرقم القومي سارية عند الاستلام.
+
+💰 *المبلغ الإجمالي الكلي للفاتورة:*
+*{السعر} ج.م*
+
+────────────────────────────
+
+{الخاتمة}`;
+
 export const DEFAULT_READY_PASSPORT_MESSAGE = `🛂 *{اسم_المكتب}*
 _{الترويسة_الفرعية}_
 
@@ -311,6 +340,29 @@ _{الترويسة_الفرعية}_
 
 📍 {اسم_المكتب}
 📞 للاستفسار والمتابعة: {هاتف_التواصل}`;
+
+export const DEFAULT_URGENT_PASSPORT_REMINDER_MESSAGE = `🚨🛂 *تذكير عاجل — خدمة جوازات السفر*
+*{اسم_المكتب}*
+_{الترويسة_الفرعية}_
+
+────────────────────────────
+
+عزيزنا {اسم_العميل}،
+نذكّركم بشكل عاجل بقرب/حلول موعد تسليم خدمة جواز السفر الخاصة بكم بالفاتورة رقم #{رقم_الفاتورة} ✨
+
+🛂 *خدمة الجوازات:* {الخدمات_المستحقة}
+📅 *موعد التسليم:* {يوم_الموعد} {تاريخ_الموعد} ({حالة_الموعد})
+📌 *تعليمات هامة جداً للاستلام:* {تعليمات_التسليم}
+
+⚠️ *يرجى الاستعداد وإحضار:*
+• أصل بطاقة الرقم القومي سارية.
+• أصل الفاتورة الحرارية للمطابقة.
+• جواز السفر السابق (إن وجد) للتخريم والإلغاء.
+
+────────────────────────────
+
+📍 {اسم_المكتب}
+📞 للاستفسار والمتابعة الفورية: {هاتف_التواصل}`;
 
 /**
  * Number of days before a passport (#) delivery date when reminders become due
@@ -404,6 +456,39 @@ export function generateWhatsAppReminderMessage(params: {
     customerName,
     servicesSummary: servicesDue.map((s) => s.replace(/^#+\s*/, "").trim() || s).join(" + "),
     dueServicesSummary: servicesDue.map((s) => s.replace(/^#+\s*/, "").trim() || s).join(" + "),
+    deliveryDate,
+  });
+
+  let msg = applyTemplateVariables(template, {
+    ...vars,
+    "{فاصل}": WHATSAPP_DIVIDER,
+  });
+  msg = msg.replace(/\n{3,}/g, "\n\n").trim();
+  return msg;
+}
+
+/**
+ * Generates a dedicated urgent WhatsApp reminder message tailored for passport services (#).
+ */
+export function generateUrgentPassportReminderMessage(params: {
+  invoice: Invoice;
+  customerName: string;
+  servicesDue: string[];
+  deliveryDate: string;
+  services: Service[];
+  settings: AppSettings;
+}): string {
+  const { invoice, customerName, servicesDue, deliveryDate, services, settings } = params;
+  const passportOnly = servicesDue.filter((s) => isPassportServiceName(s));
+  const targetServices = passportOnly.length > 0 ? passportOnly : servicesDue;
+  const cleanedSummary = targetServices.map((s) => s.replace(/^#+\s*/, "").trim() || s).join(" + ");
+
+  const template =
+    settings.urgentPassportReminderMessage?.trim() || DEFAULT_URGENT_PASSPORT_REMINDER_MESSAGE;
+  const vars = buildInvoiceTemplateVariables(invoice, services, settings, {
+    customerName,
+    servicesSummary: cleanedSummary,
+    dueServicesSummary: cleanedSummary,
     deliveryDate,
   });
 
@@ -569,7 +654,7 @@ export function generateWhatsAppPartialReadyMessage(
 }
 
 /**
- * Checks if a service name represents a passport service (starts with #).
+ * Checks if a service name represents a passport service (starts with # or ##).
  */
 export function isPassportServiceName(serviceName: string): boolean {
   if (!serviceName) return false;
@@ -577,7 +662,7 @@ export function isPassportServiceName(serviceName: string): boolean {
 }
 
 /**
- * Checks if any service in the invoice is a passport service (starts with #).
+ * Checks if any service in the invoice is a passport service (starts with # or ##).
  */
 export function invoiceHasPassportService(inv: Invoice, services: Service[]): boolean {
   if (!inv || !inv.customers) return false;
@@ -655,7 +740,13 @@ export function generateWhatsAppWelcomeMessage(
   // The pristine receipt message contains all printed invoice elements for all customers
   const receiptMessage = buildReceiptFormattedWhatsAppMessage(inv, services, settings);
 
-  const userTemplate = settings.welcomeMessage?.trim();
+  // Detect whether the invoice contains passport services starting with # or ##
+  const isPassport = invoiceHasPassportService(inv, services);
+  const passportWelcomeTemplate = settings.welcomePassportMessage?.trim();
+  const generalWelcomeTemplate = settings.welcomeMessage?.trim();
+  const userTemplate = isPassport
+    ? (passportWelcomeTemplate || generalWelcomeTemplate)
+    : generalWelcomeTemplate;
 
   // If user has not entered a template or specifically wants the pristine full receipt
   if (!userTemplate || userTemplate === "{محتوى_الفاتورة}") {
@@ -862,6 +953,21 @@ export const RECOMMENDED_UNIFIED_META_TEMPLATE_TEXT = `مرحباً أ/ {{1}}، 
 لمراجعة البيانات أو لأي استفسار، يُرجى الرد على هذه الرسالة.`;
 
 export const RECOMMENDED_UNIFIED_META_TEMPLATE_PARAMS: { key: string; value: string }[] = [
+  { key: "1", value: "{اسم_العميل}" },
+  { key: "2", value: "{رقم_الفاتورة}" },
+  { key: "3", value: "{اسم_المكتب}" },
+  { key: "4", value: "{تفاصيل_المعاملة_المختصرة}" },
+  { key: "5", value: "{موعد_التسليم}" },
+  { key: "6", value: "{السعر}" },
+];
+
+export const RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_TEXT = `مرحباً أ/ {{1}}، تم تسجيل معاملة جواز السفر الخاصة بكم بالفاتورة رقم #{{2}} لدى {{3}}.
+🛂 تفاصيل طلب الجواز: {{4}}
+📅 موعد الاستلام المتوقع: {{5}}
+💰 الإجمالي: {{6}}
+يرجى مراجعة الاسم الإنجليزي والبيانات وإبلاغنا فوراً في حال وجود أي تعديل.`;
+
+export const RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_PARAMS: { key: string; value: string }[] = [
   { key: "1", value: "{اسم_العميل}" },
   { key: "2", value: "{رقم_الفاتورة}" },
   { key: "3", value: "{اسم_المكتب}" },
@@ -1315,7 +1421,16 @@ export async function dispatchWhatsAppViaMojeebSmart(params: {
   idempotencyKey?: string;
 }): Promise<SmartWhatsAppDispatchResult> {
   const { scenario, settings, to, recipientUsername, freeTextBody, variables, idempotencyKey } = params;
-  const tplConfig = settings.mojeebTemplates?.[scenario];
+  const directTplConfig = settings.mojeebTemplates?.[scenario];
+  const isDirectEnabled = Boolean(
+    directTplConfig && directTplConfig.enabled && directTplConfig.name?.trim() && directTplConfig.language?.trim()
+  );
+  // If passport welcome approved template is not configured/enabled yet, gracefully fall back to general welcome template
+  const fallbackTplConfig =
+    !isDirectEnabled && scenario === "welcomePassport"
+      ? settings.mojeebTemplates?.welcome
+      : undefined;
+  const tplConfig = isDirectEnabled ? directTplConfig : fallbackTplConfig;
 
   if (tplConfig && tplConfig.enabled && tplConfig.name?.trim() && tplConfig.language?.trim()) {
     const resolvedTemplate = resolveMojeebTemplatePayload(tplConfig, {

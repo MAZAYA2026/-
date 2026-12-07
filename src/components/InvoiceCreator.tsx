@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import { Service, CustomerInput, Invoice, InvoiceStatus, AppSettings, Employee, DictionaryItem, GovernmentFine, DEFAULT_APPLICANT_CAPACITIES, PotentialCustomer } from "../types";
 import { createInvoiceOnServer, saveDictionaryWord } from "../lib/api";
 import { calculateWorkingDaysDeliveryDate, getArabicDayName, isNonWorkingDay, recalculateCustomerServicesDeliveryDates } from "../lib/businessDays";
-import { generateWhatsAppWelcomeMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart } from "../lib/whatsapp";
+import { generateWhatsAppWelcomeMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart, invoiceHasPassportService } from "../lib/whatsapp";
 import { breakdownArabicName, extractAtomicWordTokens, normalizeArabic } from "../lib/dictionary";
 import { playLanguageWarningSound } from "../lib/audio";
 import { Plus, Trash2, FileText, UserPlus, Sparkles, Printer, Send, Check, AlertCircle, Info, Calendar, BookOpen, ShieldAlert, CalendarCheck, AlertTriangle, Volume2, Users, Camera, CheckSquare, Square, Search, X, RefreshCw, ChevronDown, ChevronUp, Lock } from "lucide-react";
@@ -770,17 +770,16 @@ export default function InvoiceCreator({
         isValid = false;
       }
 
-      // Check phone
-      if (!cust.phone.trim()) {
-        newErrors[`c-${cIdx}-phone`] = "رقم الهاتف إلزامي للتواصل وإرسال الإشعارات.";
-        isValid = false;
-      } else {
-        if (cust.phone.startsWith("01")) {
-          if (cust.phone.length !== 11) {
-            newErrors[`c-${cIdx}-phone`] = "رقم الهاتف المصري يبدأ بـ 01 ويجب أن يتكون من 11 رقماً.";
-            isValid = false;
-          }
+      // Check phone (required only for primary customer #1; optional for additional customers on the same invoice)
+      const trimmedPhone = cust.phone.trim();
+      if (!trimmedPhone) {
+        if (cIdx === 0) {
+          newErrors[`c-${cIdx}-phone`] = "رقم الهاتف إلزامي للتواصل وإرسال الإشعارات.";
+          isValid = false;
         }
+      } else if (trimmedPhone.startsWith("01") && trimmedPhone.length !== 11) {
+        newErrors[`c-${cIdx}-phone`] = "رقم الهاتف المصري يبدأ بـ 01 ويجب أن يتكون من 11 رقماً.";
+        isValid = false;
       }
 
       // Check passport service flags
@@ -1000,6 +999,7 @@ export default function InvoiceCreator({
       return false;
     }
 
+    const isPassportInvoice = invoiceHasPassportService(inv, services);
     const formattedMessage = generateWhatsAppWelcomeMessage(inv, services, settings);
     const templateVars = buildInvoiceTemplateVariables(inv, services, settings, {
       fullMessage: formattedMessage,
@@ -1009,7 +1009,7 @@ export default function InvoiceCreator({
 
     try {
       const result = await dispatchWhatsAppViaMojeebSmart({
-        scenario: "welcome",
+        scenario: isPassportInvoice ? "welcomePassport" : "welcome",
         settings,
         to: rawPhone,
         freeTextBody: formattedMessage,
@@ -1335,19 +1335,19 @@ export default function InvoiceCreator({
                 className={`bg-white rounded-2xl shadow-sm overflow-hidden relative transition-all ${theme.cardBorder}`}
               >
                 {/* Compact Customer Header Strip */}
-                <div className={`px-4 py-2 flex flex-wrap justify-between items-center gap-2 ${theme.headerBg}`}>
+                <div className={`px-5 py-2.5 flex flex-wrap justify-between items-center gap-2 ${theme.headerBg}`}>
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className={`w-6 h-6 rounded-lg text-xs font-black font-mono flex items-center justify-center shrink-0 ${theme.badgeBg}`}>
+                    <span className={`w-7 h-7 rounded-lg text-sm font-black font-mono flex items-center justify-center shrink-0 ${theme.badgeBg}`}>
                       {cIdx + 1}
                     </span>
-                    <div className="flex flex-wrap items-center gap-2 min-w-0 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0 text-sm">
                       <h3 className={`font-extrabold whitespace-nowrap ${theme.titleText}`}>
                         العميل {customerOrdinal}
                       </h3>
                       {customer.arabicName?.trim() && (
                         <>
                           <span className="text-slate-400" aria-hidden="true">·</span>
-                          <span className="font-bold text-slate-900 truncate max-w-[220px]">
+                          <span className="font-extrabold text-black truncate max-w-[300px]">
                             {customer.arabicName.trim()}
                           </span>
                         </>
@@ -1355,7 +1355,7 @@ export default function InvoiceCreator({
                       {customer.phone?.trim() && isCollapsed && (
                         <>
                           <span className="text-slate-400" aria-hidden="true">·</span>
-                          <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                          <span className="font-mono font-bold text-xs text-black tabular-nums">
                             {customer.phone}
                           </span>
                         </>
@@ -1363,7 +1363,7 @@ export default function InvoiceCreator({
                       {isPass && (
                         <>
                           <span className="text-slate-400" aria-hidden="true">·</span>
-                          <span className="text-[11px] font-bold text-blue-700 whitespace-nowrap">
+                          <span className="text-xs font-bold text-blue-700 whitespace-nowrap">
                             جوازات (#)
                           </span>
                         </>
@@ -1371,7 +1371,7 @@ export default function InvoiceCreator({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5 shrink-0 text-xs">
+                  <div className="flex items-center gap-3 shrink-0 text-sm">
                     <span className="text-slate-600 font-semibold whitespace-nowrap">
                       {customer.services.length} {customer.services.length === 1 ? "خدمة" : "خدمات"}
                     </span>
@@ -1385,19 +1385,19 @@ export default function InvoiceCreator({
                         <button
                           type="button"
                           onClick={() => toggleCustomerCollapse(cIdx)}
-                          className="px-2 py-1 bg-white/90 border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-lg transition-colors text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          className="px-2.5 py-1.5 bg-white/90 border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-lg transition-colors text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           title={isCollapsed ? "توسيع بيانات هذا العميل" : "طي بيانات هذا العميل لتوفير مساحة"}
                         >
-                          {isCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+                          {isCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
                           <span>{isCollapsed ? "توسيع" : "طي"}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => removeCustomer(cIdx)}
-                          className="px-2 py-1 bg-white/90 border border-rose-200 text-rose-600 hover:bg-rose-50 hover:text-rose-700 rounded-lg transition-colors text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          className="px-2.5 py-1.5 bg-white/90 border border-rose-200 text-rose-600 hover:bg-rose-50 hover:text-rose-700 rounded-lg transition-colors text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           title={`حذف العميل ${customerOrdinal}`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" />
                           <span>حذف</span>
                         </button>
                       </>
@@ -1405,22 +1405,22 @@ export default function InvoiceCreator({
                   </div>
                 </div>
 
-                {/* Widescreen 2-Column Split Body (RTL: First col = RIGHT Customer/Translation, Second col = LEFT Services) */}
+                {/* Widescreen 2-Column Split Body (RTL: First col = RIGHT Customer/Translation 7/12, Second col = LEFT Services 5/12) */}
                 {!isCollapsed && (
                   <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch divide-y lg:divide-y-0 lg:divide-x lg:divide-x-reverse divide-slate-200">
                     
                     {/* =================================================================== */}
                     {/* RIGHT COLUMN: Customer Info, Phone, Passport Data & Name Translation */}
                     {/* =================================================================== */}
-                    <div className="lg:col-span-6 p-3.5 space-y-2.5 bg-white min-w-0">
-                      <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+                    <div className="lg:col-span-7 p-4 sm:p-5 space-y-3.5 bg-white min-w-0">
+                      <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-[11px] font-extrabold text-slate-700 whitespace-nowrap">
+                          <span className="text-sm font-extrabold text-black whitespace-nowrap">
                             بيانات العميل{isPass ? " والاستمارة والترجمة" : ""}
                           </span>
                           {isPass && (
-                            <span className="text-[10px] font-bold text-blue-700 hidden sm:inline-flex items-center gap-1 whitespace-nowrap">
-                              <Sparkles className="w-3 h-3" />
+                            <span className="text-xs font-bold text-blue-700 hidden sm:inline-flex items-center gap-1 whitespace-nowrap">
+                              <Sparkles className="w-3.5 h-3.5" />
                               <span>جوازات</span>
                             </span>
                           )}
@@ -1431,10 +1431,10 @@ export default function InvoiceCreator({
                           <button
                             type="button"
                             onClick={() => openDocumentScannerForCustomer(cIdx)}
-                            className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 hover:text-indigo-900 border border-indigo-200 rounded-lg text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors shadow-2xs"
+                            className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 hover:text-indigo-900 border border-indigo-200 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors shadow-2xs"
                             title="تصوير وجه وظهر البطاقة الشخصية لتعبئة بيانات هذا العميل دفعة واحدة"
                           >
-                            <Camera className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                            <Camera className="w-4 h-4 text-indigo-600 shrink-0" />
                             <span>تصوير البطاقة</span>
                           </button>
                         </div>
@@ -1496,11 +1496,11 @@ export default function InvoiceCreator({
                         </div>
                       )}
 
-                      <fieldset disabled={!hasSelectedService} className="space-y-2.5 disabled:opacity-55">
+                      <fieldset disabled={!hasSelectedService} className="space-y-3.5 disabled:opacity-55">
                       {/* Row 1: Arabic Name & Phone side by side */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div className="space-y-1">
-                          <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div className="space-y-1.5">
+                          <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-xs sm:text-sm font-extrabold text-black flex items-center gap-1">
                             <span>الاسم العربي</span>
                             <span className="text-rose-500 font-mono">*</span>
                           </label>
@@ -1512,51 +1512,62 @@ export default function InvoiceCreator({
                             onChange={(e) => handleArabicNameChange(cIdx, e.target.value)}
                             onBlur={() => handleArabicNameBlur(cIdx)}
                             placeholder="مثال: أحمد محمد علي"
-                            className={`w-full bg-slate-50 border rounded-lg px-3 py-2 text-xs font-semibold focus:outline-hidden focus:ring-2 transition-all ${
+                            className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 transition-all ${
                               errors[`c-${cIdx}-arabicName`]
-                                ? "border-rose-400 focus:ring-rose-200 text-rose-900 bg-rose-50/20"
-                                : "border-slate-200 focus:border-red-500 focus:bg-white focus:ring-red-100"
+                                ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                : "border-slate-300 focus:border-red-500 focus:bg-white focus:ring-red-100"
                             }`}
                             required
                           />
                           {/[a-zA-Z]/.test(customer.arabicName) && (
-                            <div className="bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 animate-pulse">
-                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <div className="bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 animate-pulse">
+                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                               <span>حروف إنجليزية في الاسم العربي! اضغط (Alt + Shift)</span>
                             </div>
                           )}
                           {errors[`c-${cIdx}-arabicName`] && (
-                            <p className="text-[10px] text-rose-600 flex items-center gap-1">
-                              <AlertCircle className="w-3 h-3 shrink-0" />
+                            <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                               <span>{errors[`c-${cIdx}-arabicName`]}</span>
                             </p>
                           )}
                         </div>
 
-                        <div className="space-y-1">
-                          <label className="text-[11px] font-bold text-slate-700 flex justify-between items-center">
-                            <span>رقم الهاتف <span className="text-rose-500 font-mono">*</span></span>
-                            <span className={`text-[10px] font-mono tabular-nums ${customer.phone.length === 11 ? "text-emerald-600 font-bold" : "text-slate-400"}`}>
-                              {customer.phone.length}/11
+                        <div className="space-y-1.5">
+                          <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
+                            <span>
+                              رقم الهاتف{" "}
+                              {cIdx === 0 ? (
+                                <span className="text-rose-500 font-mono">*</span>
+                              ) : (
+                                <span className="text-xs font-normal text-slate-500">(اختياري - يتبع الفاتورة)</span>
+                              )}
                             </span>
+                            {(cIdx === 0 || customer.phone.length > 0) && (
+                              <span className={`text-xs font-mono tabular-nums ${customer.phone.length === 11 ? "text-emerald-700 font-bold" : "text-slate-500"}`}>
+                                {customer.phone.length}/11
+                              </span>
+                            )}
                           </label>
                           <input
                             name={`c-${cIdx}-phone`}
                             type="text"
                             value={customer.phone}
                             onChange={(e) => handlePhoneChange(cIdx, e.target.value)}
-                            placeholder="01XXXXXXXXX"
-                            dir="ltr"
-                            className={`w-full bg-slate-50 border rounded-lg px-3 py-2 text-xs font-mono font-bold text-right focus:outline-hidden focus:ring-2 transition-all ${
+                            placeholder={cIdx === 0 ? "01XXXXXXXXX" : "اختياري (يُعتمد هاتف الفاتورة)"}
+                            dir={cIdx === 0 || customer.phone.length > 0 ? "ltr" : "rtl"}
+                            className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 text-right focus:outline-hidden focus:ring-2 transition-all ${
+                              customer.phone.length > 0 || cIdx === 0 ? "font-mono" : "font-cairo"
+                            } ${
                               errors[`c-${cIdx}-phone`]
-                                ? "border-rose-400 focus:ring-rose-200 text-rose-900 bg-rose-50/20"
-                                : "border-slate-200 focus:border-red-500 focus:bg-white focus:ring-red-100"
+                                ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                : "border-slate-300 focus:border-red-500 focus:bg-white focus:ring-red-100"
                             }`}
-                            required
+                            required={cIdx === 0}
                           />
                           {errors[`c-${cIdx}-phone`] && (
-                            <p className="text-[10px] text-rose-600 flex items-center gap-1">
-                              <AlertCircle className="w-3 h-3 shrink-0" />
+                            <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                               <span>{errors[`c-${cIdx}-phone`]}</span>
                             </p>
                           )}
@@ -1565,14 +1576,14 @@ export default function InvoiceCreator({
 
                       {/* Passport & Translation Fields (visible conditionally when any service starts with # or ##) */}
                       {isPass && (
-                        <div className="pt-2.5 border-t border-blue-100 bg-blue-50/35 -mx-3.5 px-3.5 pb-2 space-y-2.5 animate-fade-in">
-                          {/* Compact 2x2 Grid: National ID, Birth Date, Profession, Applicant Capacity */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="pt-3.5 border-t border-blue-100 bg-blue-50/35 -mx-4 sm:-mx-5 px-4 sm:px-5 pb-3 space-y-3.5 animate-fade-in">
+                          {/* Spacious 2x2 Grid: National ID, Birth Date, Profession, Applicant Capacity */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                             {/* National ID */}
-                            <div className="space-y-1">
-                              <label className="text-[11px] font-bold text-slate-700 flex justify-between items-center">
+                            <div className="space-y-1.5">
+                              <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
                                 <span>الرقم القومي <span className="text-rose-500">*</span></span>
-                                <span className={`text-[10px] font-mono tabular-nums ${customer.nationalId.length === 14 ? "text-emerald-600 font-bold" : "text-slate-400"}`}>
+                                <span className={`text-xs font-mono tabular-nums ${customer.nationalId.length === 14 ? "text-emerald-700 font-bold" : "text-slate-500"}`}>
                                   {customer.nationalId.length}/14
                                 </span>
                               </label>
@@ -1583,23 +1594,23 @@ export default function InvoiceCreator({
                                 onChange={(e) => handleNationalIdChange(cIdx, e.target.value)}
                                 placeholder="14 رقماً"
                                 dir="ltr"
-                                className={`w-full bg-white border rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-right focus:outline-hidden focus:ring-2 focus:ring-blue-100 focus:border-blue-400 ${
-                                  errors[`c-${cIdx}-nationalId`] ? "border-rose-400 bg-rose-50/20" : "border-slate-200"
+                                className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-black placeholder:text-slate-400 text-right tracking-wide focus:outline-hidden focus:ring-2 focus:ring-blue-100 focus:border-blue-400 ${
+                                  errors[`c-${cIdx}-nationalId`] ? "border-rose-400 bg-rose-50/20" : "border-slate-300"
                                 }`}
                               />
                               {errors[`c-${cIdx}-nationalId`] && (
-                                <p className="text-[10px] text-rose-600 flex items-center gap-1">
-                                  <AlertCircle className="w-3 h-3 shrink-0" />
+                                <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                                   <span>{errors[`c-${cIdx}-nationalId`]}</span>
                                 </p>
                               )}
                             </div>
 
                             {/* Birth Date */}
-                            <div className="space-y-1">
-                              <label className="text-[11px] font-bold text-slate-700 flex items-center justify-between">
+                            <div className="space-y-1.5">
+                              <label className="text-xs sm:text-sm font-extrabold text-black flex items-center justify-between">
                                 <span>تاريخ الميلاد</span>
-                                <span className="text-[10px] text-slate-400 font-normal">تلقائي</span>
+                                <span className="text-xs text-slate-500 font-normal">تلقائي</span>
                               </label>
                               <input
                                 type="text"
@@ -1611,15 +1622,15 @@ export default function InvoiceCreator({
                                 }}
                                 placeholder="YYYY/MM/DD"
                                 dir="ltr"
-                                className="w-full bg-white border border-slate-200 text-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-right focus:outline-hidden focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+                                className="w-full bg-white border border-slate-300 text-black placeholder:text-slate-400 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-right focus:outline-hidden focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
                               />
                             </div>
 
                             {/* Profession */}
-                            <div className="space-y-1">
-                              <label className="text-[11px] font-bold text-slate-700 flex justify-between items-center">
+                            <div className="space-y-1.5">
+                              <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
                                 <span>المهنة بالبطاقة <span className="text-rose-500">*</span></span>
-                                <span className={`text-[10px] font-mono tabular-nums ${customer.profession.length >= 32 ? "text-rose-500 font-bold" : "text-slate-400"}`}>
+                                <span className={`text-xs font-mono tabular-nums ${customer.profession.length >= 32 ? "text-rose-500 font-bold" : "text-slate-500"}`}>
                                   {customer.profession.length}/32
                                 </span>
                               </label>
@@ -1635,32 +1646,32 @@ export default function InvoiceCreator({
                                 }}
                                 maxLength={32}
                                 placeholder="المهنة (أقصى 32 حرف)"
-                                className={`w-full bg-white border rounded-lg px-2.5 py-1.5 text-xs focus:outline-hidden transition-all ${
+                                className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 focus:outline-hidden transition-all ${
                                   /[a-zA-Z]/.test(customer.profession)
-                                    ? "border-amber-500 ring-2 ring-amber-300 bg-amber-50/40 text-amber-950 font-bold"
+                                    ? "border-amber-500 ring-2 ring-amber-300 bg-amber-50/40"
                                     : errors[`c-${cIdx}-profession`]
                                       ? "border-rose-400 bg-rose-50/20"
-                                      : "border-slate-200 focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+                                      : "border-slate-300 focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
                                 }`}
                               />
                               {/[a-zA-Z]/.test(customer.profession) && (
-                                <p className="text-[10px] text-amber-800 font-bold">
+                                <p className="text-xs text-amber-800 font-bold">
                                   ⚠️ حروف إنجليزية بالمهنة! حوّل للعربية (Alt + Shift)
                                 </p>
                               )}
                               {errors[`c-${cIdx}-profession`] && (
-                                <p className="text-[10px] text-rose-600 flex items-center gap-1">
-                                  <AlertCircle className="w-3 h-3 shrink-0" />
+                                <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                                   <span>{errors[`c-${cIdx}-profession`]}</span>
                                 </p>
                               )}
                             </div>
 
                             {/* Applicant Capacity */}
-                            <div className="space-y-1">
-                              <label className="text-[11px] font-bold text-slate-700 flex justify-between items-center">
+                            <div className="space-y-1.5">
+                              <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
                                 <span>صفة مقدم الطلب <span className="text-rose-500">*</span></span>
-                                <span className={`text-[10px] font-bold ${customer.applicantCapacity ? "text-emerald-700" : "text-amber-700"}`}>
+                                <span className={`text-xs font-bold ${customer.applicantCapacity ? "text-emerald-700" : "text-amber-700"}`}>
                                   {customer.applicantCapacity ? "محدد ✓" : "مطلوب"}
                                 </span>
                               </label>
@@ -1677,26 +1688,26 @@ export default function InvoiceCreator({
                                     setErrors(errs);
                                   }
                                 }}
-                                className={`w-full border rounded-lg px-2.5 py-1.5 text-xs font-bold focus:outline-hidden cursor-pointer transition-all ${
+                                className={`w-full border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black focus:outline-hidden cursor-pointer transition-all ${
                                   errors[`c-${cIdx}-applicantCapacity`]
-                                    ? "border-rose-400 bg-rose-50/40 text-rose-900 ring-2 ring-rose-200"
+                                    ? "border-rose-400 bg-rose-50/40 ring-2 ring-rose-200"
                                     : !customer.applicantCapacity
-                                      ? "border-amber-400 bg-amber-50/60 text-amber-950"
-                                      : "bg-white border-slate-200 text-slate-800"
+                                      ? "border-amber-400 bg-amber-50/60"
+                                      : "bg-white border-slate-300"
                                 }`}
                               >
                                 <option value="" disabled className="text-slate-400 font-normal">
                                   -- اختر الصفة (إلزامي) --
                                 </option>
                                 {applicantCapacityOptions.map((opt) => (
-                                  <option key={opt} value={opt} className="text-slate-900 font-bold">
+                                  <option key={opt} value={opt} className="text-black font-bold">
                                     {opt}
                                   </option>
                                 ))}
                               </select>
                               {errors[`c-${cIdx}-applicantCapacity`] && (
-                                <p className="text-[10px] text-rose-600 flex items-center gap-1">
-                                  <AlertCircle className="w-3 h-3 shrink-0" />
+                                <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                                   <span>{errors[`c-${cIdx}-applicantCapacity`]}</span>
                                 </p>
                               )}
@@ -1704,15 +1715,15 @@ export default function InvoiceCreator({
                           </div>
 
                           {/* English Name & Dictionary Translation Panel */}
-                          <div className="pt-2 border-t border-blue-200/70 space-y-2">
+                          <div className="pt-2.5 border-t border-blue-200/70 space-y-2.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <label className="text-[11px] font-bold text-slate-800 flex items-center gap-1">
-                                <BookOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                              <label className="text-xs sm:text-sm font-extrabold text-black flex items-center gap-1.5">
+                                <BookOpen className="w-4 h-4 text-blue-600 shrink-0" />
                                 <span>الاسم بالإنجليزية <span className="text-rose-500">*</span></span>
                               </label>
 
-                              <div className="flex items-center gap-3 text-[11px] text-slate-700 font-semibold">
-                                <label className="flex items-center gap-1 cursor-pointer hover:text-blue-700">
+                              <div className="flex items-center gap-4 text-xs text-black font-bold">
+                                <label className="flex items-center gap-1.5 cursor-pointer hover:text-blue-700">
                                   <input
                                     type="radio"
                                     name={`c-${cIdx}-eng-opt`}
@@ -1726,11 +1737,11 @@ export default function InvoiceCreator({
                                       }
                                       setCustomers(updated);
                                     }}
-                                    className="w-3.5 h-3.5 text-blue-600 focus:ring-0 cursor-pointer"
+                                    className="w-4 h-4 text-blue-600 focus:ring-0 cursor-pointer"
                                   />
                                   <span>القاموس المعتمد</span>
                                 </label>
-                                <label className="flex items-center gap-1 cursor-pointer hover:text-blue-700">
+                                <label className="flex items-center gap-1.5 cursor-pointer hover:text-blue-700">
                                   <input
                                     type="radio"
                                     name={`c-${cIdx}-eng-opt`}
@@ -1741,14 +1752,14 @@ export default function InvoiceCreator({
                                       updated[cIdx].englishName = "نفس ترجمة الجواز السابق";
                                       setCustomers(updated);
                                     }}
-                                    className="w-3.5 h-3.5 text-blue-600 focus:ring-0 cursor-pointer"
+                                    className="w-4 h-4 text-blue-600 focus:ring-0 cursor-pointer"
                                   />
                                   <span>نفس الجواز السابق</span>
                                 </label>
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-2">
                               <input
                                 name={`c-${cIdx}-englishName`}
                                 type="text"
@@ -1767,22 +1778,22 @@ export default function InvoiceCreator({
                                 }}
                                 placeholder="MOHAMED AHMED ALI"
                                 dir="ltr"
-                                className={`flex-1 min-w-0 bg-white border rounded-lg px-3 py-1.5 text-xs font-bold font-mono tracking-wide focus:outline-hidden transition-all ${
+                                className={`flex-1 min-w-0 bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold font-mono tracking-wide text-black placeholder:text-slate-400 focus:outline-hidden transition-all ${
                                   customer.englishNameOption !== "previous" && /[\u0600-\u06FF]/.test(customer.englishName)
-                                    ? "border-amber-500 bg-amber-50/40 text-amber-950 ring-2 ring-amber-300"
+                                    ? "border-amber-500 bg-amber-50/40 ring-2 ring-amber-300"
                                     : errors[`c-${cIdx}-englishName`]
-                                      ? "border-rose-400 bg-rose-50/20 text-rose-900"
-                                      : "border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 text-slate-900"
-                                } ${customer.englishNameOption === "previous" ? "italic text-slate-600 font-sans" : ""}`}
+                                      ? "border-rose-400 bg-rose-50/20"
+                                      : "border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                } ${customer.englishNameOption === "previous" ? "italic font-sans" : ""}`}
                               />
                               {customer.englishNameOption !== "previous" && (
                                 <button
                                   type="button"
                                   onClick={() => handleTranslateName(cIdx)}
-                                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+                                  className="px-3.5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer whitespace-nowrap"
                                   title="تطبيق الترجمة من قاموس الأسماء المعتمد"
                                 >
-                                  <BookOpen className="w-3.5 h-3.5" />
+                                  <BookOpen className="w-4 h-4" />
                                   <span>القاموس</span>
                                 </button>
                               )}
@@ -1929,14 +1940,14 @@ export default function InvoiceCreator({
                     {/* =================================================================== */}
                     {/* LEFT COLUMN: Requested Services for this Customer (1 or multiple)   */}
                     {/* =================================================================== */}
-                    <div className={`lg:col-span-6 p-3.5 space-y-2.5 min-w-0 flex flex-col ${theme.servicesBoxBg}`}>
-                      <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-1.5">
+                    <div className={`lg:col-span-5 p-4 sm:p-5 space-y-3 min-w-0 flex flex-col ${theme.servicesBoxBg}`}>
+                      <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <h4 className={`text-[11px] font-extrabold truncate ${theme.titleText}`}>
+                          <h4 className={`text-sm font-extrabold truncate ${theme.titleText}`}>
                             الخدمات المطلوبة ({customer.services.length})
                           </h4>
                           {!hasSelectedService && (
-                            <span className="text-[10px] font-extrabold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md whitespace-nowrap">
+                            <span className="text-xs font-extrabold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md whitespace-nowrap">
                               الخطوة 1: اختر الخدمة أولاً
                             </span>
                           )}
@@ -1944,14 +1955,14 @@ export default function InvoiceCreator({
                         <button
                           type="button"
                           onClick={() => addServiceToCustomer(cIdx)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-all whitespace-nowrap shrink-0 ${theme.addServiceBtn}`}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer transition-all whitespace-nowrap shrink-0 ${theme.addServiceBtn}`}
                         >
-                          <Plus className="w-3.5 h-3.5" />
+                          <Plus className="w-4 h-4" />
                           <span>إضافة خدمة أخرى</span>
                         </button>
                       </div>
 
-                      <div className="space-y-2.5 flex-1">
+                      <div className="space-y-3 flex-1">
                         {customer.services.map((srv, sIdx) => {
                           const selectedServiceObj = services.find((s) => s.id === srv.serviceId || s.name === srv.serviceId);
                           const sTheme = getServiceItemTheme(sIdx);
@@ -1959,25 +1970,25 @@ export default function InvoiceCreator({
                           return (
                             <div key={sIdx} className={`rounded-xl overflow-hidden transition-all ${sTheme.wrapper}`}>
                               {/* Compact Service Sub-Header */}
-                              <div className={`px-3 py-1.5 flex items-center justify-between gap-2 ${sTheme.headerBg}`}>
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black shrink-0 ${sTheme.badge}`}>
+                              <div className={`px-3.5 py-2 flex items-center justify-between gap-2 ${sTheme.headerBg}`}>
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className={`px-2 py-0.5 rounded-md text-[11px] font-black shrink-0 ${sTheme.badge}`}>
                                     خدمة {sIdx + 1}
                                   </span>
-                                  <span className={`text-xs font-extrabold truncate ${sTheme.title}`}>
+                                  <span className={`text-xs sm:text-sm font-extrabold truncate ${sTheme.title}`}>
                                     {selectedServiceObj ? selectedServiceObj.name : "اختر الخدمة من القائمة"}
                                   </span>
                                 </div>
 
                                 <div className="flex items-center gap-2 shrink-0">
-                                  <span className="text-xs font-mono font-black tabular-nums text-slate-900">
+                                  <span className="text-sm font-mono font-black tabular-nums text-slate-900">
                                     {srv.price.toFixed(0)} ج.م
                                   </span>
                                   {customer.services.length > 1 && (
                                     <button
                                       type="button"
                                       onClick={() => removeServiceFromCustomer(cIdx, sIdx)}
-                                      className="p-1 bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                                      className="p-1.5 bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                                       title="حذف هذه الخدمة"
                                       aria-label="حذف هذه الخدمة"
                                     >
@@ -1987,12 +1998,12 @@ export default function InvoiceCreator({
                                 </div>
                               </div>
 
-                              {/* Compact Single-Row Service Selector + Qty + Total */}
-                              <div className="p-2.5 space-y-2">
-                                <div className="grid grid-cols-12 gap-2 items-end">
+                              {/* Spacious Single-Row Service Selector + Qty + Total */}
+                              <div className="p-3 space-y-2.5">
+                                <div className="grid grid-cols-12 gap-2.5 items-end">
                                   {/* Service Dropdown */}
-                                  <div className="col-span-7 sm:col-span-8 space-y-0.5">
-                                    <label className="text-[10px] font-bold text-slate-600">
+                                  <div className="col-span-7 sm:col-span-8 space-y-1">
+                                    <label className="text-xs font-extrabold text-black">
                                       الخدمة المطلوبة <span className="text-rose-500">*</span>
                                     </label>
                                     <select
@@ -2000,18 +2011,18 @@ export default function InvoiceCreator({
                                       name={`c-${cIdx}-s-${sIdx}-id`}
                                       value={srv.serviceId}
                                       onChange={(e) => handleServiceChange(cIdx, sIdx, e.target.value)}
-                                      className={`w-full bg-white border rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-hidden focus:border-red-500 focus:ring-2 focus:ring-red-100 transition-all ${
+                                      className={`w-full bg-white border rounded-xl px-3 py-2.5 text-sm font-bold text-black focus:outline-hidden focus:border-red-500 focus:ring-2 focus:ring-red-100 transition-all ${
                                         errors[`c-${cIdx}-s-${sIdx}-id`]
-                                          ? "border-rose-400 text-rose-900 bg-rose-50/20"
+                                          ? "border-rose-400 bg-rose-50/20"
                                           : !hasSelectedService && sIdx === 0
-                                            ? "border-amber-400 ring-2 ring-amber-200/80 bg-amber-50/30 text-slate-900"
-                                            : "border-slate-200"
+                                            ? "border-amber-400 ring-2 ring-amber-200/80 bg-amber-50/30"
+                                            : "border-slate-300"
                                       }`}
                                       required
                                     >
                                       <option value="">-- اختر الخدمة --</option>
                                       {services.map((s, idx) => (
-                                        <option key={s.id} value={s.id}>
+                                        <option key={s.id} value={s.id} className="text-black font-bold">
                                           {idx + 1}. {s.name} ({s.govPrice + s.officeFee} ج.م)
                                         </option>
                                       ))}
@@ -2019,37 +2030,37 @@ export default function InvoiceCreator({
                                   </div>
 
                                   {/* Quantity */}
-                                  <div className="col-span-2 space-y-0.5">
-                                    <label className="text-[10px] font-bold text-slate-600 block text-center">العدد</label>
+                                  <div className="col-span-2 space-y-1">
+                                    <label className="text-xs font-extrabold text-black block text-center">العدد</label>
                                     <input
                                       type="number"
                                       min="1"
                                       value={srv.quantity}
                                       onChange={(e) => handleQtyChange(cIdx, sIdx, parseInt(e.target.value) || 1)}
-                                      className="w-full bg-white border border-slate-200 rounded-lg px-1.5 py-1.5 text-xs font-mono font-bold text-center tabular-nums focus:outline-hidden focus:border-red-500 focus:ring-2 focus:ring-red-100"
+                                      className="w-full bg-white border border-slate-300 rounded-xl px-2 py-2.5 text-sm font-mono font-bold text-black text-center tabular-nums focus:outline-hidden focus:border-red-500 focus:ring-2 focus:ring-red-100"
                                       required
                                     />
                                   </div>
 
                                   {/* Computed Price */}
-                                  <div className="col-span-3 sm:col-span-2 space-y-0.5">
-                                    <label className="text-[10px] font-bold text-slate-500 block text-center">السعر</label>
-                                    <div className="w-full bg-slate-100 border border-slate-200 text-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono font-bold tabular-nums text-center truncate">
+                                  <div className="col-span-3 sm:col-span-2 space-y-1">
+                                    <label className="text-xs font-extrabold text-black block text-center">السعر</label>
+                                    <div className="w-full bg-slate-100 border border-slate-300 text-black rounded-xl px-2 py-2.5 text-sm font-mono font-black tabular-nums text-center truncate">
                                       {srv.price.toFixed(0)}
                                     </div>
                                   </div>
                                 </div>
 
                                 {errors[`c-${cIdx}-s-${sIdx}-id`] && (
-                                  <p className="text-[10px] text-rose-600 flex items-center gap-1">
-                                    <AlertCircle className="w-3 h-3 shrink-0" />
+                                  <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                                     <span>{errors[`c-${cIdx}-s-${sIdx}-id`]}</span>
                                   </p>
                                 )}
 
-                                {/* Compact Embedded Service Metadata */}
+                                {/* Embedded Service Metadata */}
                                 {selectedServiceObj && (
-                                  <div className="space-y-1.5 text-[11px]">
+                                  <div className="space-y-2 text-xs">
                                     {/* Duration + Delivery Date on one tight line */}
                                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 text-slate-700">
                                       <span>
@@ -2286,21 +2297,21 @@ export default function InvoiceCreator({
 
       </form>
 
-      {/* Modal: Select From Potential Customers */}
+      {/* Modal: Select From Potential Customers (Full-width comfortable view for 19" screens) */}
       {isSelectProspectModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs font-cairo">
-          <div className="bg-white rounded-3xl p-6 shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[88vh] flex flex-col space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs font-cairo">
+          <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 w-[96vw] max-w-6xl max-h-[92vh] flex flex-col space-y-4">
             
             <div className="flex items-center justify-between border-b border-slate-150 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-xl">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2.5 bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-xl">
                   <Users className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-sm text-slate-900">
+                  <h3 className="font-extrabold text-base text-slate-900">
                     اختيار من قائمة العملاء المحتملين
                   </h3>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs sm:text-sm text-slate-500">
                     حدد عميلاً واحداً أو أكثر ليتم إدراج بياناتهم فوراً في الفاتورة وتوفير وقت الكتابة
                   </p>
                 </div>
@@ -2308,7 +2319,7 @@ export default function InvoiceCreator({
               <button
                 type="button"
                 onClick={() => setIsSelectProspectModalOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
+                className="p-2 text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2322,12 +2333,12 @@ export default function InvoiceCreator({
                 value={prospectSearchTerm}
                 onChange={(e) => setProspectSearchTerm(e.target.value)}
                 placeholder="ابحث بالاسم أو الرقم القومي أو المهنة..."
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-10 pl-3 py-2 text-xs font-bold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl pr-10 pl-3 py-2.5 text-sm font-bold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
             {/* List of available customers (grouped by family) */}
-            <div className="flex-1 overflow-y-auto space-y-3 max-h-[50vh] pr-1">
+            <div className="flex-1 overflow-y-auto space-y-3 max-h-[65vh] pr-1">
               {groupedAvailableProspects.map((group) => {
                 const isFamilyGroup = group.members.length > 1;
                 const memberIds = group.members.map((m) => m.id);

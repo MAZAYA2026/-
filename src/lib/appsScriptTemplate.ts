@@ -142,9 +142,11 @@ function doPost(e) {
           ["اسم وبيانات المكتب بالترويسة", db.settings.headerText || "", "headerText"],
           ["الترويسة الفرعية", db.settings.subHeaderText || "", "subHeaderText"],
           ["رسالة الترحيب واستلام الطلب", db.settings.welcomeMessage || "", "welcomeMessage"],
+          ["قالب رسالة الترحيب لجوازات السفر (# و ##)", db.settings.welcomePassportMessage || "", "welcomePassportMessage"],
           ["قالب رسالة جاهزية الأوراق للاستلام (العامة)", db.settings.readyMessage || "", "readyMessage"],
           ["قالب رسالة جاهزية جوازات السفر (#)", db.settings.readyPassportMessage || "", "readyPassportMessage"],
           ["قالب رسالة الإنجاز الجزئي للخدمات", db.settings.partialReadyMessage || "", "partialReadyMessage"],
+          ["قالب التذكير العاجل لجوازات السفر (#)", db.settings.urgentPassportReminderMessage || "", "urgentPassportReminderMessage"],
           ["قالب رسالة تم التسليم بنجاح", db.settings.deliveryMessage || "", "deliveryMessage"],
           ["تذييل الفاتورة المطبوعة", db.settings.footerText || "", "footerText"],
           ["إعدادات النظام كاملة (JSON)", JSON.stringify(db.settings || {}), "settings_json"]
@@ -446,9 +448,11 @@ function doPost(e) {
         ["اسم وبيانات المكتب بالترويسة", stData.headerText || "", "headerText"],
         ["الترويسة الفرعية", stData.subHeaderText || "", "subHeaderText"],
         ["رسالة الترحيب واستلام الطلب", stData.welcomeMessage || "", "welcomeMessage"],
+        ["قالب رسالة الترحيب لجوازات السفر (# و ##)", stData.welcomePassportMessage || "", "welcomePassportMessage"],
         ["قالب رسالة جاهزية الأوراق للاستلام (العامة)", stData.readyMessage || "", "readyMessage"],
         ["قالب رسالة جاهزية جوازات السفر (#)", stData.readyPassportMessage || "", "readyPassportMessage"],
         ["قالب رسالة الإنجاز الجزئي للخدمات", stData.partialReadyMessage || "", "partialReadyMessage"],
+        ["قالب التذكير العاجل لجوازات السفر (#)", stData.urgentPassportReminderMessage || "", "urgentPassportReminderMessage"],
         ["قالب رسالة تم التسليم بنجاح", stData.deliveryMessage || "", "deliveryMessage"],
         ["تذييل الفاتورة المطبوعة", stData.footerText || "", "footerText"],
         ["إعدادات النظام كاملة (JSON)", JSON.stringify(stData || {}), "settings_json"]

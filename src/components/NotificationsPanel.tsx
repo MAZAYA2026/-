@@ -4,6 +4,8 @@ import { updateInvoiceOnServer } from "../lib/api";
 import { getArabicDayName } from "../lib/businessDays";
 import {
   generateWhatsAppReminderMessage,
+  generateUrgentPassportReminderMessage,
+  getWhatsAppUrl,
   buildInvoiceTemplateVariables,
   dispatchWhatsAppViaMojeebSmart,
   isPassportServiceName,
@@ -11,7 +13,7 @@ import {
   getLocalDateString,
   PASSPORT_REMINDER_ADVANCE_DAYS,
 } from "../lib/whatsapp";
-import { Bell, Send, CheckCircle, Clock, Calendar, Search, AlertTriangle, RefreshCw, X } from "lucide-react";
+import { Bell, Send, CheckCircle, Clock, Calendar, Search, AlertTriangle, RefreshCw, X, Zap } from "lucide-react";
 
 interface NotificationsPanelProps {
   invoices: Invoice[];
@@ -21,19 +23,22 @@ interface NotificationsPanelProps {
 }
 
 type ReminderTimeFilter = "due_two_days" | "in_two_days" | "tomorrow" | "today" | "all";
+type ServiceScopeFilter = "all" | "passports" | "other";
 
-interface PassportReminderRecord {
+interface ReminderRecord {
   invoice: Invoice;
   customerName: string;
   phone: string;
   servicesDue: string[];
+  hasPassportService: boolean;
   deliveryDate: string;
   isSent: boolean;
 }
 
 export default function NotificationsPanel({ invoices, services = [], settings, onInvoiceUpdated }: NotificationsPanelProps) {
-  // Default filter: reminders due starting 2 days before delivery (for # passport services only)
+  // Default filter: reminders due starting 2 days before delivery
   const [timeFilter, setTimeFilter] = useState<ReminderTimeFilter>("due_two_days");
+  const [serviceScope, setServiceScope] = useState<ServiceScopeFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [sendingKey, setSendingKey] = useState<string | null>(null);
   const [whatsappNotice, setWhatsappNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -42,9 +47,13 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
   const tomorrowStr = getLocalDateString(1);
   const twoDaysAheadStr = getLocalDateString(PASSPORT_REMINDER_ADVANCE_DAYS);
 
-  // Extract active passport-only (#) notification records for a given time filter
-  const buildPassportReminderRecords = (filter: ReminderTimeFilter, applySearch: boolean): PassportReminderRecord[] => {
-    const list: PassportReminderRecord[] = [];
+  // Extract active notification records (highlighting # passport services distinctly)
+  const buildReminderRecords = (
+    filter: ReminderTimeFilter,
+    scope: ServiceScopeFilter,
+    applySearch: boolean
+  ): ReminderRecord[] => {
+    const list: ReminderRecord[] = [];
     const normalizedQuery = searchQuery.trim().toLowerCase();
 
     invoices.forEach((inv) => {
@@ -58,9 +67,11 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
         cust.services.forEach((s) => {
           if (!s.deliveryDate) return;
 
-          // Strictly restrict reminders to passport services starting with #
           const serviceName = resolveServiceDisplayName(s.serviceId, services);
-          if (!isPassportServiceName(serviceName)) return;
+          const isPassport = isPassportServiceName(serviceName);
+
+          if (scope === "passports" && !isPassport) return;
+          if (scope === "other" && isPassport) return;
 
           let matchesFilter = false;
           if (filter === "due_two_days") {
@@ -73,7 +84,6 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
           } else if (filter === "today") {
             matchesFilter = s.deliveryDate === todayStr;
           } else {
-            // "all" - all active non-delivered # passport appointments
             matchesFilter = true;
           }
 
@@ -86,53 +96,83 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
         });
 
         if (servicesDueList.length > 0) {
+          const resolvedPhone =
+            cust.phone?.trim() ||
+            inv.customers.find((c) => c.phone && c.phone.trim().length > 0)?.phone?.trim() ||
+            "";
+
           if (
             applySearch &&
             normalizedQuery &&
             !cust.arabicName.toLowerCase().includes(normalizedQuery) &&
             !inv.invoiceId.toString().includes(normalizedQuery) &&
-            !(cust.phone || "").includes(normalizedQuery)
+            !resolvedPhone.includes(normalizedQuery) &&
+            !servicesDueList.some((sn) => sn.toLowerCase().includes(normalizedQuery))
           ) {
             return;
           }
 
+          const hasPassportService = servicesDueList.some((sn) => isPassportServiceName(sn));
+
           list.push({
             invoice: inv,
             customerName: cust.arabicName,
-            phone: cust.phone,
+            phone: resolvedPhone,
             servicesDue: servicesDueList,
+            hasPassportService,
             deliveryDate: earliestDeliveryDate,
-            isSent: !!inv.notificationSent
+            isSent: !!inv.notificationSent,
           });
         }
       });
     });
 
-    // Sort by delivery date ascending (most urgent first)
-    return list.sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate));
+    // Sort by delivery date ascending (most urgent first; passport services prioritized on same date)
+    return list.sort((a, b) => {
+      const dateCmp = a.deliveryDate.localeCompare(b.deliveryDate);
+      if (dateCmp !== 0) return dateCmp;
+      if (a.hasPassportService !== b.hasPassportService) {
+        return a.hasPassportService ? -1 : 1;
+      }
+      return a.invoice.invoiceId - b.invoice.invoiceId;
+    });
   };
 
-  // Summary counts computed across all active # passport appointments
-  const allPassportRecords = buildPassportReminderRecords("all", false);
-  const duePassportRecords = buildPassportReminderRecords("due_two_days", false);
-  const unsentDueCount = duePassportRecords.filter((n) => !n.isSent).length;
+  // Summary counts computed across all active appointments
+  const allPassportRecords = buildReminderRecords("all", "passports", false);
+  const dueRecordsAll = buildReminderRecords("due_two_days", "all", false);
+  const unsentDueCount = dueRecordsAll.filter((n) => !n.isSent).length;
   const inTwoDaysCount = allPassportRecords.filter((n) => n.deliveryDate === twoDaysAheadStr).length;
-  const todayOrTomorrowCount = allPassportRecords.filter(
+  const todayOrTomorrowCount = dueRecordsAll.filter(
     (n) => n.deliveryDate === todayStr || n.deliveryDate === tomorrowStr
   ).length;
 
   // Filtered list displayed in the table
-  const notifications = buildPassportReminderRecords(timeFilter, true);
+  const notifications = buildReminderRecords(timeFilter, serviceScope, true);
+
+  const markReminderAsSent = async (record: ReminderRecord) => {
+    if (record.isSent) return;
+    try {
+      const updatedInvoice = {
+        ...record.invoice,
+        notificationSent: true,
+      };
+      const updated = await updateInvoiceOnServer(record.invoice.invoiceId, updatedInvoice);
+      onInvoiceUpdated(updated);
+    } catch (err) {
+      console.error("Failed to update notification sent state:", err);
+    }
+  };
 
   // Handle WhatsApp Reminder click via Mojeeb API
-  const handleSendReminder = async (record: PassportReminderRecord, rowKey: string) => {
+  const handleSendReminder = async (record: ReminderRecord, rowKey: string) => {
     if (sendingKey) return;
 
     const rawPhone = (record.phone || "").trim();
     if (!rawPhone) {
       setWhatsappNotice({
         type: "error",
-        text: `رقم هاتف العميل (${record.customerName}) غير متوفر لإرسال رسالة التذكير.`
+        text: `رقم هاتف العميل (${record.customerName}) غير متوفر لإرسال رسالة التذكير.`,
       });
       return;
     }
@@ -164,37 +204,28 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
         to: rawPhone,
         freeTextBody: reminderText,
         variables: vars,
-        idempotencyKey: `reminder-${record.invoice.invoiceId}-${record.deliveryDate}-${Math.floor(Date.now() / 10000)}`
+        idempotencyKey: `reminder-${record.invoice.invoiceId}-${record.deliveryDate}-${Math.floor(Date.now() / 10000)}`,
       });
 
       if (!result.success) {
         setWhatsappNotice({
           type: "error",
-          text: result.error || "تعذر إرسال رسالة التذكير عبر واجهة مجيب (Mojeeb API)."
+          text: result.error || "تعذر إرسال رسالة التذكير عبر واجهة مجيب (Mojeeb API).",
         });
         return;
       }
 
       const msgIdText = result.data?.id ? ` (مرجع: ${result.data.id})` : "";
-      const modeLabel = result.dispatchMode === "template"
-        ? `قالب معتمد "${result.templateName}"`
-        : "رسالة نصية حرة";
+      const modeLabel =
+        result.dispatchMode === "template"
+          ? `قالب معتمد "${result.templateName}"`
+          : "رسالة نصية حرة";
       setWhatsappNotice({
         type: "success",
-        text: `تم إدراج رسالة التذكير للعميل "${record.customerName}" (${modeLabel}) في طابور الإرسال عبر مجيب API بنجاح${msgIdText}.`
+        text: `تم إدراج رسالة التذكير للعميل "${record.customerName}" (${modeLabel}) في طابور الإرسال عبر مجيب API بنجاح${msgIdText}.`,
       });
 
-      // Update notification state to "Sent" on backend only after Mojeeb accepted the message
-      try {
-        const updatedInvoice = {
-          ...record.invoice,
-          notificationSent: true
-        };
-        const updated = await updateInvoiceOnServer(record.invoice.invoiceId, updatedInvoice);
-        onInvoiceUpdated(updated);
-      } catch (err) {
-        console.error("Failed to update notification sent state:", err);
-      }
+      await markReminderAsSent(record);
     } finally {
       setSendingKey(null);
     }
@@ -202,18 +233,17 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
 
   return (
     <div className="space-y-6 font-cairo">
-      
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
-          <h2 className="text-xl font-extrabold text-slate-900">شاشة التذكير وإشعارات مواعيد الجوازات (#)</h2>
+          <h2 className="text-xl font-extrabold text-slate-900">شاشة التذكير وإشعارات مواعيد التسليم</h2>
           <p className="text-sm text-slate-500 mt-1">
-            تختص بخدمات الجوازات فقط التي تبدأ بعلامة (#) — يظهر الإشعار تلقائياً قبل موعد التسليم بيومين لاستعداد العميل
+            تُميَّز خدمات الجوازات التي تبدأ بعلامة <strong className="text-indigo-700">(#)</strong> بلون بنفسجي خاص مع زر «إرسال تذكير عاجل» عبر واتساب بقالب مخصص لها
           </p>
         </div>
       </div>
 
-      {/* Mojeeb WhatsApp Dispatch Status Banner */}
+      {/* WhatsApp Dispatch Status Banner */}
       {whatsappNotice && (
         <div
           className={`rounded-xl p-4 border flex items-start justify-between gap-3 shadow-xs ${
@@ -243,7 +273,6 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
 
       {/* Notifications Indicator Badge Cards */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        
         {/* Unsent Due Counter Card */}
         <div className="bg-rose-50 border border-rose-200 rounded-2xl p-5 flex items-center justify-between shadow-xs">
           <div className="space-y-1">
@@ -258,7 +287,7 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
         {/* 2 Days Before Delivery Card */}
         <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 flex items-center justify-between shadow-xs">
           <div className="space-y-1">
-            <span className="text-xs text-emerald-800 font-bold">قبل الموعد بيومين (للاستعداد)</span>
+            <span className="text-xs text-emerald-800 font-bold">جوازات (#) قبل الموعد بيومين</span>
             <div className="text-3xl font-black font-mono text-emerald-700">{inTwoDaysCount}</div>
           </div>
           <div className="p-3 bg-emerald-500 rounded-xl text-white">
@@ -278,31 +307,69 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
         </div>
 
         {/* Total Active Passport Appointments Card */}
-        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 flex items-center justify-between shadow-xs">
+        <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-5 flex items-center justify-between shadow-xs">
           <div className="space-y-1">
-            <span className="text-xs text-slate-600 font-bold">إجمالي مواعيد الجوازات (#)</span>
-            <div className="text-3xl font-black font-mono text-slate-800">{allPassportRecords.length}</div>
+            <span className="text-xs text-indigo-900 font-bold">إجمالي مواعيد الجوازات (#)</span>
+            <div className="text-3xl font-black font-mono text-indigo-800">{allPassportRecords.length}</div>
           </div>
-          <div className="p-3 bg-slate-800 rounded-xl text-white">
+          <div className="p-3 bg-indigo-600 rounded-xl text-white">
             <Calendar className="w-6 h-6" />
           </div>
         </div>
-
       </div>
 
       {/* Filter Options */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        
-        {/* Search */}
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="البحث باسم العميل أو رقم الفاتورة للسرعة..."
-            className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-10 pl-4 py-2 text-xs focus:outline-hidden"
-          />
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          {/* Search */}
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="البحث باسم العميل أو رقم الفاتورة أو اسم الخدمة..."
+              className="w-full bg-slate-50 border border-slate-200 rounded-xl pr-10 pl-4 py-2 text-xs focus:outline-hidden"
+            />
+          </div>
+
+          {/* Service Type Filter */}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setServiceScope("all")}
+              className={`px-3 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                serviceScope === "all"
+                  ? "bg-slate-900 text-white border-slate-900"
+                  : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+              }`}
+            >
+              جميع الخدمات
+            </button>
+            <button
+              type="button"
+              onClick={() => setServiceScope("passports")}
+              className={`px-3 py-1.5 rounded-lg border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                serviceScope === "passports"
+                  ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                  : "bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100"
+              }`}
+            >
+              <span>🛂</span>
+              <span>خدمات الجوازات (#)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setServiceScope("other")}
+              className={`px-3 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                serviceScope === "other"
+                  ? "bg-slate-700 text-white border-slate-700"
+                  : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+              }`}
+            >
+              باقي الخدمات
+            </button>
+          </div>
         </div>
 
         {/* Time Filter Buttons */}
@@ -340,10 +407,9 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
             onClick={() => setTimeFilter("all")}
             className={`px-3.5 py-2 rounded-lg transition-colors cursor-pointer ${timeFilter === "all" ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"}`}
           >
-            كل مواعيد الجوازات (#)
+            كل المواعيد النشطة
           </button>
         </div>
-
       </div>
 
       {/* Notification List Panel */}
@@ -352,10 +418,10 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
           <div className="text-center py-12 space-y-2 px-4">
             <Clock className="w-8 h-8 text-slate-300 mx-auto" />
             <p className="text-xs text-slate-500 font-bold">
-              لا توجد إشعارات جوازات (#) مستحقة في هذا النطاق الزمني حالياً.
+              لا توجد إشعارات مستحقة في هذا النطاق الزمني حالياً.
             </p>
             <p className="text-[11px] text-slate-400">
-              تظهر هنا خدمات الجوازات التي تبدأ بعلامة (#) فقط وذلك قبل موعد تسليمها بيومين.
+              تظهر هنا المواعيد قبل تاريخ تسليمها بيومين، مع تمييز خدمات الجوازات (#) بلون خاص وزر التذكير العاجل.
             </p>
           </div>
         ) : (
@@ -367,16 +433,48 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
               const isTwoDaysBefore = record.deliveryDate === twoDaysAheadStr;
               const rowKey = `${record.invoice.invoiceId}-${idx}`;
               const isSendingRow = sendingKey === rowKey;
-              
+              const isPassport = record.hasPassportService;
+
+              const urgentWhatsAppUrl =
+                isPassport && record.phone
+                  ? getWhatsAppUrl(
+                      record.phone,
+                      generateUrgentPassportReminderMessage({
+                        invoice: record.invoice,
+                        customerName: record.customerName,
+                        servicesDue: record.servicesDue,
+                        deliveryDate: record.deliveryDate,
+                        services,
+                        settings,
+                      })
+                    )
+                  : "";
+
               return (
-                <div key={idx} className="p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 hover:bg-slate-50/50 transition-colors">
-                  
+                <div
+                  key={rowKey}
+                  className={`p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 transition-colors ${
+                    isPassport
+                      ? "bg-indigo-50/55 hover:bg-indigo-50/90 border-r-4 border-r-indigo-600"
+                      : "bg-white hover:bg-slate-50/70 border-r-4 border-r-transparent"
+                  }`}
+                >
                   {/* Info details */}
-                  <div className="space-y-1 flex-1">
+                  <div className="space-y-1.5 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-xs text-slate-900">فاتورة #{record.invoice.invoiceId}</span>
+                      {isPassport && (
+                        <span className="bg-indigo-600 text-white text-[10px] px-2 py-0.5 rounded-md font-extrabold flex items-center gap-1 shadow-2xs">
+                          <span>🛂</span>
+                          <span>خدمة جوازات (#)</span>
+                        </span>
+                      )}
+                      <span className={`font-bold text-xs ${isPassport ? "text-indigo-950" : "text-slate-900"}`}>
+                        فاتورة #{record.invoice.invoiceId}
+                      </span>
                       <span className="text-slate-300">|</span>
-                      <span className="font-bold text-sm text-slate-800">{record.customerName}</span>
+                      <span className={`font-extrabold text-sm ${isPassport ? "text-indigo-950" : "text-slate-800"}`}>
+                        {record.customerName}
+                      </span>
                       {isOverdue && !record.isSent && (
                         <span className="bg-rose-50 border border-rose-200 text-rose-700 text-[10px] px-2 py-0.5 rounded-sm font-bold flex items-center gap-1">
                           <AlertTriangle className="w-3 h-3 text-rose-500" />
@@ -400,32 +498,91 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
                       )}
                     </div>
 
-                    <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono">
+                    <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono">
                       <span>الهاتف: {record.phone || "غير مسجل"}</span>
                       <span className="text-slate-300">•</span>
-                      <span className="text-slate-700 font-cairo">الخدمة: <strong>{record.servicesDue.join(" ، ")}</strong></span>
+                      <div className="flex flex-wrap items-center gap-1.5 font-cairo">
+                        <span className="text-slate-600">الخدمة:</span>
+                        {record.servicesDue.map((srvName, sIdx) => {
+                          const srvIsPassport = isPassportServiceName(srvName);
+                          return (
+                            <span
+                              key={`${srvName}-${sIdx}`}
+                              className={`px-2 py-0.5 rounded-md font-bold text-[11px] border ${
+                                srvIsPassport
+                                  ? "bg-indigo-100 text-indigo-950 border-indigo-300"
+                                  : "bg-slate-100 text-slate-800 border-slate-200"
+                              }`}
+                            >
+                              {srvName}
+                            </span>
+                          );
+                        })}
+                      </div>
                       <span className="text-slate-300">•</span>
-                      <span className={`font-bold flex items-center gap-1 ${isOverdue ? "text-rose-600" : isTwoDaysBefore ? "text-emerald-700" : "text-amber-700"}`}>
+                      <span
+                        className={`font-bold flex items-center gap-1 ${
+                          isOverdue ? "text-rose-600" : isTwoDaysBefore ? "text-emerald-700" : "text-amber-700"
+                        }`}
+                      >
                         <Calendar className="w-3.5 h-3.5" />
-                        موعد التسليم: {getArabicDayName(record.deliveryDate) ? `${getArabicDayName(record.deliveryDate)} ` : ""}{record.deliveryDate}
+                        موعد التسليم: {getArabicDayName(record.deliveryDate) ? `${getArabicDayName(record.deliveryDate)} ` : ""}
+                        {record.deliveryDate}
                       </span>
                     </div>
                   </div>
 
                   {/* Actions / Sent Status */}
-                  <div className="flex items-center gap-3 w-full sm:w-auto justify-end border-t border-slate-50 sm:border-0 pt-3 sm:pt-0">
+                  <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end border-t border-slate-100 sm:border-0 pt-3 sm:pt-0">
                     <div className="text-xs flex items-center gap-1.5 font-bold">
                       {record.isSent ? (
-                        <span className="text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-100 flex items-center gap-1">
+                        <span className="text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200 flex items-center gap-1">
                           <CheckCircle className="w-3.5 h-3.5" />
                           تم الإرسال مسبقاً
                         </span>
                       ) : (
-                        <span className="text-slate-500 bg-slate-50 px-2.5 py-1 rounded-full border border-slate-200">
+                        <span className="text-slate-600 bg-white px-2.5 py-1 rounded-full border border-slate-200">
                           بانتظار التنبيه
                         </span>
                       )}
                     </div>
+
+                    {/* Dedicated Urgent WhatsApp Reminder Button for Passport (#) Services */}
+                    {isPassport &&
+                      (record.phone ? (
+                        <a
+                          href={urgentWhatsAppUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            setWhatsappNotice({
+                              type: "success",
+                              text: `تم فتح واتساب بقالب التذكير العاجل المخصص لخدمة الجوازات للعميل "${record.customerName}".`,
+                            });
+                            void markReminderAsSent(record);
+                          }}
+                          className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-extrabold font-cairo flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+                          title="فتح واتساب مباشرة مع قالب التذكير العاجل المخصص لخدمة الجوازات (#)"
+                        >
+                          <Zap className="w-3.5 h-3.5 fill-current" />
+                          <span>إرسال تذكير عاجل</span>
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWhatsappNotice({
+                              type: "error",
+                              text: `رقم هاتف العميل (${record.customerName}) غير متوفر لفتح واتساب وإرسال التذكير العاجل.`,
+                            })
+                          }
+                          className="px-3.5 py-2 bg-amber-600/60 hover:bg-amber-600 text-white rounded-lg text-xs font-extrabold font-cairo flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+                          title="رقم الهاتف غير مسجل لهذه الفاتورة"
+                        >
+                          <Zap className="w-3.5 h-3.5 fill-current" />
+                          <span>إرسال تذكير عاجل</span>
+                        </button>
+                      ))}
 
                     <button
                       type="button"
@@ -447,14 +604,12 @@ export default function NotificationsPanel({ invoices, services = [], settings, 
                       )}
                     </button>
                   </div>
-
                 </div>
               );
             })}
           </div>
         )}
       </div>
-
     </div>
   );
 }

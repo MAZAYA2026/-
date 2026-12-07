@@ -66,10 +66,12 @@ import {
 import { GovernmentFine } from "../types";
 import {
   DEFAULT_FIRST_CONTACT_MESSAGE,
+  DEFAULT_WELCOME_PASSPORT_MESSAGE,
   DEFAULT_READY_PASSPORT_MESSAGE,
   DEFAULT_READY_GENERAL_MESSAGE,
   DEFAULT_PARTIAL_READY_MESSAGE,
   DEFAULT_REMINDER_MESSAGE,
+  DEFAULT_URGENT_PASSPORT_REMINDER_MESSAGE,
   MOJEEB_TEMPLATE_PLACEHOLDERS,
   RECOMMENDED_FIRST_CONTACT_META_TEMPLATE_TEXT,
   RECOMMENDED_FIRST_CONTACT_META_TEMPLATE_PARAMS,
@@ -79,6 +81,8 @@ import {
   RECOMMENDED_REMINDER_META_TEMPLATE_PARAMS,
   RECOMMENDED_UNIFIED_META_TEMPLATE_TEXT,
   RECOMMENDED_UNIFIED_META_TEMPLATE_PARAMS,
+  RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_TEXT,
+  RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_PARAMS,
   resolveMojeebTemplatePayload
 } from "../lib/whatsapp";
 
@@ -116,10 +120,14 @@ export default function SettingsConfig({
   const [contactPhone, setContactPhone] = useState(settings.contactPhone || "01020304050");
   const [firstContactMessage, setFirstContactMessage] = useState(settings.firstContactMessage || DEFAULT_FIRST_CONTACT_MESSAGE);
   const [welcomeMessage, setWelcomeMessage] = useState(settings.welcomeMessage || "");
+  const [welcomePassportMessage, setWelcomePassportMessage] = useState(settings.welcomePassportMessage || "");
   const [readyMessage, setReadyMessage] = useState(settings.readyMessage || DEFAULT_READY_GENERAL_MESSAGE);
   const [readyPassportMessage, setReadyPassportMessage] = useState(settings.readyPassportMessage || DEFAULT_READY_PASSPORT_MESSAGE);
   const [partialReadyMessage, setPartialReadyMessage] = useState(settings.partialReadyMessage || DEFAULT_PARTIAL_READY_MESSAGE);
   const [reminderMessage, setReminderMessage] = useState(settings.reminderMessage || DEFAULT_REMINDER_MESSAGE);
+  const [urgentPassportReminderMessage, setUrgentPassportReminderMessage] = useState(
+    settings.urgentPassportReminderMessage || DEFAULT_URGENT_PASSPORT_REMINDER_MESSAGE
+  );
   const [deliveryMessage, setDeliveryMessage] = useState(settings.deliveryMessage || "");
   const [googleSheetUrl, setGoogleSheetUrl] = useState(settings.googleSheetUrl || "");
   const [googleSheetWebhookUrl, setGoogleSheetWebhookUrl] = useState(settings.googleSheetWebhookUrl || settings.googleSheetUrl || "");
@@ -136,6 +144,7 @@ export default function SettingsConfig({
   const [mojeebTestLoading, setMojeebTestLoading] = useState(false);
   const [mojeebTestFeedback, setMojeebTestFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [copiedUnifiedMetaTemplate, setCopiedUnifiedMetaTemplate] = useState(false);
+  const [copiedWelcomePassportMetaTemplate, setCopiedWelcomePassportMetaTemplate] = useState(false);
   const [copiedFirstContactMetaTemplate, setCopiedFirstContactMetaTemplate] = useState(false);
   const [copiedPartialReadyMetaTemplate, setCopiedPartialReadyMetaTemplate] = useState(false);
   const [copiedReminderMetaTemplate, setCopiedReminderMetaTemplate] = useState(false);
@@ -150,7 +159,12 @@ export default function SettingsConfig({
     if (settings.reminderMessage !== undefined) {
       setReminderMessage(settings.reminderMessage || DEFAULT_REMINDER_MESSAGE);
     }
-  }, [settings.mojeebAgentId, settings.mojeebFromPhone, settings.mojeebTemplates, settings.firstContactMessage, settings.reminderMessage]);
+    if (settings.urgentPassportReminderMessage !== undefined) {
+      setUrgentPassportReminderMessage(
+        settings.urgentPassportReminderMessage || DEFAULT_URGENT_PASSPORT_REMINDER_MESSAGE
+      );
+    }
+  }, [settings.mojeebAgentId, settings.mojeebFromPhone, settings.mojeebTemplates, settings.firstContactMessage, settings.reminderMessage, settings.urgentPassportReminderMessage]);
 
   const getScenarioTemplate = (scenario: MojeebTemplateScenario): MojeebTemplateConfig => {
     const existing = mojeebTemplates[scenario];
@@ -277,10 +291,12 @@ export default function SettingsConfig({
         contactPhone: contactPhone.trim(),
         firstContactMessage: firstContactMessage.trim(),
         welcomeMessage: welcomeMessage.trim(),
+        welcomePassportMessage: welcomePassportMessage.trim(),
         readyMessage: readyMessage.trim(),
         readyPassportMessage: readyPassportMessage.trim(),
         partialReadyMessage: partialReadyMessage.trim(),
         reminderMessage: reminderMessage.trim(),
+        urgentPassportReminderMessage: urgentPassportReminderMessage.trim(),
         deliveryMessage: deliveryMessage.trim(),
         googleSheetUrl: googleSheetUrl.trim(),
         googleSheetWebhookUrl: googleSheetWebhookUrl.trim(),
@@ -334,10 +350,12 @@ export default function SettingsConfig({
         contactPhone: contactPhone.trim(),
         firstContactMessage: firstContactMessage.trim(),
         welcomeMessage: welcomeMessage.trim(),
+        welcomePassportMessage: welcomePassportMessage.trim(),
         readyMessage: readyMessage.trim(),
         readyPassportMessage: readyPassportMessage.trim(),
         partialReadyMessage: partialReadyMessage.trim(),
         reminderMessage: reminderMessage.trim(),
+        urgentPassportReminderMessage: urgentPassportReminderMessage.trim(),
         deliveryMessage: deliveryMessage.trim(),
         googleSheetId: settings.googleSheetId || "",
         googleSheetUrl: googleSheetUrl.trim(),
@@ -537,6 +555,7 @@ export default function SettingsConfig({
       setHeaderText(settings.headerText || "مكتب مزايا للجوازات والمعاملات");
       setSubHeaderText(settings.subHeaderText ?? "جوازات طنطا والمعاملات الحكومية");
       setWelcomeMessage(settings.welcomeMessage || "");
+      setWelcomePassportMessage(settings.welcomePassportMessage || "");
       setReadyMessage(settings.readyMessage || DEFAULT_READY_GENERAL_MESSAGE);
       setReadyPassportMessage(settings.readyPassportMessage || DEFAULT_READY_PASSPORT_MESSAGE);
       setPartialReadyMessage(settings.partialReadyMessage || DEFAULT_PARTIAL_READY_MESSAGE);
@@ -565,6 +584,7 @@ export default function SettingsConfig({
           subHeaderText: subHeaderText.trim(),
           contactPhone: contactPhone.trim(),
           welcomeMessage: welcomeMessage.trim(),
+          welcomePassportMessage: welcomePassportMessage.trim(),
           readyMessage: readyMessage.trim(),
           readyPassportMessage: readyPassportMessage.trim(),
           partialReadyMessage: partialReadyMessage.trim(),
@@ -592,6 +612,7 @@ export default function SettingsConfig({
         subHeaderText: subHeaderText.trim(),
         contactPhone: contactPhone.trim(),
         welcomeMessage: welcomeMessage.trim(),
+        welcomePassportMessage: welcomePassportMessage.trim(),
         readyMessage: readyMessage.trim(),
         readyPassportMessage: readyPassportMessage.trim(),
         partialReadyMessage: partialReadyMessage.trim(),
@@ -758,10 +779,12 @@ export default function SettingsConfig({
         contactPhone: contactPhone.trim(),
         firstContactMessage: firstContactMessage.trim(),
         welcomeMessage: welcomeMessage.trim(),
+        welcomePassportMessage: welcomePassportMessage.trim(),
         readyMessage: readyMessage.trim(),
         readyPassportMessage: readyPassportMessage.trim(),
         partialReadyMessage: partialReadyMessage.trim(),
         reminderMessage: reminderMessage.trim(),
+        urgentPassportReminderMessage: urgentPassportReminderMessage.trim(),
         deliveryMessage: deliveryMessage.trim(),
         googleSheetId: settings.googleSheetId || "",
         googleSheetUrl: googleSheetUrl.trim(),
@@ -1110,10 +1133,12 @@ export default function SettingsConfig({
                       contactPhone: contactPhone.trim(),
                       firstContactMessage: firstContactMessage.trim(),
                       welcomeMessage: welcomeMessage.trim(),
+                      welcomePassportMessage: welcomePassportMessage.trim(),
                       readyMessage: readyMessage.trim(),
                       readyPassportMessage: readyPassportMessage.trim(),
                       partialReadyMessage: partialReadyMessage.trim(),
                       reminderMessage: reminderMessage.trim(),
+                      urgentPassportReminderMessage: urgentPassportReminderMessage.trim(),
                       deliveryMessage: deliveryMessage.trim(),
                       googleSheetId: settings.googleSheetId || "",
                       googleSheetUrl: googleSheetUrl.trim(),
@@ -1248,7 +1273,8 @@ export default function SettingsConfig({
           {(() => {
             const scenarios: { key: MojeebTemplateScenario; label: string; badge?: string }[] = [
               { key: "firstContact", label: "مراسلة أول مرة (بدء محادثة)", badge: "لبدء محادثة" },
-              { key: "welcome", label: "الترحيب بالفاتورة", badge: "أساسي" },
+              { key: "welcome", label: "الترحيب بالفاتورة (باقي الخدمات)", badge: "أساسي" },
+              { key: "welcomePassport", label: "الترحيب بالجوازات (# / ##)", badge: "جوازات" },
               { key: "ready", label: "جاهز للتسليم" },
               { key: "delivered", label: "تم التسليم" },
               { key: "partialReady", label: "إشعار جزئي" },
@@ -1412,6 +1438,56 @@ export default function SettingsConfig({
                       <div className="text-[10px] text-slate-600 bg-white/80 border border-emerald-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
                         <strong className="text-emerald-900">شرح المتغيّرات الـ 3:</strong>{" "}
                         <span>{"{{1}}"} = اسم العميل | {"{{2}}"} = اسم المكتب | {"{{3}}"} = موضوع بدء المحادثة (مثل: متابعة طلبكم واستكمال الأوراق). وبمجرد رد العميل تُفتح نافذة المحادثة الحرة لـ 24 ساعة.</span>
+                      </div>
+                    </div>
+                  ) : activeMojeebScenario === "welcomePassport" ? (
+                    <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-extrabold text-indigo-950 block">
+                            🛂 نموذج قالب «الترحيب المخصص لخدمات الجوازات (# أو ##)» الجاهز للاعتماد على مجيب وميتا (Utility):
+                          </span>
+                          <span className="text-[10px] text-indigo-800 block mt-0.5">
+                            يُرسل تلقائياً لأي فاتورة تحتوي على خدمة جوازات تبدأ بـ <code className="font-mono font-bold bg-indigo-100 px-1 rounded">#</code> أو <code className="font-mono font-bold bg-indigo-100 px-1 rounded">##</code> بشكل مستقل عن قالب الترحيب العام لباقي الخدمات. وعند تعطيله يعود تلقائياً لقالب الترحيب العام.
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_TEXT);
+                              setCopiedWelcomePassportMetaTemplate(true);
+                              setTimeout(() => setCopiedWelcomePassportMetaTemplate(false), 2500);
+                            }}
+                            className="px-2.5 py-1.5 bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            {copiedWelcomePassportMetaTemplate ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedWelcomePassportMetaTemplate ? "تم النسخ!" : "نسخ النص لمجيب"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateScenarioTemplate("welcomePassport", {
+                                enabled: true,
+                                language: currentTpl.language || "ar",
+                                parameters: RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_PARAMS.map((p) => ({ ...p })),
+                              });
+                            }}
+                            className="px-2.5 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>تطبيق المتغيّرات الـ 6 تلقائياً</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <pre className="bg-white border border-indigo-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
+                        {RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_TEXT}
+                      </pre>
+
+                      <div className="text-[10px] text-slate-600 bg-white/80 border border-indigo-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                        <strong className="text-indigo-900">شرح المتغيّرات الـ 6:</strong>{" "}
+                        <span>{"{{1}}"} = اسم العميل | {"{{2}}"} = رقم الفاتورة | {"{{3}}"} = اسم المكتب | {"{{4}}"} = تفاصيل طلب الجواز (الاسم الإنجليزي والمهنة والصفة والخدمة) | {"{{5}}"} = موعد التسليم | {"{{6}}"} = الإجمالي.</span>
                       </div>
                     </div>
                   ) : activeMojeebScenario === "partialReady" ? (
@@ -2086,7 +2162,7 @@ export default function SettingsConfig({
             <div className="space-y-2 border border-blue-100 bg-blue-50/40 rounded-xl p-3.5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <label className="text-xs font-bold text-blue-900 block">
-                  🌟 قالب رسالة استلام الطلب والترحيب الأولى (رسالة الفاتورة الأولى للعميل):
+                  🌟 قالب رسالة استلام الطلب والترحيب الأولى (لباقي الخدمات غير الجوازات):
                 </label>
                 <button
                   type="button"
@@ -2161,6 +2237,71 @@ _{الترويسة_الفرعية}_
                       type="button"
                       onClick={() => setWelcomeMessage((prev) => prev + " " + tag)}
                       className="bg-white border border-slate-200 px-1.5 py-0.5 rounded text-blue-800 font-bold hover:bg-blue-50 transition-colors cursor-pointer"
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Dedicated Welcome WhatsApp Message for Passport Services (# or ##) */}
+            <div className="space-y-2 border border-indigo-200 bg-indigo-50/40 rounded-xl p-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                  <span>🛂</span>
+                  <span>قالب رسالة الترحيب واستلام الطلب المخصص لخدمات الجوازات (التي تبدأ بـ # أو ##):</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setWelcomePassportMessage(DEFAULT_WELCOME_PASSPORT_MESSAGE)}
+                  className="text-[10px] font-bold text-indigo-800 hover:text-indigo-950 bg-white border border-indigo-300 px-2 py-1 rounded-lg hover:bg-indigo-100/50 transition-colors shadow-2xs self-start sm:self-auto cursor-pointer"
+                >
+                  استعادة قالب ترحيب الجوازات الافتراضي 🔄
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                يُرسل هذا القالب تلقائياً عند تسجيل فاتورة تحتوي على أي خدمة جوازات تبدأ بـ <strong>#</strong> أو <strong>##</strong>، ليكون مختلفاً ومخصصاً عن قالب باقي الخدمات. وفي حال تركه فارغاً يستخدم النظام قالب الترحيب العام أعلاه تلقائياً.
+              </p>
+              <textarea
+                value={welcomePassportMessage}
+                onChange={(e) => setWelcomePassportMessage(e.target.value)}
+                placeholder="اكتب قالب رسالة الترحيب المخصص لخدمات الجوازات (# و ##) أو اضغط على زر استعادة القالب الافتراضي..."
+                rows={9}
+                className="w-full bg-white border border-indigo-200 rounded-xl p-3 text-xs font-mono leading-relaxed"
+                dir="rtl"
+              />
+              <div className="space-y-1 text-[10px]">
+                <div className="font-bold text-slate-600">المتغيرات الصالحة للإدراج السريع:</div>
+                <div className="flex flex-wrap gap-1.5 font-mono">
+                  {[
+                    "{تفاصيل_الفاتورة}",
+                    "{محتوى_الفاتورة}",
+                    "{اسم_المكتب}",
+                    "{الترويسة_الفرعية}",
+                    "{رقم_الفاتورة}",
+                    "{تاريخ_اليوم}",
+                    "{الموظف}",
+                    "{حالة_الفاتورة}",
+                    "{موعد_التسليم}",
+                    "{السعر}",
+                    "{الخاتمة}",
+                    "{اسم_العميل}",
+                    "{الاسم}",
+                    "{الاسم_الانجليزي}",
+                    "{الرقم_القومي}",
+                    "{المهنة}",
+                    "{صفة_مقدم_الطلب}",
+                    "{الخدمات}",
+                    "{تعليمات_الاستلام}",
+                    "{هاتف_التواصل}",
+                    "{فاصل}"
+                  ].map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setWelcomePassportMessage((prev) => prev + " " + tag)}
+                      className="bg-white border border-indigo-200 px-1.5 py-0.5 rounded text-indigo-800 font-bold hover:bg-indigo-50 transition-colors cursor-pointer"
                     >
                       {tag}
                     </button>
@@ -2377,6 +2518,64 @@ _{الترويسة_الفرعية}_
                       type="button"
                       onClick={() => setReminderMessage((prev) => prev + " " + tag)}
                       className="bg-white border border-amber-200 px-1.5 py-0.5 rounded text-amber-900 font-bold hover:bg-amber-50 transition-colors cursor-pointer"
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Urgent Passport (#) WhatsApp Reminder Message */}
+            <div className="space-y-2 border border-indigo-200 bg-indigo-50/40 rounded-xl p-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                  <span>⚡🛂</span>
+                  <span>قالب رسالة التذكير العاجل المخصص لخدمات الجوازات (#) عبر واتساب:</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setUrgentPassportReminderMessage(DEFAULT_URGENT_PASSPORT_REMINDER_MESSAGE)}
+                  className="text-[10px] font-bold text-indigo-800 hover:text-indigo-950 bg-white border border-indigo-300 px-2 py-1 rounded-lg hover:bg-indigo-100/50 transition-colors shadow-2xs self-start sm:self-auto cursor-pointer"
+                >
+                  استعادة قالب التذكير العاجل الافتراضي 🔄
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                يُفتح هذا القالب تلقائياً في واتساب عند الضغط على زر <strong>«إرسال تذكير عاجل»</strong> لخدمات الجوازات التي تبدأ بـ <strong>#</strong> في نافذة التذكيرات والإشعارات.
+              </p>
+              <textarea
+                value={urgentPassportReminderMessage}
+                onChange={(e) => setUrgentPassportReminderMessage(e.target.value)}
+                placeholder="قالب التذكير العاجل لخدمات الجوازات (#)..."
+                rows={7}
+                className="w-full bg-white border border-indigo-200 rounded-xl p-3 text-xs font-mono leading-relaxed"
+                dir="rtl"
+              />
+              <div className="space-y-1 text-[10px]">
+                <div className="font-bold text-slate-600">المتغيرات الصالحة للإدراج تلقائياً:</div>
+                <div className="flex flex-wrap gap-1.5 font-mono">
+                  {[
+                    "{اسم_العميل}",
+                    "{رقم_الفاتورة}",
+                    "{الخدمات_المستحقة}",
+                    "{تاريخ_الموعد}",
+                    "{يوم_الموعد}",
+                    "{حالة_الموعد}",
+                    "{تعليمات_التسليم}",
+                    "{الاسم_الانجليزي}",
+                    "{صفة_مقدم_الطلب}",
+                    "{رقم_الارشيف}",
+                    "{اسم_المكتب}",
+                    "{الترويسة_الفرعية}",
+                    "{هاتف_التواصل}",
+                    "{فاصل}",
+                  ].map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setUrgentPassportReminderMessage((prev) => prev + " " + tag)}
+                      className="bg-white border border-indigo-200 px-1.5 py-0.5 rounded text-indigo-900 font-bold hover:bg-indigo-50 transition-colors cursor-pointer"
                     >
                       {tag}
                     </button>

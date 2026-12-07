@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from "react";
 import { Invoice, InvoiceStatus, AppSettings, Service, Employee, CustomerInput, GovernmentFine, DEFAULT_APPLICANT_CAPACITIES, MojeebTemplateScenario } from "../types";
 import { updateInvoiceOnServer, deleteInvoiceOnServer, importInvoicesFromGoogleSheet } from "../lib/api";
 import { calculateWorkingDaysDeliveryDate, getArabicDayName, recalculateCustomerServicesDeliveryDates, formatArabicInvoiceDateTime } from "../lib/businessDays";
-import { generateWhatsAppWelcomeMessage, generateWhatsAppReadyMessage, generateWhatsAppPartialReadyMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart } from "../lib/whatsapp";
+import { generateWhatsAppWelcomeMessage, generateWhatsAppReadyMessage, generateWhatsAppPartialReadyMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart, invoiceHasPassportService } from "../lib/whatsapp";
 import { Search, Edit3, Trash2, Printer, Send, CheckCircle, PackageOpen, X, MapPin, Calendar, Info, RefreshCw, AlertCircle, Save, AlertTriangle, CheckSquare, Square, Clock, MessageSquare, Check, Sparkles } from "lucide-react";
 import ThermalReceipt from "./ThermalReceipt";
 import { getCustomerTheme, getArabicOrdinalLabel, getServiceItemTheme } from "../lib/customerVisualThemes";
@@ -145,7 +145,11 @@ export default function InvoiceQuery({
         const match = inv.customers.some((cust) => {
           if (searchName && !cust.arabicName.includes(searchName) && !(cust.englishName || "").toLowerCase().includes(searchName.toLowerCase())) return false;
           if (searchNationalId && !cust.nationalId.includes(searchNationalId)) return false;
-          if (searchPhone && !cust.phone.includes(searchPhone)) return false;
+          const effectivePhone =
+            cust.phone?.trim() ||
+            inv.customers.find((c) => c.phone && c.phone.trim().length > 0)?.phone?.trim() ||
+            "";
+          if (searchPhone && !effectivePhone.includes(searchPhone)) return false;
           if (searchService) {
             const serviceMatch = cust.services.some((s) => s.serviceId.includes(searchService));
             if (!serviceMatch) return false;
@@ -299,13 +303,14 @@ export default function InvoiceQuery({
     }
     lastWhatsAppDispatchTime.current = now;
 
+    const isPassportInvoice = invoiceHasPassportService(inv, services);
     const formattedMessage = generateWhatsAppWelcomeMessage(inv, services, settings);
     const targetCustomer = inv.customers.find(c => c.phone && c.phone.trim().length > 0) || inv.customers[0];
     const rawPhone = targetCustomer?.phone ? targetCustomer.phone.trim() : "";
     const vars = buildInvoiceTemplateVariables(inv, services, settings, { fullMessage: formattedMessage });
 
     await dispatchMojeebWhatsApp(
-      "welcome",
+      isPassportInvoice ? "welcomePassport" : "welcome",
       `inv-${inv.invoiceId}`,
       rawPhone,
       formattedMessage,
@@ -799,25 +804,25 @@ export default function InvoiceQuery({
                   
                   return (
                     <div key={cIdx} className="border-b border-slate-100 pb-3 last:border-0 last:pb-0 text-xs">
-                      <div className="flex justify-between font-bold text-slate-800 text-xs font-cairo">
+                      <div className="flex justify-between font-extrabold text-black text-sm font-cairo">
                         <span>{cIdx + 1}. {cust.arabicName}</span>
-                        <span className="font-mono text-slate-500">{cust.phone}</span>
+                        <span className="font-mono font-bold text-black">{cust.phone}</span>
                       </div>
                       
                       {cust.englishName && (
-                        <div className="text-[10px] text-slate-500 font-mono mt-0.5 pr-3">
+                        <div className="text-xs text-black font-bold font-mono mt-0.5 pr-3">
                           EN: {cust.englishName}
                         </div>
                       )}
 
                       {cust.profession && (
-                        <div className="text-[10px] text-slate-500 font-cairo pr-3">
+                        <div className="text-xs text-black font-bold font-cairo pr-3">
                           المهنة بالاستمارة: {cust.profession}
                         </div>
                       )}
 
                       {cust.applicantCapacity && (
-                        <div className="text-[10px] text-blue-700 font-bold font-cairo pr-3">
+                        <div className="text-xs text-black font-bold font-cairo pr-3">
                           صفة مقدم الطلب: {cust.applicantCapacity}
                         </div>
                       )}

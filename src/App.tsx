@@ -53,17 +53,21 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "reminders" | "collection" | "services" | "settings" | "prospects">("create");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const openFirstContactModal = (preset?: FirstContactPreset) => {
     setFirstContactPreset(preset || null);
     setIsFirstContactOpen(true);
   };
 
-  // Load the full database on login / mount
-  const syncDatabase = async () => {
+  // Load the full database on login / mount (with automatic retry in fetchDB)
+  const syncDatabase = async (signal?: AbortSignal) => {
+    const validSignal = signal instanceof AbortSignal ? signal : undefined;
     setSyncing(true);
+    setSyncError(null);
     try {
-      const data = await fetchDB();
+      const data = await fetchDB({ signal: validSignal });
+      if (validSignal?.aborted) return;
       const rawInvoices: Invoice[] = data.invoices || [];
       const sortedInvoices = [...rawInvoices].sort((a, b) => Number(b.invoiceId) - Number(a.invoiceId));
       setInvoices(sortedInvoices);
@@ -74,17 +78,24 @@ export default function App() {
       setDictionary(data.dictionary || []);
       setGovernmentFines(data.governmentFines || []);
       setPotentialCustomers(data.potentialCustomers || []);
-    } catch (err) {
-      console.error("Error syncing database:", err);
+    } catch (err: any) {
+      if (err?.name === "AbortError" || validSignal?.aborted) {
+        return;
+      }
+      setSyncError("تعذر الاتصال بالخادم لمزامنة البيانات حالياً. يرجى الضغط على إعادة المحاولة.");
     } finally {
-      setSyncing(false);
-      setLoading(false);
+      if (!validSignal?.aborted) {
+        setSyncing(false);
+        setLoading(false);
+      }
     }
   };
 
   const isLoggedIn = Boolean(activeEmployee);
   useEffect(() => {
-    syncDatabase();
+    const controller = new AbortController();
+    void syncDatabase(controller.signal);
+    return () => controller.abort();
   }, [isLoggedIn]);
 
   // Handle successful logins
@@ -223,21 +234,21 @@ export default function App() {
       
       {/* Upper Navigation Navbar Banner */}
       <header className="bg-slate-950 text-white shadow-lg border-b border-slate-900 no-print">
-        <div className="max-w-[1720px] 2xl:max-w-[1850px] w-full mx-auto px-3 sm:px-4 lg:px-6 h-16 flex items-center justify-between">
+        <div className={`${activeTab === "create" ? "w-full px-3 sm:px-4" : "max-w-[1720px] 2xl:max-w-[1850px] w-full mx-auto px-3 sm:px-4 lg:px-6"} h-14 flex items-center justify-between`}>
           
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center font-black text-lg shadow-md font-cairo">م</div>
+            <div className="w-9 h-9 bg-amber-500 text-slate-950 rounded-xl flex items-center justify-center font-black text-base shadow-md font-cairo">م</div>
             <div className="text-right">
               <h1 className="font-extrabold text-sm tracking-tight font-cairo leading-none">{settings?.headerText || "مكتب مزايا للجوازات"}</h1>
-              <p className="text-[10px] text-slate-400 font-cairo mt-1">نظام فوترة العائلات والأسر المتكامل</p>
+              <p className="text-[10px] text-slate-400 font-cairo mt-0.5">نظام فوترة العائلات والأسر المتكامل</p>
             </div>
           </div>
 
           {/* Sync indicator */}
-          <div className="hidden sm:flex items-center gap-1.5 text-xs text-slate-400 font-cairo bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-full">
+          <div className="hidden sm:flex items-center gap-1.5 text-xs text-slate-400 font-cairo bg-slate-900 border border-slate-800 px-3 py-1 rounded-full">
             <span className={`w-2 h-2 rounded-full ${syncing ? "bg-amber-500 animate-pulse" : "bg-emerald-500"}`} />
             <span>قاعدة البيانات: متصلة ونشطة</span>
-            <button onClick={syncDatabase} disabled={syncing} className="p-0.5 hover:text-white" title="تحديث يدوي">
+            <button onClick={() => void syncDatabase()} disabled={syncing} className="p-0.5 hover:text-white cursor-pointer" title="تحديث يدوي">
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
             </button>
           </div>
@@ -247,7 +258,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => openFirstContactModal()}
-              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-extrabold font-cairo flex items-center gap-1.5 shadow-md hover:shadow-emerald-500/20 transition-all cursor-pointer whitespace-nowrap"
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-extrabold font-cairo flex items-center gap-1.5 shadow-md hover:shadow-emerald-500/20 transition-all cursor-pointer whitespace-nowrap"
               title="بدء محادثة واتساب مع عميل لأول مرة باستخدام قالب المراسلة الأولى"
             >
               <MessageCircle className="w-4 h-4 shrink-0" />
@@ -264,7 +275,7 @@ export default function App() {
 
             <button 
               onClick={handleLogout}
-              className="p-2 bg-slate-900 border border-slate-800 text-slate-400 hover:text-white rounded-lg transition-colors flex items-center gap-1 text-xs font-bold font-cairo"
+              className="p-1.5 bg-slate-900 border border-slate-800 text-slate-400 hover:text-white rounded-lg transition-colors flex items-center gap-1 text-xs font-bold font-cairo"
             >
               <LogOut className="w-4 h-4" />
               <span className="hidden md:inline">الخروج</span>
@@ -274,22 +285,34 @@ export default function App() {
         </div>
       </header>
 
-      {/* Primary Workspace Layout (Sidebar on Desktop, Top buttons on Mobile) */}
-      <div className="max-w-[1760px] 2xl:max-w-[1900px] w-full mx-auto flex-1 flex flex-col md:flex-row p-2.5 sm:p-3 lg:p-4 gap-3.5 lg:gap-4">
+      {/* Primary Workspace Layout (Full-screen width with compact top nav on Create tab; Sidebar on other tabs) */}
+      <div
+        className={
+          activeTab === "create"
+            ? "w-full flex-1 flex flex-col p-1.5 sm:p-2.5 gap-2"
+            : "max-w-[1760px] 2xl:max-w-[1900px] w-full mx-auto flex-1 flex flex-col md:flex-row p-2.5 sm:p-3 lg:p-4 gap-3.5 lg:gap-4"
+        }
+      >
         
-        {/* Sidebar Nav Panels */}
-        <aside className="w-full md:w-52 lg:w-56 shrink-0 flex flex-col gap-2 no-print font-cairo">
+        {/* Navigation Panels (Horizontal compact bar during Invoice Creation for full 19" width; vertical sidebar otherwise) */}
+        <aside
+          className={
+            activeTab === "create"
+              ? "w-full bg-white border border-slate-200/80 rounded-2xl px-2 py-1.5 shadow-2xs flex flex-wrap items-center gap-1.5 no-print font-cairo"
+              : "w-full md:w-52 lg:w-56 shrink-0 flex flex-col gap-2 no-print font-cairo"
+          }
+        >
           
           <button
             onClick={() => setActiveTab("create")}
-            className={`w-full text-right px-4 py-3 rounded-xl flex items-center justify-between text-xs font-bold transition-all ${
+            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
               activeTab === "create" 
                 ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
                 : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
             }`}
           >
-            <span className="flex items-center gap-2">
-              <PlusCircle className="w-4.5 h-4.5" />
+            <span className="flex items-center gap-1.5">
+              <PlusCircle className="w-4 h-4" />
               إنشاء فاتورة جديدة
             </span>
             <span className="bg-slate-800 text-slate-300 text-[9px] px-1.5 py-0.5 rounded-sm font-mono">F1</span>
@@ -297,14 +320,14 @@ export default function App() {
 
           <button
             onClick={() => setActiveTab("prospects")}
-            className={`w-full text-right px-4 py-3 rounded-xl flex items-center justify-between text-xs font-bold transition-all ${
+            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
               activeTab === "prospects" 
                 ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
                 : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
             }`}
           >
-            <span className="flex items-center gap-2">
-              <Users className="w-4.5 h-4.5 text-indigo-500" />
+            <span className="flex items-center gap-1.5">
+              <Users className="w-4 h-4 text-indigo-500" />
               العملاء المحتملين (OCR)
             </span>
             {potentialCustomers.length > 0 && (
@@ -316,42 +339,42 @@ export default function App() {
 
           <button
             onClick={() => setActiveTab("query")}
-            className={`w-full text-right px-4 py-3 rounded-xl flex items-center justify-between text-xs font-bold transition-all ${
+            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
               activeTab === "query" 
                 ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
                 : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
             }`}
           >
-            <span className="flex items-center gap-2">
-              <Search className="w-4.5 h-4.5" />
+            <span className="flex items-center gap-1.5">
+              <Search className="w-4 h-4" />
               الاستعلام والمحفوظات
             </span>
           </button>
 
           <button
             onClick={() => setActiveTab("aman")}
-            className={`w-full text-right px-4 py-3 rounded-xl flex items-center justify-between text-xs font-bold transition-all ${
+            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
               activeTab === "aman" 
                 ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
                 : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
             }`}
           >
-            <span className="flex items-center gap-2">
-              <ShieldAlert className="w-4.5 h-4.5" />
+            <span className="flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4" />
               كشف أمان للجوازات (#)
             </span>
           </button>
 
           <button
             onClick={() => setActiveTab("reminders")}
-            className={`w-full text-right px-4 py-3 rounded-xl flex items-center justify-between text-xs font-bold transition-all ${
+            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
               activeTab === "reminders" 
                 ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
                 : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
             }`}
           >
-            <span className="flex items-center gap-2">
-              <Bell className="w-4.5 h-4.5" />
+            <span className="flex items-center gap-1.5">
+              <Bell className="w-4 h-4" />
               التذكيرات والإشعارات (#)
             </span>
             {duePassportRemindersCount > 0 && (
@@ -364,14 +387,14 @@ export default function App() {
           {activeEmployee.permissions.canViewCollection && (
             <button
               onClick={() => setActiveTab("collection")}
-              className={`w-full text-right px-4 py-3 rounded-xl flex items-center justify-between text-xs font-bold transition-all ${
+              className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
                 activeTab === "collection" 
                   ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
                   : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
               }`}
             >
-              <span className="flex items-center gap-2">
-                <LineChart className="w-4.5 h-4.5" />
+              <span className="flex items-center gap-1.5">
+                <LineChart className="w-4 h-4" />
                 التحصيل واليومية
               </span>
             </button>
@@ -379,14 +402,14 @@ export default function App() {
 
           <button
             onClick={() => setActiveTab("services")}
-            className={`w-full text-right px-4 py-3 rounded-xl flex items-center justify-between text-xs font-bold transition-all ${
+            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
               activeTab === "services" 
                 ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
                 : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
             }`}
           >
-            <span className="flex items-center gap-2">
-              <FolderLock className="w-4.5 h-4.5" />
+            <span className="flex items-center gap-1.5">
+              <FolderLock className="w-4 h-4" />
               كتالوج الخدمات
             </span>
           </button>
@@ -394,14 +417,14 @@ export default function App() {
           {activeEmployee.role === "admin" && (
             <button
               onClick={() => setActiveTab("settings")}
-              className={`w-full text-right px-4 py-3 rounded-xl flex items-center justify-between text-xs font-bold transition-all ${
+              className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
                 activeTab === "settings" 
                   ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
                   : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
               }`}
             >
-              <span className="flex items-center gap-2">
-                <Settings className="w-4.5 h-4.5 text-amber-500" />
+              <span className="flex items-center gap-1.5">
+                <Settings className="w-4 h-4 text-amber-500" />
                 إعدادات النظام
               </span>
               <span className="bg-amber-100 text-amber-900 text-[9px] px-1.5 py-0.5 rounded-sm font-bold font-cairo">المدير 🛡️</span>
@@ -411,7 +434,26 @@ export default function App() {
         </aside>
 
         {/* Primary Workspace View Area */}
-        <main className="min-w-0 flex-1 bg-white border border-slate-200/60 shadow-xs rounded-3xl p-3 sm:p-4 lg:p-4 min-h-[600px] overflow-hidden">
+        <main
+          className={
+            activeTab === "create"
+              ? "min-w-0 w-full flex-1 bg-white border border-slate-200/60 shadow-xs rounded-2xl p-2.5 sm:p-3.5 min-h-[calc(100vh-130px)] overflow-hidden"
+              : "min-w-0 flex-1 bg-white border border-slate-200/60 shadow-xs rounded-3xl p-3 sm:p-4 lg:p-4 min-h-[600px] overflow-hidden"
+          }
+        >
+          {syncError && (
+            <div className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-900 flex items-center justify-between gap-3">
+              <span>{syncError}</span>
+              <button
+                type="button"
+                onClick={() => void syncDatabase()}
+                disabled={syncing}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer shrink-0 disabled:opacity-60"
+              >
+                {syncing ? "جاري المحاولة..." : "إعادة المحاولة"}
+              </button>
+            </div>
+          )}
           {activeTab === "create" && (
             <InvoiceCreator 
               services={services} 

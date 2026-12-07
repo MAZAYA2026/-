@@ -23,7 +23,6 @@ import {
   Printer, 
   FileSpreadsheet, 
   Filter, 
-  CheckCircle2, 
   AlertCircle, 
   AlertTriangle,
   Database, 
@@ -1648,8 +1647,8 @@ export default function AmanReport({
       )}
 
       {/* Date Filter & Action Bar */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-xs space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           
           {/* Date range pickers (From - To) */}
           <div className="flex items-center gap-3 flex-wrap">
@@ -1722,30 +1721,6 @@ export default function AmanReport({
               >
                 آخر 7 أيام
               </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const d = new Date();
-                  const firstDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
-                  setDateFrom(firstDay);
-                  setDateTo(todayStr);
-                }}
-                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg transition-colors cursor-pointer"
-              >
-                هذا الشهر
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setDateFrom("2025-01-01");
-                  setDateTo(todayStr);
-                }}
-                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg transition-colors cursor-pointer"
-              >
-                الكل
-              </button>
             </div>
           </div>
 
@@ -1798,6 +1773,20 @@ export default function AmanReport({
                   {postponedList.length}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsStockModalOpen(true)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs ${
+                !formsStockStats.isConfigured
+                  ? "bg-amber-600 hover:bg-amber-700 text-white"
+                  : "bg-slate-800 hover:bg-slate-700 text-white"
+              }`}
+              title="تسجيل رصيد الاستمارات العادية والسريعة الواردة بالمكتب"
+            >
+              <Package className="w-4 h-4 text-amber-300" />
+              <span>{formsStockStats.isConfigured ? "استمارات واردة 📦" : "تسجيل رصيد الاستمارات 📦"}</span>
             </button>
 
             <button
@@ -1875,200 +1864,7 @@ export default function AmanReport({
       </div>
 
       {/* Screen Preview & Printable Canvas */}
-      <div className="bg-slate-100/70 rounded-2xl border border-slate-200 p-4 sm:p-6 overflow-x-auto">
-        
-        {/* On-screen Detailed Breakdown Reference Card */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 mb-4 shadow-xs">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="p-1.5 bg-blue-50 text-blue-600 rounded-lg">
-                <CheckCircle2 className="w-4 h-4" />
-              </span>
-              <div>
-                <h4 className="text-sm font-black text-slate-900 font-cairo">
-                  تفصيلة كشف أمان للطباعة والحركة ({headerDateDisplay})
-                </h4>
-                <p className="text-[11px] text-slate-500">
-                  تظهر الملاحظات بخط رمادي فاتح لتسهيل قراءتها وإمكانية الكتابة باليد عليها بعد الطباعة
-                </p>
-              </div>
-            </div>
-
-            {totalPages > 1 && (
-              <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200 self-start sm:self-auto">
-                إجمالي الصفحات: {totalPages} صفحات (35 صف لكل ورقة)
-              </span>
-            )}
-          </div>
-
-          {/* Statistics & Financial Totals Strip */}
-          <div className="flex flex-wrap items-center gap-2.5 pt-3">
-            <div className="flex items-center gap-1.5 bg-slate-100 text-slate-800 px-3 py-1.5 rounded-xl text-xs font-bold border border-slate-200">
-              <span>إجمالي المسجلين:</span>
-              <span className="font-mono text-sm text-slate-950 font-black">{overallStats.totalActive}</span>
-            </div>
-
-            <div className="flex items-center gap-1.5 bg-emerald-50 text-emerald-900 px-3 py-1.5 rounded-xl text-xs font-bold border border-emerald-200">
-              <span>عادي:</span>
-              <span className="font-mono text-sm text-emerald-950 font-black">{overallStats.normalCount}</span>
-              <span className="text-[11px] text-emerald-800 font-bold">
-                ({overallStats.normalTotal.toLocaleString()}ج)
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 bg-amber-50 text-amber-900 px-3 py-1.5 rounded-xl text-xs font-bold border border-amber-200">
-              <span>سريع:</span>
-              <span className="font-mono text-sm text-amber-950 font-black">{overallStats.urgentCount}</span>
-              <span className="text-[11px] text-amber-800 font-bold">
-                ({overallStats.urgentTotal.toLocaleString()}ج)
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 bg-purple-50 text-purple-900 px-3 py-1.5 rounded-xl text-xs font-bold border border-purple-200">
-              <span>الغرامات:</span>
-              {overallStats.fineGroupsList.length > 0 ? (
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {overallStats.fineGroupsList.map((fg) => (
-                    <span key={fg.name} className="text-[11px] bg-purple-100/90 text-purple-950 px-2 py-0.5 rounded-md font-bold">
-                      {fg.name}: {fg.count} ({fg.totalAmount.toLocaleString()}ج)
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <span className="text-[11px] text-purple-600 font-normal mr-1">(لا توجد)</span>
-              )}
-            </div>
-
-            {/* Prominent Grand Total Badge */}
-            <div className="flex items-center gap-2 bg-linear-to-r from-emerald-600 via-teal-700 to-emerald-800 text-white px-4 py-2 rounded-xl text-xs font-black shadow-xs mr-auto border border-emerald-500/30">
-              <span>المبلغ الإجمالي الكلي:</span>
-              <span className="font-mono text-base font-black tracking-tight">{overallStats.grandTotal.toLocaleString()} ج.م</span>
-            </div>
-          </div>
-
-          {/* Dedicated Forms Stock Status Row (User requirement: رصيد استمارات الجوازات المتبقي وخصم كافة العمليات المنفذة) */}
-          <div className="mt-3 pt-3 border-t border-slate-100 space-y-2 text-xs">
-            {!formsStockStats.isConfigured ? (
-              <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950">
-                <div className="flex items-center gap-2">
-                  <span className="p-1.5 bg-amber-200/80 text-amber-900 rounded-lg">📦</span>
-                  <div>
-                    <span className="font-bold block">
-                      ⚠️ لم يتم تسجيل الرصيد التراكمي للاستمارات المستلمة بالمكتب بعد!
-                    </span>
-                    <span className="text-[11px] text-amber-800">
-                      إجمالي العمليات المنفذة المحفوظة بالنظام حتى الآن: <strong>{formsStockStats.allNormalUsed} عادي</strong> و <strong>{formsStockStats.allUrgentUsed} سريع</strong>. سجل رصيد الاستمارات المستلمة لخصم العمليات تلقائياً فورياً.
-                    </span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsStockModalOpen(true)}
-                  className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-xs flex items-center gap-1 shadow-xs transition-colors cursor-pointer shrink-0"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>تسجيل رصيد الاستمارات المستلمة 📦</span>
-                </button>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-black text-slate-800 flex items-center gap-1.5">
-                    <span className="p-1 bg-amber-100 text-amber-800 rounded-md">📦</span>
-                    <span>المخزون الفعلي المتبقي بالمكتب:</span>
-                  </span>
-                  
-                  {/* Normal Forms Remaining */}
-                  <span className={`px-2.5 py-1 rounded-lg font-bold border ${
-                    formsStockStats.normalRemaining <= 5 
-                      ? "bg-red-50 text-red-800 border-red-200" 
-                      : "bg-emerald-50 text-emerald-800 border-emerald-200"
-                  }`}>
-                    استمارات عادي متبقية: <strong className="font-mono text-sm font-black">{formsStockStats.normalRemaining}</strong>
-                    <span className="text-[10px] text-slate-500 font-normal mr-1">
-                      (مستلم: {formsStockStats.normalReceived} - إجمالي المنفذ بالنظام: {formsStockStats.allNormalUsed})
-                    </span>
-                  </span>
-
-                  {/* Urgent Forms Remaining */}
-                  <span className={`px-2.5 py-1 rounded-lg font-bold border ${
-                    formsStockStats.urgentRemaining <= 5 
-                      ? "bg-red-50 text-red-800 border-red-200" 
-                      : "bg-amber-50 text-amber-900 border-amber-200"
-                  }`}>
-                    استمارات سريع متبقية: <strong className="font-mono text-sm font-black">{formsStockStats.urgentRemaining}</strong>
-                    <span className="text-[10px] text-slate-500 font-normal mr-1">
-                      (مستلم: {formsStockStats.urgentReceived} - إجمالي المنفذ بالنظام: {formsStockStats.allUrgentUsed})
-                    </span>
-                  </span>
-
-                  {/* This Report Used Count */}
-                  <span className="px-2.5 py-1 rounded-lg font-bold border bg-blue-50 text-blue-900 border-blue-200 text-[11px]">
-                    المنفذ بهذا الكشف ({headerDateDisplay}): <strong className="font-mono">{formsStockStats.reportNormalUsed}</strong> عادي | <strong className="font-mono">{formsStockStats.reportUrgentUsed}</strong> سريع
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setIsStockModalOpen(true)}
-                  className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold text-xs flex items-center gap-1 shadow-xs transition-colors cursor-pointer shrink-0"
-                  title="تسجيل استلام استمارات عادية أو سريعة جديدة واردة اليوم"
-                >
-                  <Plus className="w-3.5 h-3.5 text-amber-400" />
-                  <span>إضافة استمارات واردة 📦</span>
-                </button>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between text-[10.5px] text-slate-400">
-              <span>
-                💡 يتم خصم الاستمارات تلقائياً وتراكمياً من كافة فواتير ومعاملات الجوازات (#) المنفذة، ويظهر الرصيد المتبقي بدقة في نهاية الكشف المطبوع.
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Informative helper when 0 transactions found for the currently selected date */}
-        {activeCount === 0 && (
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950 animate-fade-in font-cairo">
-            <div className="flex items-center gap-2.5">
-              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
-              <div>
-                <p className="font-bold">
-                  لا توجد معاملات مسجلة في التاريخ المختار ({headerDateDisplay}).
-                </p>
-                <p className="text-amber-800 text-[11px] mt-0.5">
-                  يمكنك النقر أدناه لعرض معاملات هذا الشهر أو كافة المعاملات السابقة المسجلة دفعة واحدة:
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  const d = new Date();
-                  const firstDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
-                  setDateFrom(firstDay);
-                  setDateTo(todayStr);
-                }}
-                className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs cursor-pointer shadow-xs transition-colors"
-              >
-                معاملات هذا الشهر 📅
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDateFrom("2025-01-01");
-                  setDateTo(todayStr);
-                }}
-                className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs cursor-pointer shadow-xs transition-colors"
-              >
-                عرض الكل 📁
-              </button>
-            </div>
-          </div>
-        )}
-
+      <div className="bg-slate-100/70 rounded-2xl border border-slate-200 p-2 sm:p-3.5 overflow-x-auto">
         {/* Report Print Canvas for Iframe / Native Print */}
         <div ref={reportPrintRef} className="mx-auto text-black overflow-x-auto pb-4">
           {Array.from({ length: totalPages }).map((_, pageIdx) => {

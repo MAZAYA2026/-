@@ -87,6 +87,30 @@ export default function DocumentScannerModal({
 }: DocumentScannerModalProps) {
   const [idStep, setIdStep] = useState<IdStep>("front");
 
+  // Preferred OCR AI Engine toggle (persisted so employee can switch to Gemini anytime OpenAI is down)
+  const [ocrProvider, setOcrProvider] = useState<"openai" | "gemini">(() => {
+    try {
+      const saved = localStorage.getItem("mazaya_ocr_provider");
+      return saved === "gemini" ? "gemini" : "openai";
+    } catch {
+      return "openai";
+    }
+  });
+  const [lastUsedProvider, setLastUsedProvider] = useState<"openai" | "gemini" | null>(null);
+
+  const handleSelectOcrProvider = (nextProvider: "openai" | "gemini") => {
+    setOcrProvider(nextProvider);
+    try {
+      localStorage.setItem("mazaya_ocr_provider", nextProvider);
+    } catch {}
+    // Invalidate any in-flight background scan started under the previous provider
+    frontScanIdRef.current++;
+    frontScanPromiseRef.current = null;
+    if (frontImage && idStep === "back" && !isScanning) {
+      startBackgroundFrontScan(frontImage, nextProvider);
+    }
+  };
+
   // Media / Camera State
   const [useCamera, setUseCamera] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -214,11 +238,13 @@ export default function DocumentScannerModal({
   };
 
   // Start silent background OCR on the front photo immediately while user flips the card (zero UI blocking)
-  const startBackgroundFrontScan = (frontBase64: string) => {
+  const startBackgroundFrontScan = (frontBase64: string, providerOverride?: "openai" | "gemini") => {
+    const activeProvider = providerOverride || ocrProvider;
     const scanId = ++frontScanIdRef.current;
     frontScanPromiseRef.current = scanDocumentWithAI({
       frontImage: frontBase64,
       documentType: "national_id_front",
+      preferredProvider: activeProvider,
     })
       .then((res) => (frontScanIdRef.current === scanId ? res : null))
       .catch((err) => {
@@ -228,18 +254,24 @@ export default function DocumentScannerModal({
   };
 
   // Batch OCR: Merge already-running Front scan with fast Back-only scan in parallel
-  const runBatchOcr = async (frontBase64: string, backBase64: string | null) => {
+  const runBatchOcr = async (
+    frontBase64: string,
+    backBase64: string | null,
+    providerOverride?: "openai" | "gemini"
+  ) => {
+    const activeProvider = providerOverride || ocrProvider;
+    const providerLabel = activeProvider === "gemini" ? "Gemini" : "OpenAI";
     stopCamera();
     setIsScanning(true);
     setErrorNotice(null);
     setScanMessage(
       backBase64
-        ? "جاري قراءة بيانات البطاقة بسرعة..."
-        : "جاري قراءة وجه البطاقة واستخراج البيانات..."
+        ? `جاري قراءة بيانات البطاقة عبر ${providerLabel} بسرعة...`
+        : `جاري قراءة وجه البطاقة عبر ${providerLabel}...`
     );
 
     try {
-      const existingFrontPromise = frontScanPromiseRef.current;
+      const existingFrontPromise = providerOverride ? null : frontScanPromiseRef.current;
       const frontPromise = existingFrontPromise
         ? existingFrontPromise.then((res) =>
             res
@@ -247,21 +279,25 @@ export default function DocumentScannerModal({
               : scanDocumentWithAI({
                   frontImage: frontBase64,
                   documentType: "national_id_front",
+                  preferredProvider: activeProvider,
                 })
           )
         : scanDocumentWithAI({
             frontImage: frontBase64,
             documentType: "national_id_front",
+            preferredProvider: activeProvider,
           });
 
       const backPromise = backBase64
         ? scanDocumentWithAI({
             backImage: backBase64,
             documentType: "national_id_back",
+            preferredProvider: activeProvider,
           })
         : Promise.resolve(null);
 
       const [frontRes, backRes] = await Promise.all([frontPromise, backPromise]);
+      setLastUsedProvider(frontRes?.provider || backRes?.provider || activeProvider);
       const ext = {
         ...(frontRes?.extracted || {}),
         ...(backRes?.extracted?.profession ? { profession: backRes.extracted.profession } : {}),
@@ -437,11 +473,11 @@ export default function DocumentScannerModal({
   if (!isOpen) return null;
 
   return (
-    <div dir="rtl" className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs font-cairo">
-      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+    <div dir="rtl" className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs font-cairo">
+      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-[95vw] max-w-5xl max-h-[94vh] flex flex-col overflow-hidden">
 
         {/* Modal Header */}
-        <div className="px-6 py-4 bg-linear-to-r from-slate-900 via-slate-800 to-indigo-950 text-white flex items-center justify-between">
+        <div className="px-5 py-3.5 bg-linear-to-r from-slate-900 via-slate-800 to-indigo-950 text-white flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-indigo-600/30 rounded-xl border border-indigo-400/30 text-indigo-300">
               <Camera className="w-5 h-5" />
@@ -460,16 +496,50 @@ export default function DocumentScannerModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              stopCamera();
-              onClose();
-            }}
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex items-center gap-2.5">
+            {/* OCR Engine Switcher: OpenAI vs Gemini */}
+            <div
+              className="flex items-center gap-1 bg-slate-950/70 border border-white/15 rounded-xl p-1 text-xs font-extrabold"
+              title="اختر محرك الذكاء الاصطناعي لقراءة البطاقة (بدّل إلى Gemini مباشرة إذا توقف OpenAI)"
+            >
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => handleSelectOcrProvider("openai")}
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer disabled:opacity-60 ${
+                  ocrProvider === "openai"
+                    ? "bg-emerald-500 text-slate-950 shadow-xs"
+                    : "text-slate-300 hover:text-white hover:bg-white/10"
+                }`}
+              >
+                OpenAI
+              </button>
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => handleSelectOcrProvider("gemini")}
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer disabled:opacity-60 ${
+                  ocrProvider === "gemini"
+                    ? "bg-blue-500 text-white shadow-xs"
+                    : "text-slate-300 hover:text-white hover:bg-white/10"
+                }`}
+              >
+                Gemini
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                stopCamera();
+                onClose();
+              }}
+              className="p-1.5 text-slate-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Modal Content Body */}
@@ -541,9 +611,26 @@ export default function DocumentScannerModal({
 
           {/* Error Notice */}
           {errorNotice && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>{errorNotice}</span>
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span className="font-bold">{errorNotice}</span>
+              </div>
+              {frontImage && !isScanning && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const alternate: "openai" | "gemini" = ocrProvider === "openai" ? "gemini" : "openai";
+                    handleSelectOcrProvider(alternate);
+                    void runBatchOcr(frontImage, backImage, alternate);
+                  }}
+                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-extrabold whitespace-nowrap cursor-pointer shadow-xs transition-colors self-end sm:self-center"
+                >
+                  {ocrProvider === "openai"
+                    ? "التبديل والقراءة عبر Gemini الآن"
+                    : "التبديل والقراءة عبر OpenAI الآن"}
+                </button>
+              )}
             </div>
           )}
 
@@ -744,10 +831,12 @@ export default function DocumentScannerModal({
           {idStep === "verify" && (
             <div className="space-y-4">
 
-              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex items-center justify-between text-xs text-emerald-900">
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
                 <div className="flex items-center gap-2 font-bold">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                  <span>تم استخراج بيانات البطاقة بنجاح! يمكنك مراجعتها وتعديلها أدناه.</span>
+                  <span>
+                    تم استخراج بيانات البطاقة بنجاح{lastUsedProvider ? ` عبر ${lastUsedProvider === "gemini" ? "Gemini" : "OpenAI"}` : ""}! يمكنك مراجعتها وتعديلها أدناه.
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -760,11 +849,11 @@ export default function DocumentScannerModal({
               </div>
 
               {/* Form Fields Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
 
                 {/* Arabic Name */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700 block">
+                <div className="space-y-1.5">
+                  <label className="text-xs sm:text-sm font-extrabold text-black block">
                     الاسم بالكامل (عربي) <span className="text-rose-500">*</span>
                   </label>
                   <input
@@ -775,13 +864,13 @@ export default function DocumentScannerModal({
                       autoTranslateName(e.target.value);
                     }}
                     placeholder="الاسم الرباعي كما في البطاقة..."
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
 
                 {/* English Name */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700 block">
+                <div className="space-y-1.5">
+                  <label className="text-xs sm:text-sm font-extrabold text-black block">
                     الاسم بالإنجليزي (مترجم تلقائياً)
                   </label>
                   <input
@@ -789,13 +878,13 @@ export default function DocumentScannerModal({
                     value={englishName}
                     onChange={(e) => setEnglishName(e.target.value.toUpperCase())}
                     placeholder="FULL ENGLISH NAME..."
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
 
                 {/* National ID */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700 block">
+                <div className="space-y-1.5">
+                  <label className="text-xs sm:text-sm font-extrabold text-black block">
                     الرقم القومي (14 رقم) {!invoiceDirectMode && <span className="text-rose-500">*</span>}
                   </label>
                   <input
@@ -811,24 +900,24 @@ export default function DocumentScannerModal({
                       }
                     }}
                     placeholder="29508121601234"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 tracking-wider focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-black placeholder:text-slate-400 tracking-wider focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
 
                 {/* Birth Date */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700 block">تاريخ الميلاد</label>
+                <div className="space-y-1.5">
+                  <label className="text-xs sm:text-sm font-extrabold text-black block">تاريخ الميلاد</label>
                   <input
                     type="date"
                     value={birthDate}
                     onChange={(e) => setBirthDate(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-black focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
 
                 {/* Profession */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700 block">
+                <div className="space-y-1.5">
+                  <label className="text-xs sm:text-sm font-extrabold text-black block">
                     المهنة (من ظهر البطاقة)
                   </label>
                   <input
@@ -837,34 +926,34 @@ export default function DocumentScannerModal({
                     value={profession}
                     onChange={(e) => setProfession(e.target.value)}
                     placeholder="المهنة (مثال: محاسب، طالب، ربة منزل...)"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
 
                 {/* Phone Number (Optional) */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700 block">رقم الهاتف (اختياري)</label>
+                <div className="space-y-1.5">
+                  <label className="text-xs sm:text-sm font-extrabold text-black block">رقم الهاتف (اختياري)</label>
                   <input
                     type="tel"
                     maxLength={11}
                     value={phone}
                     onChange={(e) => setPhone(e.target.value.replace(/\D/g, ""))}
                     placeholder="01XXXXXXXXX"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
 
                 {/* Applicant Capacity */}
-                <div className="space-y-1 sm:col-span-2">
-                  <label className="text-xs font-bold text-slate-700 block">صفة مقدم الطلب (اختياري)</label>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label className="text-xs sm:text-sm font-extrabold text-black block">صفة مقدم الطلب (اختياري)</label>
                   <select
                     value={applicantCapacity}
                     onChange={(e) => setApplicantCapacity(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   >
                     <option value="">-- اختر صفة مقدم الطلب إن رغبت --</option>
                     {applicantCapacities.map((cap) => (
-                      <option key={cap} value={cap}>
+                      <option key={cap} value={cap} className="text-black font-bold">
                         {cap}
                       </option>
                     ))}

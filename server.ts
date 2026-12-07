@@ -218,6 +218,8 @@ _{الترويسة_الفرعية}_
 ────────────────────────────
 
 {الخاتمة}`,
+    welcomePassportMessage: "",
+    urgentPassportReminderMessage: "",
     readyMessage: `📑 *{اسم_المكتب}*
 _{الترويسة_الفرعية}_
 
@@ -2146,7 +2148,7 @@ app.post("/api/sheets/webhook/sync-settings", async (req, res) => {
     try {
       const pulledDB = await pullFromGoogleWebhook(targetUrl);
       const s = pulledDB?.settings || {};
-      if (s.headerText || s.subHeaderText || s.welcomeMessage || s.readyMessage || s.footerText) {
+      if (s.headerText || s.subHeaderText || s.welcomeMessage || s.welcomePassportMessage || s.readyMessage || s.footerText) {
         savedInSheet = true;
       }
     } catch (e) {
@@ -2804,6 +2806,7 @@ app.post("/api/sheets/webhook/pull", async (req, res) => {
       pulledSettings.subHeaderText || 
       pulledSettings.footerText || 
       pulledSettings.welcomeMessage || 
+      pulledSettings.welcomePassportMessage || 
       pulledSettings.readyMessage ||
       pulledSettings.readyPassportMessage ||
       pulledSettings.deliveryMessage
@@ -3014,12 +3017,18 @@ app.post("/api/db/settings", async (req, res) => {
 // 🎯 Potential Customers & AI Document OCR Endpoints
 // ========================================================
 
+// In-memory OCR model health caches to eliminate repeated 403/429 round-trips
+let lastWorkingOpenAiOcrModel: string | null = null;
+const openAiModelBlockedUntil = new Map<string, number>();
+const geminiModelCooldownUntil = new Map<string, number>();
+
 // 1. AI Document Scanner (Egyptian National ID — Ultra-Fast Parallel OpenAI Vision OCR)
 // Supports single-side ("national_id_front", "national_id_back") and dual-side ("national_id_both" in parallel).
 // Prioritizes OpenAI Vision API (server-side OPENAI_API_KEY), with automatic fallback to Gemini Vision.
 app.post("/api/ocr/scan-document", async (req, res) => {
   const startedAt = Date.now();
-  const { image, frontImage, backImage, documentType } = req.body || {};
+  const { image, frontImage, backImage, documentType, preferredProvider } = req.body || {};
+  const preferGemini = preferredProvider === "gemini";
   const isBackOnly = documentType === "national_id_back" && !frontImage && !image && typeof backImage === "string" && backImage.trim().length > 0;
   const primaryImage = isBackOnly ? undefined : (frontImage || image);
 
@@ -3075,8 +3084,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   }
 
   const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
-  const openAiModel = (process.env.OPENAI_OCR_MODEL || "gpt-4o-mini").trim() || "gpt-4o-mini";
-  const isReasoningModel = /^(o1|o3|o4|gpt-5)/i.test(openAiModel);
+  const preferredOpenAiModel = (process.env.OPENAI_OCR_MODEL || "gpt-4o-mini").trim() || "gpt-4o-mini";
 
   if (!openAiKey && !ai) {
     return res.status(503).json({
@@ -3100,6 +3108,25 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     }
   };
 
+  const buildOpenAiCandidateModels = (): string[] => {
+    const now = Date.now();
+    const rawList = [
+      lastWorkingOpenAiOcrModel,
+      preferredOpenAiModel,
+      "gpt-4.1-mini",
+      "gpt-4o-mini",
+      "gpt-4.1-nano",
+      "gpt-4o",
+      "gpt-5-mini",
+      "gpt-5-nano",
+    ].filter((m): m is string => Boolean(m && m.trim()));
+
+    const unique = Array.from(new Set(rawList));
+    const available = unique.filter((m) => (openAiModelBlockedUntil.get(m) || 0) <= now);
+    // If every candidate was temporarily marked blocked, retry preferred model once
+    return available.length > 0 ? available : [preferredOpenAiModel];
+  };
+
   const runSingleSideOcr = async (
     img: { mimeType: string; data: string },
     side: "front" | "back"
@@ -3110,85 +3137,117 @@ app.post("/api/ocr/scan-document", async (req, res) => {
         : 'استخرج من ظهر بطاقة الرقم القومي المصرية وأرجع JSON فقط بالصيغة {"profession":""}: profession المهنة أو الوظيفة المكتوبة أعلى ظهر البطاقة بالعربية (بحد أقصى 32 حرفاً). اتركه "" إن لم يكن واضحاً.';
 
     let rawText = "";
-    let provider: "openai" | "gemini" = openAiKey ? "openai" : "gemini";
+    let provider: "openai" | "gemini" = preferGemini ? "gemini" : (openAiKey ? "openai" : "gemini");
     let openAiFailureMessage = "";
+    let geminiFailureMessage = "";
 
-    // Primary Engine: OpenAI Vision API (compact single-image call for lowest latency)
-    if (openAiKey) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000);
-      try {
-        const requestBody: Record<string, any> = {
-          model: openAiModel,
-          max_completion_tokens: side === "front" ? 100 : 60,
-          response_format: { type: "json_object" },
-          messages: [
-            {
-              role: "system",
-              content: "Egyptian National ID OCR. Reply with strict JSON only, no extra text, no guessing.",
-            },
-            {
-              role: "user",
-              content: [
-                { type: "text", text: prompt },
-                {
-                  type: "image_url",
-                  image_url: {
-                    url: `data:${img.mimeType};base64,${img.data}`,
-                    detail: "high",
+    const tryOpenAi = async () => {
+      if (!openAiKey || rawText) return;
+      const openAiCandidates = buildOpenAiCandidateModels();
+      let hadModelAccessError = false;
+
+      for (const candidateModel of openAiCandidates) {
+        const isReasoningModel = /^(o1|o3|o4|gpt-5)/i.test(candidateModel);
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+        try {
+          const requestBody: Record<string, any> = {
+            model: candidateModel,
+            max_completion_tokens: side === "front" ? 100 : 60,
+            response_format: { type: "json_object" },
+            messages: [
+              {
+                role: "system",
+                content: "Egyptian National ID OCR. Reply with strict JSON only, no extra text, no guessing.",
+              },
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: prompt },
+                  {
+                    type: "image_url",
+                    image_url: {
+                      url: `data:${img.mimeType};base64,${img.data}`,
+                      detail: "high",
+                    },
                   },
-                },
-              ],
-            },
-          ],
-        };
+                ],
+              },
+            ],
+          };
 
-        if (isReasoningModel) {
-          if (/^gpt-5/i.test(openAiModel)) {
-            requestBody.reasoning_effort = "minimal";
+          if (isReasoningModel) {
+            if (/^gpt-5/i.test(candidateModel)) {
+              requestBody.reasoning_effort = "minimal";
+            }
+          } else {
+            requestBody.temperature = 0;
           }
-        } else {
-          requestBody.temperature = 0;
-        }
 
-        const oaResponse = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${openAiKey}`,
-          },
-          body: JSON.stringify(requestBody),
-          signal: controller.signal,
-        });
+          const oaResponse = await fetch("https://api.openai.com/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Authorization": `Bearer ${openAiKey}`,
+            },
+            body: JSON.stringify(requestBody),
+            signal: controller.signal,
+          });
 
-        const oaJson: any = await oaResponse.json().catch(() => ({}));
-        if (oaResponse.ok && oaJson?.choices?.[0]?.message?.content) {
-          rawText = String(oaJson.choices[0].message.content);
-          provider = "openai";
-        } else {
-          const oaErrCode = oaJson?.error?.code || oaJson?.error?.type || `HTTP_${oaResponse.status}`;
-          console.warn(`[OCR OpenAI ${side}] Failed with status ${oaResponse.status} (${oaErrCode})`);
+          const oaJson: any = await oaResponse.json().catch(() => ({}));
+          if (oaResponse.ok && oaJson?.choices?.[0]?.message?.content) {
+            rawText = String(oaJson.choices[0].message.content);
+            provider = "openai";
+            lastWorkingOpenAiOcrModel = candidateModel;
+            openAiModelBlockedUntil.delete(candidateModel);
+            break;
+          }
+
+          const oaErrCode = String(oaJson?.error?.code || oaJson?.error?.type || `HTTP_${oaResponse.status}`);
+          if (
+            oaResponse.status === 403 ||
+            oaResponse.status === 404 ||
+            oaErrCode === "model_not_found"
+          ) {
+            hadModelAccessError = true;
+            openAiModelBlockedUntil.set(candidateModel, Date.now() + 15 * 60 * 1000);
+            if (lastWorkingOpenAiOcrModel === candidateModel) {
+              lastWorkingOpenAiOcrModel = null;
+            }
+            continue;
+          }
+
           if (oaResponse.status === 401) {
             openAiFailureMessage = "مفتاح OpenAI API غير صالح، يرجى التحقق من OPENAI_API_KEY في الإعدادات.";
-          } else if (oaResponse.status === 429) {
-            openAiFailureMessage = "تم تجاوز رصيد أو حد استخدام OpenAI API حالياً.";
-          } else {
-            openAiFailureMessage = "تعذر قراءة البطاقة عبر OpenAI حالياً، يرجى المحاولة مجدداً.";
+            break;
           }
-        }
-      } catch (oaErr: any) {
-        const isAbort = oaErr?.name === "AbortError";
-        console.warn(`[OCR OpenAI ${side}] Request error (${isAbort ? "timeout" : oaErr?.message || "network"})`);
-        openAiFailureMessage = isAbort
-          ? "انتهت مهلة الاتصال بخدمة OpenAI، يرجى إعادة المحاولة."
-          : "تعذر الاتصال بخدمة OpenAI حالياً.";
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    }
+          if (oaResponse.status === 429) {
+            openAiFailureMessage = "تم تجاوز رصيد أو حد استخدام OpenAI API حالياً، يرجى مراجعة الرصيد في حساب OpenAI.";
+            break;
+          }
 
-    // Automatic Fallback: Fast Gemini Vision (only when OpenAI key is missing or OpenAI request failed)
-    if (!rawText && ai) {
+          openAiFailureMessage = `تعذر قراءة البطاقة عبر OpenAI حالياً (${oaErrCode}).`;
+          break;
+        } catch (oaErr: any) {
+          const isAbort = oaErr?.name === "AbortError";
+          openAiFailureMessage = isAbort
+            ? "انتهت مهلة الاتصال بخدمة OpenAI، يرجى إعادة المحاولة."
+            : "تعذر الاتصال بخدمة OpenAI حالياً.";
+          break;
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      }
+
+      if (!rawText && !openAiFailureMessage && hadModelAccessError) {
+        openAiFailureMessage =
+          "مفتاح OpenAI المستخدم لا يملك صلاحية الوصول لموديلات الرؤية (مثل gpt-4o-mini أو gpt-4.1-mini). يمكنك التبديل للقراءة عبر Gemini من أعلى النافذة.";
+      }
+    };
+
+    const tryGemini = async () => {
+      if (!ai || rawText) return;
       const parts: any[] = [
         {
           inlineData: {
@@ -3215,35 +3274,109 @@ app.post("/api/ocr/scan-document", async (req, res) => {
               },
             };
 
-      // Prioritize fastest low-latency Gemini model first on fallback
       const candidateModels = ["gemini-3.1-flash-lite", "gemini-4-hydrogen"];
       let aiResponse: any = null;
+      const now = Date.now();
+      let allGeminiCoolingDown = true;
 
       for (const modelName of candidateModels) {
+        if ((geminiModelCooldownUntil.get(modelName) || 0) > now) {
+          continue;
+        }
+        allGeminiCoolingDown = false;
         try {
           const ocrConfig: any = {
             responseMimeType: "application/json",
             responseSchema: ocrSchema,
           };
           if (modelName === "gemini-4-hydrogen") {
-            ocrConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+            ocrConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
           }
-          aiResponse = await ai.models.generateContent({
-            model: modelName,
-            contents: { parts },
-            config: ocrConfig,
-          });
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              aiResponse = await ai.models.generateContent({
+                model: modelName,
+                contents: { parts },
+                config: ocrConfig,
+              });
+              break;
+            } catch (innerErr: any) {
+              const innerStatus = typeof innerErr?.status === "number" ? innerErr.status : undefined;
+              const innerMsg = String(innerErr?.message || innerErr || "");
+              const isTransient =
+                innerStatus === 503 ||
+                innerStatus === 500 ||
+                innerMsg.includes("UNAVAILABLE") ||
+                innerMsg.includes("503");
+              if (isTransient && attempt === 0) {
+                await new Promise((r) => setTimeout(r, 600));
+                continue;
+              }
+              throw innerErr;
+            }
+          }
           if (aiResponse && aiResponse.text) {
             break;
           }
         } catch (err: any) {
-          console.warn(`[OCR Fallback ${side}] ${modelName} unavailable:`, err?.message || err);
+          const errStr = String(err?.message || err || "");
+          const errStatus = typeof err?.status === "number" ? err.status : undefined;
+          const isQuota =
+            errStatus === 429 ||
+            errStr.includes("RESOURCE_EXHAUSTED") ||
+            errStr.includes("429");
+          const isAuth =
+            errStatus === 401 ||
+            errStatus === 403 ||
+            errStr.includes("PERMISSION_DENIED") ||
+            errStr.includes("API_KEY_INVALID");
+          const isOverloaded =
+            errStatus === 503 ||
+            errStr.includes("UNAVAILABLE") ||
+            errStr.includes("503");
+          const isNotFound =
+            errStatus === 404 ||
+            errStr.includes("NOT_FOUND");
+
+          if (isQuota) {
+            geminiModelCooldownUntil.set(modelName, Date.now() + 10 * 60 * 1000);
+            geminiFailureMessage =
+              "تم استنفاد الحصة المجانية اليومية لمحرك Gemini حالياً. يرجى التبديل إلى OpenAI أو ربط مفتاح Gemini مدفوع في الإعدادات.";
+          } else if (isAuth) {
+            geminiFailureMessage =
+              "مفتاح Gemini API غير صالح أو يفتقر للصلاحيات المطلوبة، يرجى التحقق منه في إعدادات المفاتيح (Settings > Secrets).";
+          } else if (isOverloaded) {
+            if (!geminiFailureMessage) {
+              geminiFailureMessage =
+                "خوادم Gemini مزدحمة مؤقتاً (503)، يرجى إعادة المحاولة بعد ثوانٍ أو التبديل إلى OpenAI.";
+            }
+          } else if (!geminiFailureMessage) {
+            const codeHint = errStatus ? ` (HTTP ${errStatus})` : isNotFound ? " (404)" : "";
+            geminiFailureMessage = `تعذر قراءة البطاقة عبر محرك Gemini حالياً${codeHint}.`;
+          }
         }
+      }
+
+      if (!aiResponse && allGeminiCoolingDown && !geminiFailureMessage) {
+        geminiFailureMessage =
+          "تم استنفاد الحصة المجانية اليومية لمحرك Gemini مؤقتاً. يرجى المحاولة لاحقاً أو التبديل إلى OpenAI.";
       }
 
       if (aiResponse && aiResponse.text) {
         rawText = aiResponse.text;
         provider = "gemini";
+      }
+    };
+
+    if (preferGemini) {
+      await tryGemini();
+      if (!rawText && openAiKey) {
+        await tryOpenAi();
+      }
+    } else {
+      await tryOpenAi();
+      if (!rawText && ai) {
+        await tryGemini();
       }
     }
 
@@ -3251,7 +3384,9 @@ app.post("/api/ocr/scan-document", async (req, res) => {
       return {
         data: {},
         provider,
-        errorMessage: openAiFailureMessage || "تعذر قراءة البطاقة حالياً، يرجى إعادة المحاولة.",
+        errorMessage: preferGemini
+          ? (geminiFailureMessage || openAiFailureMessage || "تعذر قراءة البطاقة عبر Gemini حالياً، يرجى إعادة المحاولة.")
+          : (openAiFailureMessage || geminiFailureMessage || "تعذر قراءة البطاقة حالياً، يرجى إعادة المحاولة."),
       };
     }
 
@@ -3319,7 +3454,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     }
 
     const elapsedMs = Date.now() - startedAt;
-    console.log(`[OCR] Done in ${elapsedMs}ms via ${provider} (${provider === "openai" ? openAiModel : "gemini"}) type=${documentType || (isBackOnly ? "national_id_back" : hasBack ? "national_id_both" : "national_id_front")}`);
+    console.log(`[OCR] Done in ${elapsedMs}ms via ${provider} (${provider === "openai" ? (lastWorkingOpenAiOcrModel || preferredOpenAiModel) : "gemini"}) type=${documentType || (isBackOnly ? "national_id_back" : hasBack ? "national_id_both" : "national_id_front")}`);
 
     res.json({
       status: "success",
@@ -3454,7 +3589,7 @@ app.post("/api/voice/parse-customer", async (req, res) => {
       },
     };
 
-    const candidateFlashModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-flash-latest"];
+    const candidateFlashModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
 
     let transcript = "";
     let parsed: any = null;
@@ -4459,6 +4594,27 @@ app.post("/api/whatsapp/mojeeb/template", async (req, res) => {
       error: "تعذر الاتصال بخادم موقع مجيب (api.mojeeb.app) حالياً: " + (err?.message || "خطأ في الاتصال"),
     });
   }
+});
+
+// Guarantee all unmatched /api/* routes and Express middleware errors return JSON (never SPA HTML)
+app.use("/api", (_req, res) => {
+  return res.status(404).json({ error: "نقطة النهاية المطلوبة غير موجودة." });
+});
+
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+  if (req.path.startsWith("/api")) {
+    const status = typeof err?.status === "number" && err.status >= 400 && err.status < 600 ? err.status : 500;
+    const isPayloadTooLarge = err?.type === "entity.too.large" || status === 413;
+    return res.status(status).json({
+      error: isPayloadTooLarge
+        ? "حجم البيانات المرسلة أكبر من الحد المسموح."
+        : err?.message || "حدث خطأ غير متوقع في الخادم.",
+    });
+  }
+  return next(err);
 });
 
 // Vite Middleware Integration for Dev / Static Asset Server for Production

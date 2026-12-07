@@ -11,12 +11,72 @@ export interface DBPayload {
   potentialCustomers?: PotentialCustomer[];
 }
 
-export async function fetchDB(): Promise<DBPayload> {
-  const response = await fetch("/api/db");
-  if (!response.ok) {
-    throw new Error("Failed to fetch database from server");
+async function safeReadJson<T = any>(response: Response, fallbackError: string): Promise<T> {
+  const rawText = await response.text();
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.startsWith("<")) {
+    throw new Error(fallbackError);
   }
-  return response.json();
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(fallbackError);
+  }
+}
+
+async function safeReadErrorJson(response: Response): Promise<Record<string, any>> {
+  try {
+    const rawText = await response.text();
+    const trimmed = rawText.trim();
+    if (!trimmed || trimmed.startsWith("<")) return {};
+    return JSON.parse(trimmed);
+  } catch {
+    return {};
+  }
+}
+
+export async function fetchDB(options?: { signal?: AbortSignal; retries?: number }): Promise<DBPayload> {
+  const maxRetries = options?.retries ?? 3;
+  const retryDelays = [500, 1200, 2200];
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (options?.signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    try {
+      const response = await fetch("/api/db", {
+        cache: "no-store",
+        signal: options?.signal,
+      });
+
+      if (!response.ok) {
+        const isTransientStatus = response.status === 502 || response.status === 503 || response.status === 504;
+        const errData = await safeReadErrorJson(response);
+        const err = new Error(errData.error || "تعذر تحميل قاعدة البيانات من الخادم حالياً");
+        if (isTransientStatus && attempt < maxRetries) {
+          lastError = err;
+          await new Promise((r) => setTimeout(r, retryDelays[attempt] ?? 1500));
+          continue;
+        }
+        throw err;
+      }
+
+      return await safeReadJson<DBPayload>(response, "تعذر قراءة استجابة الخادم، يرجى إعادة المحاولة");
+    } catch (err: any) {
+      if (err?.name === "AbortError" || options?.signal?.aborted) {
+        throw err;
+      }
+      lastError = err;
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt] ?? 1500));
+        continue;
+      }
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error("تعذر الاتصال بخادم التطبيق حالياً، يرجى إعادة المحاولة");
 }
 
 export async function saveDB(data: DBPayload): Promise<void> {
@@ -26,7 +86,8 @@ export async function saveDB(data: DBPayload): Promise<void> {
     body: JSON.stringify(data),
   });
   if (!response.ok) {
-    throw new Error("Failed to save database to server");
+    const errData = await safeReadErrorJson(response);
+    throw new Error(errData.error || "تعذر حفظ قاعدة البيانات على الخادم");
   }
 }
 
@@ -37,9 +98,10 @@ export async function translateWithGemini(text: string): Promise<{ arabic: strin
     body: JSON.stringify({ text }),
   });
   if (!response.ok) {
-    throw new Error("Failed to translate using Gemini");
+    const errData = await safeReadErrorJson(response);
+    throw new Error(errData.error || "تعذر ترجمة الاسم حالياً");
   }
-  return response.json();
+  return safeReadJson(response, "تعذر قراءة نتيجة الترجمة من الخادم");
 }
 
 export async function createInvoiceOnServer(invoiceData: Partial<Invoice>): Promise<Invoice & { potentialCustomers?: PotentialCustomer[] }> {
@@ -49,9 +111,10 @@ export async function createInvoiceOnServer(invoiceData: Partial<Invoice>): Prom
     body: JSON.stringify(invoiceData),
   });
   if (!response.ok) {
-    throw new Error("Failed to create invoice on server");
+    const errData = await safeReadErrorJson(response);
+    throw new Error(errData.error || "تعذر حفظ الفاتورة على الخادم");
   }
-  const result = await response.json();
+  const result = await safeReadJson<any>(response, "تعذر قراءة استجابة حفظ الفاتورة من الخادم");
   const inv = result.invoice;
   if (result.potentialCustomers) {
     inv.potentialCustomers = result.potentialCustomers;
@@ -66,9 +129,10 @@ export async function updateInvoiceOnServer(id: number, invoiceData: Partial<Inv
     body: JSON.stringify(invoiceData),
   });
   if (!response.ok) {
-    throw new Error("Failed to update invoice on server");
+    const errData = await safeReadErrorJson(response);
+    throw new Error(errData.error || "تعذر تحديث الفاتورة على الخادم");
   }
-  const result = await response.json();
+  const result = await safeReadJson<any>(response, "تعذر قراءة استجابة تحديث الفاتورة من الخادم");
   return result.invoice;
 }
 
@@ -642,6 +706,7 @@ export async function scanDocumentWithAI(params: {
   frontImage?: string;
   backImage?: string;
   documentType: "national_id_both" | "national_id_front" | "national_id_back";
+  preferredProvider?: "openai" | "gemini";
 }): Promise<{
   status: string;
   provider?: "openai" | "gemini";
@@ -656,16 +721,78 @@ export async function scanDocumentWithAI(params: {
   documentType: string;
   message?: string;
 }> {
-  const response = await fetch("/api/ocr/scan-document", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  if (!response.ok) {
-    const errData = await response.json().catch(() => ({}));
-    throw new Error(errData.error || "فشل مسح وقراءة بيانات البطاقة بالذكاء الاصطناعي");
+  const maxAttempts = 2;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch("/api/ocr/scan-document", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+        },
+        body: JSON.stringify(params),
+      });
+    } catch {
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 900));
+        continue;
+      }
+      throw new Error("تعذر الاتصال بخادم مسح البطاقة حالياً، يرجى التحقق من الاتصال وإعادة المحاولة.");
+    }
+
+    const rawText = await response.text();
+    const trimmed = rawText.trim();
+    const looksLikeHtml = trimmed.startsWith("<");
+
+    let parsed: any = null;
+    if (trimmed && !looksLikeHtml) {
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!response.ok) {
+      if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
+        throw new Error(parsed.error);
+      }
+      const isTransientGateway = response.status === 502 || response.status === 503 || response.status === 504;
+      if ((isTransientGateway || looksLikeHtml) && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 900));
+        continue;
+      }
+      if (looksLikeHtml) {
+        throw new Error(
+          "أعاد الخادم صفحة HTML بدلاً من استجابة مسح البطاقة (قد يكون الخادم يعيد التشغيل أو انتهت جلسة المعاينة). يرجى تحديث الصفحة (F5) ثم إعادة المحاولة."
+        );
+      }
+      throw new Error(`فشل مسح وقراءة بيانات البطاقة من الخادم (رمز الحالة ${response.status})، يرجى إعادة المحاولة.`);
+    }
+
+    if (parsed && typeof parsed === "object") {
+      return parsed;
+    }
+
+    // HTTP 200 returned HTML or empty/truncated body (common during server restart, proxy redirect, or static-only hosting)
+    if (attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, 900));
+      continue;
+    }
+
+    if (looksLikeHtml) {
+      throw new Error(
+        "أعاد الخادم صفحة ويب (HTML) بدلاً من بيانات مسح البطاقة — يحدث ذلك عند إعادة تشغيل الخادم أو انتهاء جلسة المعاينة أو تشغيل الواجهة بدون الخادم الخلفي. يرجى تحديث الصفحة (F5) ثم إعادة المحاولة."
+      );
+    }
+
+    throw new Error("تعذر قراءة استجابة مسح البطاقة من الخادم (استجابة فارغة أو غير مكتملة)، يرجى إعادة المحاولة.");
   }
-  return response.json();
+
+  throw new Error("تعذر قراءة استجابة مسح البطاقة من الخادم، يرجى إعادة المحاولة.");
 }
 
 export interface VoiceExtractedCustomer {
@@ -694,10 +821,10 @@ export async function parseVoiceCustomerWithAI(params: {
     body: JSON.stringify(params),
   });
   if (!response.ok) {
-    const errData = await response.json().catch(() => ({}));
+    const errData = await safeReadErrorJson(response);
     throw new Error(errData.error || "تعذر تفريغ التسجيل الصوتي بالذكاء الاصطناعي");
   }
-  return response.json();
+  return safeReadJson(response, "تعذر قراءة استجابة التفريغ الصوتي من الخادم، يرجى إعادة المحاولة");
 }
 
 export async function syncPotentialCustomersToGoogleSheets(webhookUrl?: string): Promise<{ status: string; message: string }> {
