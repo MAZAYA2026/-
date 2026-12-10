@@ -3770,15 +3770,19 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
 
   const runOpenAiEdit = async () => {
     if (!openAiKey || outputDataUrl) return;
-    // Prefer latest highest-fidelity gpt-image-1.5 if available, then gpt-image-1
+    // Prioritize GA gpt-image-1 first so OpenAI /v1/images/edits succeeds on the first try without invalid_value errors
     const candidateModels = Array.from(
-      new Set([envOpenAiImageModel, "gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"].filter(Boolean))
+      new Set([envOpenAiImageModel, "gpt-image-1", "gpt-image-1.5", "gpt-image-1-mini"].filter(Boolean))
     );
 
     let hadAccessError = false;
 
     for (const modelName of candidateModels) {
-      const attemptCall = async (includeInputFidelity: boolean, includeMask: boolean) => {
+      const attemptCall = async (opts: {
+        includeInputFidelity: boolean;
+        includeMask: boolean;
+        includeOutputFormat: boolean;
+      }) => {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 85000);
         try {
@@ -3787,14 +3791,17 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
           formData.append("prompt", editPrompt);
           formData.append("size", "1024x1536");
           formData.append("quality", "high");
-          formData.append("output_format", "png");
-          if (includeInputFidelity && !modelName.includes("mini")) {
+          if (opts.includeOutputFormat) {
+            formData.append("output_format", "png");
+          }
+          if (opts.includeInputFidelity && !modelName.includes("mini")) {
             formData.append("input_fidelity", "high");
           }
           const blob = new Blob([imageBuffer], { type: mimeType });
           formData.append("image", blob, `portrait.${fileExt}`);
 
-          if (includeMask && maskBuffer && mimeType === "image/png") {
+          const canSendMask = Boolean(opts.includeMask && maskBuffer && mimeType === "image/png");
+          if (canSendMask && maskBuffer) {
             const maskBlob = new Blob([maskBuffer], { type: "image/png" });
             formData.append("mask", maskBlob, "mask.png");
           }
@@ -3809,27 +3816,54 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
           });
 
           const json: any = await response.json().catch(() => ({}));
-          return { response, json, sentMask: Boolean(includeMask && maskBuffer && mimeType === "image/png") };
+          return { response, json, sentMask: canSendMask };
         } finally {
           clearTimeout(timeoutId);
         }
       };
 
       try {
-        let withFidelity = true;
-        let withMask = Boolean(maskBuffer && mimeType === "image/png");
-        let { response, json, sentMask } = await attemptCall(withFidelity, withMask);
+        const callOpts = {
+          includeInputFidelity: true,
+          includeMask: Boolean(maskBuffer && mimeType === "image/png"),
+          includeOutputFormat: true,
+        };
 
-        if (!response.ok && response.status === 400) {
+        let { response, json, sentMask } = await attemptCall(callOpts);
+
+        // Automatically strip any optional parameter rejected with HTTP 400 (e.g. input_fidelity, mask, output_format)
+        for (let retryIdx = 0; retryIdx < 3 && !response.ok && response.status === 400; retryIdx++) {
+          const errParam = String(json?.error?.param || "").toLowerCase();
           const msgLower = String(json?.error?.message || "").toLowerCase();
-          if (withFidelity && msgLower.includes("input_fidelity")) {
-            withFidelity = false;
-            ({ response, json, sentMask } = await attemptCall(withFidelity, withMask));
+
+          // If OpenAI rejects the model name itself (invalid_value on model), move immediately to the next candidate model
+          if (errParam === "model" || (msgLower.includes("model") && msgLower.includes(modelName.toLowerCase()))) {
+            break;
           }
-          if (!response.ok && response.status === 400 && withMask && String(json?.error?.message || "").toLowerCase().includes("mask")) {
-            withMask = false;
-            ({ response, json, sentMask } = await attemptCall(withFidelity, withMask));
+
+          let changed = false;
+          if (callOpts.includeInputFidelity && (errParam === "input_fidelity" || msgLower.includes("input_fidelity"))) {
+            callOpts.includeInputFidelity = false;
+            changed = true;
+          } else if (
+            callOpts.includeMask &&
+            (errParam === "mask" || msgLower.includes("mask") || msgLower.includes("alpha") || msgLower.includes("rgba"))
+          ) {
+            callOpts.includeMask = false;
+            changed = true;
+          } else if (callOpts.includeOutputFormat && (errParam === "output_format" || msgLower.includes("output_format"))) {
+            callOpts.includeOutputFormat = false;
+            changed = true;
+          } else if (callOpts.includeMask || callOpts.includeInputFidelity || callOpts.includeOutputFormat) {
+            // Last-resort clean call with only core GA parameters
+            callOpts.includeMask = false;
+            callOpts.includeInputFidelity = false;
+            callOpts.includeOutputFormat = false;
+            changed = true;
           }
+
+          if (!changed) break;
+          ({ response, json, sentMask } = await attemptCall(callOpts));
         }
 
         if (response.ok) {
@@ -3857,8 +3891,18 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
         }
 
         const errCode = String(json?.error?.code || json?.error?.type || `HTTP_${response.status}`);
+        const errParam = String(json?.error?.param || "");
         const errMsg = String(json?.error?.message || "");
-        if (response.status === 403 || response.status === 404 || errCode === "model_not_found") {
+        console.warn(`[PhotoStudio][OpenAI] model=${modelName} status=${response.status} code=${errCode} param=${errParam} msg=${errMsg}`);
+
+        const isModelUnsupported =
+          response.status === 403 ||
+          response.status === 404 ||
+          errCode === "model_not_found" ||
+          (response.status === 400 &&
+            (errParam.toLowerCase() === "model" || errMsg.toLowerCase().includes(modelName.toLowerCase())));
+
+        if (isModelUnsupported) {
           hadAccessError = true;
           continue;
         }
@@ -3874,7 +3918,8 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
           openAiError = "موديل صور OpenAI يتطلب إتمام توثيق الحساب (Organization Verification) في لوحة OpenAI.";
           return;
         }
-        openAiError = `تعذر معالجة الصورة عبر OpenAI حالياً (${errCode}).`;
+        const detailHint = errParam ? `${errCode}: ${errParam}` : errCode;
+        openAiError = `تعذر معالجة الصورة عبر OpenAI حالياً (${detailHint}).`;
         return;
       } catch (err: any) {
         openAiError =
