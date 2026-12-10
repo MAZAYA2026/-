@@ -387,7 +387,8 @@ export default function AmanReport({
   // Auto-save feedback message
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [isLoadingSheets, setIsLoadingSheets] = useState(false);
+  const [isLoadingSheets, setIsLoadingSheets] = useState(true);
+  const [isInitialPostponedLoading, setIsInitialPostponedLoading] = useState(true);
   const [isRefreshingFromInvoices, setIsRefreshingFromInvoices] = useState(false);
   const [sheetFetchError, setSheetFetchError] = useState<string | null>(null);
 
@@ -416,11 +417,13 @@ export default function AmanReport({
 
   // Load postponed names on mount
   useEffect(() => {
+    setIsInitialPostponedLoading(true);
     fetchPostponedAmanNames()
       .then((items) => {
         if (Array.isArray(items)) setPostponedList(items);
       })
-      .catch((err) => console.warn("Failed to load postponed list:", err));
+      .catch((err) => console.warn("Failed to load postponed list:", err))
+      .finally(() => setIsInitialPostponedLoading(false));
   }, []);
 
   const reportPrintRef = useRef<HTMLDivElement>(null);
@@ -668,8 +671,12 @@ export default function AmanReport({
     }, 4000);
   };
 
-  // Handle cell edit
+  const isAmanBusyLoading = isLoadingSheets || isInitialPostponedLoading || isRefreshingFromInvoices;
+  const isAmanFullScreenBlocked = isAmanBusyLoading || isSaving;
+
+  // Handle cell edit (strictly blocked while loading or saving Aman sheet data)
   const handleCellChange = (rowIndex: number, field: "arabicName" | "birthDate" | "notes" | "passportSerial", value: string) => {
+    if (isAmanFullScreenBlocked) return;
     if (field === "arabicName" && /[a-zA-Z]/.test(value)) {
       playLanguageWarningSound();
     }
@@ -1543,6 +1550,49 @@ export default function AmanReport({
 
   return (
     <div className="space-y-6 font-cairo">
+      {/* Full-Screen Blocking Wait Overlay during Data Fetching or Saving */}
+      {isAmanFullScreenBlocked && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-live="assertive"
+          className="fixed inset-0 z-[100] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-3xl shadow-2xl border-2 border-slate-200 max-w-md w-full p-7 text-center space-y-4">
+            <div className={`w-20 h-20 mx-auto rounded-2xl flex items-center justify-center shadow-inner ${
+              isSaving
+                ? "bg-emerald-50 border-2 border-emerald-200 text-emerald-600"
+                : "bg-indigo-50 border-2 border-indigo-200 text-indigo-600"
+            }`}>
+              <RefreshCw className="w-10 h-10 animate-spin" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h3 className="text-xl font-black text-slate-950">
+                {isSaving
+                  ? "جاري حفظ التغييرات في كشف أمان..."
+                  : isRefreshingFromInvoices
+                    ? "جاري تحديث بيانات كشف أمان من الفواتير..."
+                    : "جاري جلب وتحميل بيانات كشف أمان..."}
+              </h3>
+              <p className="text-sm font-bold text-slate-700 leading-relaxed">
+                {isSaving
+                  ? "يرجى الانتظار وعدم إغلاق الصفحة أو التعديل في الجدول لحين اكتمال الحفظ والمزامنة بالكامل."
+                  : "يرجى الانتظار لحين اكتمال تحميل جميع البيانات بالكامل. لا يُسمح بالتعديل في الجدول أثناء الجلب."}
+              </p>
+            </div>
+
+            <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold ${
+              isSaving
+                ? "bg-emerald-100 text-emerald-900"
+                : "bg-amber-100 text-amber-950"
+            }`}>
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{isSaving ? "يرجى الانتظار لحظات حتى تأكيد الحفظ" : "الجدول مقفل مؤقتاً لحين اكتمال التحميل"}</span>
+            </div>
+          </div>
+        </div>
+      )}
       
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">

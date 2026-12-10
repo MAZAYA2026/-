@@ -13,6 +13,7 @@ interface ThermalReceiptProps {
   requireWhatsAppBeforePrint?: boolean;
   onWhatsAppGateResolved?: (decision: "sent" | "skipped") => void;
   whatsappNotice?: { type: "success" | "error"; text: string } | null;
+  whatsAppSent?: boolean;
 }
 
 export default function ThermalReceipt({
@@ -25,17 +26,20 @@ export default function ThermalReceipt({
   requireWhatsAppBeforePrint = false,
   onWhatsAppGateResolved,
   whatsappNotice = null,
+  whatsAppSent = false,
 }: ThermalReceiptProps) {
   const receiptRef = useRef<HTMLDivElement>(null);
   const [whatsAppGateStatus, setWhatsAppGateStatus] = useState<"pending" | "sent" | "skipped">(
     requireWhatsAppBeforePrint && onSendWhatsApp ? "pending" : "sent"
   );
   const [resolvedInModal, setResolvedInModal] = useState<"sent" | "skipped" | null>(null);
+  const [hasSentWhatsAppInModal, setHasSentWhatsAppInModal] = useState(false);
   const [showWhatsAppConfirm, setShowWhatsAppConfirm] = useState(false);
 
   useEffect(() => {
     setWhatsAppGateStatus(requireWhatsAppBeforePrint && onSendWhatsApp ? "pending" : "sent");
     setResolvedInModal(null);
+    setHasSentWhatsAppInModal(false);
     setShowWhatsAppConfirm(false);
   }, [invoice.invoiceId]);
 
@@ -48,21 +52,28 @@ export default function ThermalReceipt({
   }, [requireWhatsAppBeforePrint]);
 
   const isPrintLocked = Boolean(requireWhatsAppBeforePrint && onSendWhatsApp && whatsAppGateStatus === "pending");
+  const isWhatsAppAlreadySent = Boolean(whatsAppSent || hasSentWhatsAppInModal);
   const primaryCustomer =
     invoice.customers.find((c) => c.phone && c.phone.trim().length > 0) || invoice.customers[0];
 
-  const handleWhatsAppButtonClick = () => {
-    if (!onSendWhatsApp || sendingWhatsApp) return;
+  const handleWhatsAppButtonClick = async () => {
+    if (!onSendWhatsApp || sendingWhatsApp || isWhatsAppAlreadySent) return;
     if (isPrintLocked) {
       setShowWhatsAppConfirm(true);
       return;
     }
-    onSendWhatsApp();
+    const ok = await onSendWhatsApp();
+    if (ok !== false) {
+      setHasSentWhatsAppInModal(true);
+    }
   };
 
   const handleConfirmSendWhatsApp = async () => {
-    if (!onSendWhatsApp || sendingWhatsApp) return;
-    await onSendWhatsApp();
+    if (!onSendWhatsApp || sendingWhatsApp || isWhatsAppAlreadySent) return;
+    const ok = await onSendWhatsApp();
+    if (ok !== false) {
+      setHasSentWhatsAppInModal(true);
+    }
     setWhatsAppGateStatus("sent");
     setResolvedInModal("sent");
     onWhatsAppGateResolved?.("sent");
@@ -518,17 +529,30 @@ export default function ThermalReceipt({
             {onSendWhatsApp && (
               <button 
                 type="button"
-                disabled={sendingWhatsApp}
+                disabled={sendingWhatsApp || isWhatsAppAlreadySent}
                 onClick={handleWhatsAppButtonClick} 
-                className={`px-4 py-2 bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed rounded-lg text-sm font-bold font-cairo flex items-center gap-1.5 transition-all cursor-pointer shadow-xs ${
-                  isPrintLocked ? "ring-2 ring-emerald-400 ring-offset-1" : ""
+                className={`px-4 py-2 rounded-lg text-sm font-bold font-cairo flex items-center gap-1.5 transition-all shadow-xs ${
+                  isWhatsAppAlreadySent
+                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-not-allowed opacity-90"
+                    : `bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                        isPrintLocked ? "ring-2 ring-emerald-400 ring-offset-1" : ""
+                      }`
                 }`}
-                title="إرسال رسالة ترحيبية وتفاصيل الفاتورة عبر واتساب (Mojeeb API)"
+                title={
+                  isWhatsAppAlreadySent
+                    ? "تم إرسال رسالة الواتساب الترحيبية بالفعل لهذه الفاتورة (الزر معطّل منعاً للتكرار بالخطأ)"
+                    : "إرسال رسالة ترحيبية وتفاصيل الفاتورة عبر واتساب (Mojeeb API)"
+                }
               >
                 {sendingWhatsApp ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
                     جاري الإرسال...
+                  </>
+                ) : isWhatsAppAlreadySent ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    تم إرسال الترحيب ✓
                   </>
                 ) : (
                   <>

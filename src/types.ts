@@ -110,7 +110,7 @@ export interface HolidayItem {
   shifted?: boolean; // تم ترحيلها بقرار حكومي
 }
 
-export type MojeebTemplateScenario = "firstContact" | "welcome" | "welcomePassport" | "ready" | "delivered" | "partialReady" | "reminder";
+export type MojeebTemplateScenario = "firstContact" | "welcome" | "welcomePassport" | "ready" | "readyPassport" | "delivered" | "partialReady" | "reminder";
 
 export interface MojeebTemplateParamMapping {
   key: string;
@@ -139,6 +139,7 @@ export interface MojeebTemplatesSettings {
   welcome?: MojeebTemplateConfig;
   welcomePassport?: MojeebTemplateConfig;
   ready?: MojeebTemplateConfig;
+  readyPassport?: MojeebTemplateConfig;
   delivered?: MojeebTemplateConfig;
   partialReady?: MojeebTemplateConfig;
   reminder?: MojeebTemplateConfig;
@@ -153,7 +154,7 @@ export interface AppSettings {
   welcomeMessage: string; // رسالة ترحيب واستلام الطلب الأولى (لباقي الخدمات)
   welcomePassportMessage?: string; // رسالة ترحيب واستلام الطلب المخصصة لخدمات الجوازات (التي تبدأ بـ # أو ##)
   readyMessage: string; // رسالة جاهز للتسليم (للمعاملات العامة)
-  readyPassportMessage?: string; // رسالة جاهز للتسليم الخاصة بمعاملات جوازات السفر (التي تبدأ بـ #)
+  readyPassportMessage?: string; // رسالة جاهز للتسليم الخاصة بمعاملات جوازات السفر (التي تبدأ بـ # أو ##)
   partialReadyMessage?: string; // قالب رسالة الإنجاز الجزئي للخدمات واستكمال باقي المعاملات تباعاً
   reminderMessage?: string; // قالب رسالة تذكير بموعد تسليم المعاملة
   urgentPassportReminderMessage?: string; // قالب رسالة التذكير العاجل المخصص لخدمات الجوازات (#) عبر واتساب

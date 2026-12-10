@@ -705,6 +705,18 @@ export function generateWhatsAppReadyMessage(
     return inv.customers.length > 1 ? `${c.arabicName}: (${sList})` : sList;
   }).join(" | ");
 
+  const uniqueDeliveryInstructions = Array.from(
+    new Set(
+      inv.customers
+        .flatMap((c) => c.services)
+        .map((s) => {
+          const matched = services.find((srv) => srv.name === s.serviceId || srv.id === s.serviceId);
+          return matched?.instructions?.trim() || "";
+        })
+        .filter(Boolean)
+    )
+  ).join(" | ");
+
   const contact = (settings.contactPhone || "").trim();
   const header = (settings.headerText || "مكتب مزايا للجوازات").trim();
   const subHeader = (settings.subHeaderText !== undefined ? settings.subHeaderText : "جوازات طنطا والمعاملات الحكومية").trim();
@@ -716,6 +728,7 @@ export function generateWhatsAppReadyMessage(
     .replace(/{رقم_الفاتورة}/g, inv.invoiceId.toString())
     .replace(/{رقم_الارشيف}/g, inv.archiveDrawer || "درج الحفظ المخصص")
     .replace(/{الخدمات}/g, servicesText)
+    .replace(/{تعليمات_التسليم}/g, uniqueDeliveryInstructions || "برجاء إحضار أصل البطاقة الشخصية سارية وأصل الفاتورة")
     .replace(/{هاتف_التواصل}/g, contact)
     .replace(/{رقم_التواصل}/g, contact)
     .replace(/{فاصل}/g, WHATSAPP_DIVIDER);
@@ -974,6 +987,21 @@ export const RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_PARAMS: { key: string; v
   { key: "4", value: "{تفاصيل_المعاملة_المختصرة}" },
   { key: "5", value: "{موعد_التسليم}" },
   { key: "6", value: "{السعر}" },
+];
+
+export const RECOMMENDED_READY_PASSPORT_META_TEMPLATE_TEXT = `مرحباً أ/ {{1}}، نفيدكم بأن جواز السفر الخاص بكم بالفاتورة رقم #{{2}} جاهز للتسليم الآن لدى {{3}}.
+🛂 الخدمات: {{4}}
+🗄️ مكان الحفظ: درج رقم ({{5}})
+📋 تعليمات استلام الجواز: {{6}}
+⚠️ يرجى إحضار أصل بطاقة الرقم القومي سارية، جواز السفر السابق للتخريم (إن وجد)، وأصل الفاتورة، وحضور صاحب الشأن أو صاحب الصفة القانونية.`;
+
+export const RECOMMENDED_READY_PASSPORT_META_TEMPLATE_PARAMS: { key: string; value: string }[] = [
+  { key: "1", value: "{اسم_العميل}" },
+  { key: "2", value: "{رقم_الفاتورة}" },
+  { key: "3", value: "{اسم_المكتب}" },
+  { key: "4", value: "{الخدمات}" },
+  { key: "5", value: "{رقم_الارشيف}" },
+  { key: "6", value: "{تعليمات_التسليم}" },
 ];
 
 export const RECOMMENDED_PARTIAL_READY_META_TEMPLATE_TEXT = `مرحباً أ/ {{1}}، نفيدكم بأنه تم إنجاز خدمة ({{2}}) من فاتورتكم رقم #{{3}} لدى {{4}} بتاريخ {{5}}.
@@ -1425,11 +1453,13 @@ export async function dispatchWhatsAppViaMojeebSmart(params: {
   const isDirectEnabled = Boolean(
     directTplConfig && directTplConfig.enabled && directTplConfig.name?.trim() && directTplConfig.language?.trim()
   );
-  // If passport welcome approved template is not configured/enabled yet, gracefully fall back to general welcome template
+  // If passport-specific approved template is not configured/enabled yet, gracefully fall back to the general equivalent
   const fallbackTplConfig =
     !isDirectEnabled && scenario === "welcomePassport"
       ? settings.mojeebTemplates?.welcome
-      : undefined;
+      : !isDirectEnabled && scenario === "readyPassport"
+        ? settings.mojeebTemplates?.ready
+        : undefined;
   const tplConfig = isDirectEnabled ? directTplConfig : fallbackTplConfig;
 
   if (tplConfig && tplConfig.enabled && tplConfig.name?.trim() && tplConfig.language?.trim()) {

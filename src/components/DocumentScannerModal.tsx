@@ -547,16 +547,21 @@ export default function DocumentScannerModal({
 
           {/* 2-Step Visual Stepper for National ID (Front -> Back -> Batch Read) */}
           {idStep !== "verify" && (
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-xs">
-              <div className="flex items-center gap-2">
-                <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-extrabold ${
-                  idStep === "front" ? "bg-indigo-600 text-white" : "bg-emerald-600 text-white"
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-xs">
+              <div className="flex items-center gap-3">
+                <span className={`w-11 h-11 rounded-2xl flex items-center justify-center font-mono font-black shadow-sm transition-all ${
+                  idStep === "front"
+                    ? "bg-indigo-600 text-white text-2xl ring-4 ring-indigo-100"
+                    : "bg-emerald-600 text-white text-lg"
                 }`}>
                   {idStep === "front" ? "1" : "✓"}
                 </span>
-                <span className={idStep === "front" ? "font-extrabold text-slate-900" : "font-bold text-emerald-700"}>
-                  1. تصوير وجه البطاقة
-                </span>
+                <div className="text-right">
+                  <span className={`block text-sm ${idStep === "front" ? "font-black text-indigo-950" : "font-bold text-emerald-700"}`}>
+                    الوجه الأول (1)
+                  </span>
+                  <span className="text-[11px] text-slate-500 font-semibold">تصوير وجه البطاقة</span>
+                </div>
                 {frontImage && idStep === "back" && (
                   <button
                     type="button"
@@ -567,24 +572,29 @@ export default function DocumentScannerModal({
                       setBackImage(null);
                       setIdStep("front");
                     }}
-                    className="text-[10px] text-indigo-600 hover:underline font-bold mr-1 cursor-pointer"
+                    className="text-[11px] text-indigo-600 hover:underline font-bold mr-1 cursor-pointer"
                   >
                     (إعادة الوجه)
                   </button>
                 )}
               </div>
 
-              <ArrowRight className="w-4 h-4 text-slate-400 rotate-180 hidden sm:block" />
+              <ArrowRight className="w-5 h-5 text-slate-400 rotate-180 hidden sm:block" />
 
-              <div className="flex items-center gap-2">
-                <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-extrabold ${
-                  idStep === "back" ? "bg-indigo-600 text-white" : "bg-slate-200 text-slate-600"
+              <div className="flex items-center gap-3">
+                <span className={`w-11 h-11 rounded-2xl flex items-center justify-center font-mono font-black shadow-sm transition-all ${
+                  idStep === "back"
+                    ? "bg-emerald-600 text-white text-2xl ring-4 ring-emerald-100"
+                    : "bg-slate-200 text-slate-600 text-xl"
                 }`}>
                   2
                 </span>
-                <span className={idStep === "back" ? "font-extrabold text-slate-900" : "text-slate-500"}>
-                  2. تصوير ظهر البطاقة ثم القراءة دفعة واحدة
-                </span>
+                <div className="text-right">
+                  <span className={`block text-sm ${idStep === "back" ? "font-black text-emerald-950" : "font-bold text-slate-500"}`}>
+                    الوجه الثاني (2)
+                  </span>
+                  <span className="text-[11px] text-slate-500 font-semibold">تصوير الظهر ثم القراءة دفعة واحدة</span>
+                </div>
               </div>
             </div>
           )}
@@ -692,11 +702,29 @@ export default function DocumentScannerModal({
                 </div>
               ) : useCamera ? (
                 <div className="w-full flex flex-col items-center space-y-3">
-                  <div className="relative w-full max-w-md rounded-2xl overflow-hidden border-2 border-indigo-400 bg-black aspect-video flex items-center justify-center shadow-lg">
+                  <div className={`relative w-full max-w-md rounded-2xl overflow-hidden border-2 bg-black aspect-video flex items-center justify-center shadow-lg ${
+                    idStep === "front" ? "border-indigo-500" : "border-emerald-500"
+                  }`}>
                     <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-                    <div className="absolute inset-4 border-2 border-dashed border-emerald-400/90 rounded-xl pointer-events-none flex items-center justify-center">
-                      <span className="text-[11px] font-extrabold text-white bg-slate-900/85 px-3 py-1 rounded-lg border border-white/20 shadow-xs">
-                        {idStep === "front" ? "1. ضع وجه البطاقة داخل الإطار" : "2. اقلب البطاقة وضع الظهر داخل الإطار"}
+
+                    {/* Large, unmistakable Stage Number Badge (1 = Front, 2 = Back) */}
+                    <div className={`absolute top-3 right-3 z-10 flex items-center gap-2.5 px-3.5 py-1.5 rounded-2xl border-2 border-white/90 shadow-xl pointer-events-none ${
+                      idStep === "front" ? "bg-indigo-600/95 text-white" : "bg-emerald-600/95 text-white"
+                    }`}>
+                      <span className="text-4xl sm:text-5xl font-black font-mono leading-none">
+                        {idStep === "front" ? "1" : "2"}
+                      </span>
+                      <div className="text-right leading-tight">
+                        <span className="block text-[10px] font-bold opacity-90">المرحلة</span>
+                        <span className="block text-xs sm:text-sm font-black whitespace-nowrap">
+                          {idStep === "front" ? "الوجه الأول" : "الوجه الثاني"}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="absolute inset-4 border-2 border-dashed border-emerald-400/90 rounded-xl pointer-events-none flex items-end justify-center pb-2.5">
+                      <span className="text-xs font-extrabold text-white bg-slate-900/85 px-3.5 py-1.5 rounded-lg border border-white/20 shadow-xs">
+                        {idStep === "front" ? "1 — ضع وجه البطاقة داخل الإطار" : "2 — اقلب البطاقة وضع الظهر داخل الإطار"}
                       </span>
                     </div>
                   </div>
@@ -714,8 +742,8 @@ export default function DocumentScannerModal({
                       <Camera className="w-4 h-4" />
                       <span>
                         {idStep === "front"
-                          ? "1. التقاط وجه البطاقة"
-                          : "2. التقاط الظهر وقراءة البيانات"}
+                          ? "1 — التقاط الوجه الأول (وجه البطاقة)"
+                          : "2 — التقاط الوجه الثاني (الظهر) وقراءة البيانات"}
                       </span>
                     </button>
 
@@ -725,7 +753,7 @@ export default function DocumentScannerModal({
                       className="px-3.5 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Upload className="w-3.5 h-3.5 text-indigo-600" />
-                      <span>رفع صورة {idStep === "front" ? "الوجه" : "الظهر"}</span>
+                      <span>رفع صورة {idStep === "front" ? "الوجه (1)" : "الظهر (2)"}</span>
                     </button>
 
                     <button
@@ -739,20 +767,30 @@ export default function DocumentScannerModal({
 
                   <p className="text-[11px] text-slate-500 flex items-center gap-1">
                     <Clipboard className="w-3 h-3 text-slate-400" />
-                    <span>يمكنك أيضاً لصق صورة {idStep === "front" ? "وجه البطاقة" : "ظهر البطاقة"} مباشرة بـ Ctrl + V</span>
+                    <span>يمكنك أيضاً لصق صورة {idStep === "front" ? "الوجه الأول" : "الوجه الثاني"} مباشرة بـ Ctrl + V</span>
                   </p>
                 </div>
               ) : (
                 <div className="space-y-4 py-6 w-full max-w-lg mx-auto">
-                  <div className="w-16 h-16 mx-auto bg-indigo-50 border border-indigo-200 rounded-2xl flex items-center justify-center text-indigo-600 shadow-xs">
-                    <User className="w-8 h-8" />
+                  {/* Large, clear step number indicator for non-camera / upload mode */}
+                  <div className={`w-24 h-24 mx-auto rounded-3xl border-4 flex flex-col items-center justify-center shadow-lg ${
+                    idStep === "front"
+                      ? "bg-indigo-600 border-indigo-200 text-white"
+                      : "bg-emerald-600 border-emerald-200 text-white"
+                  }`}>
+                    <span className="text-5xl font-black font-mono leading-none">
+                      {idStep === "front" ? "1" : "2"}
+                    </span>
+                    <span className="text-[11px] font-extrabold mt-0.5 opacity-95">
+                      {idStep === "front" ? "الوجه الأول" : "الوجه الثاني"}
+                    </span>
                   </div>
 
                   <div className="space-y-1 max-w-sm mx-auto">
-                    <h3 className="text-sm font-extrabold text-slate-800">
+                    <h3 className="text-base font-black text-slate-900">
                       {idStep === "front"
-                        ? "الخطوة 1: تصوير أو اختيار وجه البطاقة الشخصية"
-                        : "الخطوة 2: تصوير أو اختيار ظهر البطاقة الشخصية"}
+                        ? "المرحلة 1: تصوير أو اختيار وجه البطاقة الشخصية"
+                        : "المرحلة 2: تصوير أو اختيار ظهر البطاقة الشخصية"}
                     </h3>
                     <p className="text-xs text-slate-500">
                       {idStep === "front"

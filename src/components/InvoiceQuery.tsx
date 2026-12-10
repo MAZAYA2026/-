@@ -321,19 +321,21 @@ export default function InvoiceQuery({
   };
 
   const handleSendWhatsAppReady = async (inv: Invoice) => {
-    const { message: msg } = generateWhatsAppReadyMessage(inv, services, settings);
+    const { message: msg, isPassport } = generateWhatsAppReadyMessage(inv, services, settings);
     const targetCustomer = inv.customers.find(c => c.phone && c.phone.trim().length > 0) || inv.customers[0];
     const rawPhone = targetCustomer?.phone ? targetCustomer.phone.trim() : "";
     const vars = buildInvoiceTemplateVariables(inv, services, settings, { fullMessage: msg });
 
     await dispatchMojeebWhatsApp(
-      "ready",
+      isPassport ? "readyPassport" : "ready",
       `inv-${inv.invoiceId}`,
       rawPhone,
       msg,
       vars,
       `ready-${inv.invoiceId}-${Math.floor(Date.now() / 10000)}`,
-      `تم إدراج إشعار جاهزية الفاتورة #${inv.invoiceId} في طابور الإرسال`
+      isPassport
+        ? `تم إدراج إشعار جاهزية جواز السفر للفاتورة #${inv.invoiceId} في طابور الإرسال`
+        : `تم إدراج إشعار جاهزية الفاتورة #${inv.invoiceId} في طابور الإرسال`
     );
   };
 
@@ -485,6 +487,10 @@ export default function InvoiceQuery({
       editCustomers.forEach((cust) => {
         cust.services.forEach((s) => {
           const matched = services.find(srv => srv.id === s.serviceId || srv.name === s.serviceId);
+          const resolvedName = matched?.name || s.serviceId || "";
+          if (resolvedName.trim().startsWith("#")) {
+            s.quantity = 1;
+          }
           if (matched) {
             const fine = s.fineAmount || 0;
             totalGov += (matched.govPrice + fine) * s.quantity;
@@ -1401,7 +1407,9 @@ export default function InvoiceQuery({
                               onChange={(e) => {
                                 const updated = [...editCustomers];
                                 updated[cIdx].services[sIdx].serviceId = e.target.value;
-                                if (!e.target.value.trim().startsWith("#")) {
+                                if (e.target.value.trim().startsWith("#")) {
+                                  updated[cIdx].services[sIdx].quantity = 1;
+                                } else {
                                   updated[cIdx].services[sIdx].fineName = "";
                                   updated[cIdx].services[sIdx].fineAmount = 0;
                                 }
@@ -1420,13 +1428,26 @@ export default function InvoiceQuery({
                               <input
                                 type="number"
                                 min="1"
-                                value={s.quantity}
+                                max={isPass ? "1" : undefined}
+                                value={isPass ? 1 : s.quantity}
+                                readOnly={isPass}
+                                disabled={isPass}
+                                title={
+                                  isPass
+                                    ? "خدمات الجوازات (# / ##) عددها ثابت 1 لكل مواطن ولا يمكن تغييره"
+                                    : undefined
+                                }
                                 onChange={(e) => {
+                                  if (isPass) return;
                                   const updated = [...editCustomers];
                                   updated[cIdx].services[sIdx].quantity = parseInt(e.target.value) || 1;
                                   setEditCustomers(updated);
                                 }}
-                                className="w-14 bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-mono text-center font-bold"
+                                className={`w-14 border rounded-lg px-2 py-1.5 text-xs font-mono text-center font-bold ${
+                                  isPass
+                                    ? "bg-slate-100 border-slate-300 text-black cursor-not-allowed select-none"
+                                    : "bg-white border-slate-200 text-black"
+                                }`}
                               />
                             </div>
                             {cust.services.length > 1 && (

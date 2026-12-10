@@ -69,6 +69,7 @@ export default function InvoiceCreator({
   const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
   const [whatsappNotice, setWhatsappNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [whatsAppGateResolvedInvoiceId, setWhatsAppGateResolvedInvoiceId] = useState<number | null>(null);
+  const [whatsAppSentInvoiceId, setWhatsAppSentInvoiceId] = useState<number | null>(null);
 
   // Per-customer Document Photography / OCR targeting & feedback
   const [scannerTargetIdx, setScannerTargetIdx] = useState<number | null>(null);
@@ -310,6 +311,14 @@ export default function InvoiceCreator({
       };
 
       setCustomers((prev) => [...prev, newCustomerInput]);
+      setCollapsedCustomers(() => {
+        const next: Record<number, boolean> = {};
+        for (let i = 0; i < newIdx; i++) {
+          next[i] = true;
+        }
+        next[newIdx] = false;
+        return next;
+      });
       if (filledFields.length > 0) {
         setScanFeedbackByCustomer((prev) => ({
           ...prev,
@@ -319,6 +328,12 @@ export default function InvoiceCreator({
           },
         }));
       }
+      setTimeout(() => {
+        document.getElementById(`invoice-customer-card-${newIdx}`)?.scrollIntoView({
+          behavior: "smooth",
+          block: "nearest",
+        });
+      }, 60);
     }
 
     setScannerTargetIdx(null);
@@ -467,7 +482,9 @@ export default function InvoiceCreator({
 
     const matched = services.find(s => s.id === val || s.name === val);
     const isPass = matched?.name?.trim().startsWith("#");
-    if (!isPass) {
+    if (isPass) {
+      item.quantity = 1;
+    } else {
       item.fineName = "";
       item.fineAmount = 0;
       item.fines = [];
@@ -517,9 +534,10 @@ export default function InvoiceCreator({
   const handleQtyChange = (cIdx: number, sIdx: number, qty: number) => {
     const updated = [...customers];
     const item = updated[cIdx].services[sIdx];
-    item.quantity = Math.max(1, qty);
-
     const matched = services.find(s => s.id === item.serviceId || s.name === item.serviceId);
+    const isPass = Boolean(matched?.name?.trim().startsWith("#"));
+    item.quantity = isPass ? 1 : Math.max(1, qty);
+
     if (matched) {
       item.price = (matched.govPrice + (item.fineAmount || 0) + matched.officeFee) * item.quantity;
     }
@@ -700,6 +718,15 @@ export default function InvoiceCreator({
   const addCustomer = () => {
     const newIdx = customers.length;
     setCustomers((prev) => [...prev, createEmptyCustomer()]);
+    // Auto-collapse previous customer(s) so the screen stays focused on the newly added family member
+    setCollapsedCustomers(() => {
+      const next: Record<number, boolean> = {};
+      for (let i = 0; i < newIdx; i++) {
+        next[i] = true;
+      }
+      next[newIdx] = false;
+      return next;
+    });
     setTimeout(() => {
       const cardEl = document.getElementById(`invoice-customer-card-${newIdx}`);
       cardEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -819,6 +846,32 @@ export default function InvoiceCreator({
     });
 
     setErrors(newErrors);
+    if (!isValid) {
+      // Automatically expand any collapsed customer card that has validation errors so the employee sees them immediately
+      const errorCustomerIndices = new Set<number>();
+      Object.keys(newErrors).forEach((key) => {
+        const match = key.match(/^c-(\d+)-/);
+        if (match) {
+          errorCustomerIndices.add(Number(match[1]));
+        }
+      });
+      if (errorCustomerIndices.size > 0) {
+        setCollapsedCustomers((prev) => {
+          const next = { ...prev };
+          errorCustomerIndices.forEach((idx) => {
+            next[idx] = false;
+          });
+          return next;
+        });
+        const firstErrIdx = Math.min(...Array.from(errorCustomerIndices));
+        setTimeout(() => {
+          document.getElementById(`invoice-customer-card-${firstErrIdx}`)?.scrollIntoView({
+            behavior: "smooth",
+            block: "nearest",
+          });
+        }, 60);
+      }
+    }
     return isValid;
   };
 
@@ -874,18 +927,23 @@ export default function InvoiceCreator({
         const formattedServices = seqServices.map(s => {
           const matched = services.find(srv => srv.id === s.serviceId || srv.name === s.serviceId);
           const serviceName = matched ? matched.name : s.serviceId;
-          
+          const isPassService = serviceName.trim().startsWith("#");
+          const finalQty = isPassService ? 1 : Math.max(1, s.quantity || 1);
+          const fine = s.fineAmount || 0;
+          const finalPrice = matched
+            ? (matched.govPrice + fine + matched.officeFee) * finalQty
+            : s.price;
+
           if (matched) {
-            const fine = s.fineAmount || 0;
-            totalGov += (matched.govPrice + fine) * s.quantity;
-            totalOffice += matched.officeFee * s.quantity;
-            totalAmount += (matched.govPrice + fine + matched.officeFee) * s.quantity;
+            totalGov += (matched.govPrice + fine) * finalQty;
+            totalOffice += matched.officeFee * finalQty;
+            totalAmount += (matched.govPrice + fine + matched.officeFee) * finalQty;
           }
 
           return {
             serviceId: serviceName, // save full name for printing/archiving
-            quantity: s.quantity,
-            price: s.price,
+            quantity: finalQty,
+            price: finalPrice,
             deliveryDate: s.deliveryDate,
             fineName: s.fineName,
             fineAmount: s.fineAmount
@@ -980,7 +1038,7 @@ export default function InvoiceCreator({
 
   // Mojeeb WhatsApp API welcome message dispatcher (deduplicated, single-dispatch, and debounced)
   const handleSendWhatsAppWelcome = async (inv: Invoice): Promise<boolean> => {
-    if (!inv || sendingWhatsApp) return false;
+    if (!inv || sendingWhatsApp || whatsAppSentInvoiceId === inv.invoiceId) return false;
 
     // Prevent accidental double clicks
     const now = Date.now();
@@ -1033,6 +1091,7 @@ export default function InvoiceCreator({
         type: "success",
         text: `تم إدراج رسالة الواتساب الترحيبية للفاتورة #${inv.invoiceId} (${modeLabel}) في طابور الإرسال عبر مجيب API بنجاح${msgIdText}.`
       });
+      setWhatsAppSentInvoiceId(inv.invoiceId);
       setWhatsAppGateResolvedInvoiceId(inv.invoiceId);
       return true;
     } finally {
@@ -1199,35 +1258,54 @@ export default function InvoiceCreator({
             </div>
           </div>
           <div className="flex items-center gap-2 w-full md:w-auto">
-            <button 
-              type="button"
-              disabled={sendingWhatsApp}
-              onClick={() => {
-                const targetInv = lastCreatedInvoice || printInvoice;
-                if (targetInv) {
-                  handleSendWhatsAppWelcome(targetInv);
-                } else {
-                  setWhatsappNotice({
-                    type: "error",
-                    text: "لم يتم العثور على بيانات الفاتورة لإرسال رسالة الواتساب."
-                  });
-                }
-              }}
-              className="flex-1 md:flex-initial bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-bold font-cairo text-xs px-3.5 py-2 rounded-lg flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer whitespace-nowrap"
-              title="إرسال رسالة ترحيبية للعميل مباشرة عبر Mojeeb WhatsApp API"
-            >
-              {sendingWhatsApp ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  جاري الإرسال...
-                </>
-              ) : (
-                <>
-                  <Send className="w-3.5 h-3.5" />
-                  رسالة واتس ترحيبية (API)
-                </>
-              )}
-            </button>
+            {(() => {
+              const targetToastInv = lastCreatedInvoice || printInvoice;
+              const isToastWhatsAppSent = Boolean(targetToastInv && whatsAppSentInvoiceId === targetToastInv.invoiceId);
+              return (
+                <button 
+                  type="button"
+                  disabled={sendingWhatsApp || isToastWhatsAppSent}
+                  onClick={() => {
+                    if (isToastWhatsAppSent) return;
+                    if (targetToastInv) {
+                      handleSendWhatsAppWelcome(targetToastInv);
+                    } else {
+                      setWhatsappNotice({
+                        type: "error",
+                        text: "لم يتم العثور على بيانات الفاتورة لإرسال رسالة الواتساب."
+                      });
+                    }
+                  }}
+                  className={`flex-1 md:flex-initial font-bold font-cairo text-xs px-3.5 py-2 rounded-lg flex items-center justify-center gap-1.5 transition-colors shadow-xs whitespace-nowrap ${
+                    isToastWhatsAppSent
+                      ? "bg-emerald-100 text-emerald-800 border border-emerald-300 cursor-not-allowed opacity-90"
+                      : "bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white cursor-pointer"
+                  }`}
+                  title={
+                    isToastWhatsAppSent
+                      ? "تم إرسال رسالة الواتساب الترحيبية بالفعل لهذه الفاتورة"
+                      : "إرسال رسالة ترحيبية للعميل مباشرة عبر Mojeeb WhatsApp API"
+                  }
+                >
+                  {sendingWhatsApp ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      جاري الإرسال...
+                    </>
+                  ) : isToastWhatsAppSent ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                      تم إرسال الترحيب ✓
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-3.5 h-3.5" />
+                      رسالة واتس ترحيبية (API)
+                    </>
+                  )}
+                </button>
+              );
+            })()}
             <button 
               type="button"
               onClick={() => {
@@ -2029,18 +2107,43 @@ export default function InvoiceCreator({
                                     </select>
                                   </div>
 
-                                  {/* Quantity */}
-                                  <div className="col-span-2 space-y-1">
-                                    <label className="text-xs font-extrabold text-black block text-center">العدد</label>
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      value={srv.quantity}
-                                      onChange={(e) => handleQtyChange(cIdx, sIdx, parseInt(e.target.value) || 1)}
-                                      className="w-full bg-white border border-slate-300 rounded-xl px-2 py-2.5 text-sm font-mono font-bold text-black text-center tabular-nums focus:outline-hidden focus:border-red-500 focus:ring-2 focus:ring-red-100"
-                                      required
-                                    />
-                                  </div>
+                                  {/* Quantity (Fixed to 1 for Passport Services starting with # or ##) */}
+                                  {(() => {
+                                    const isPassportQtyLocked = Boolean(selectedServiceObj?.name?.trim().startsWith("#"));
+                                    return (
+                                      <div className="col-span-2 space-y-1">
+                                        <label
+                                          className="text-xs font-extrabold text-black block text-center"
+                                          title={isPassportQtyLocked ? "جواز واحد فقط لكل مواطن (العدد ثابت 1)" : undefined}
+                                        >
+                                          العدد
+                                        </label>
+                                        <input
+                                          type="number"
+                                          min="1"
+                                          max={isPassportQtyLocked ? "1" : undefined}
+                                          value={isPassportQtyLocked ? 1 : srv.quantity}
+                                          readOnly={isPassportQtyLocked}
+                                          disabled={isPassportQtyLocked}
+                                          title={
+                                            isPassportQtyLocked
+                                              ? "خدمات الجوازات (# / ##) عددها ثابت 1 لكل مواطن ولا يمكن تغييره"
+                                              : undefined
+                                          }
+                                          onChange={(e) => {
+                                            if (isPassportQtyLocked) return;
+                                            handleQtyChange(cIdx, sIdx, parseInt(e.target.value) || 1);
+                                          }}
+                                          className={`w-full border rounded-xl px-2 py-2.5 text-sm font-mono font-bold text-black text-center tabular-nums ${
+                                            isPassportQtyLocked
+                                              ? "bg-slate-100 border-slate-300 cursor-not-allowed select-none"
+                                              : "bg-white border-slate-300 focus:outline-hidden focus:border-red-500 focus:ring-2 focus:ring-red-100"
+                                          }`}
+                                          required
+                                        />
+                                      </div>
+                                    );
+                                  })()}
 
                                   {/* Computed Price */}
                                   <div className="col-span-3 sm:col-span-2 space-y-1">
@@ -2573,6 +2676,7 @@ export default function InvoiceCreator({
           requireWhatsAppBeforePrint={whatsAppGateResolvedInvoiceId !== printInvoice.invoiceId}
           onWhatsAppGateResolved={() => setWhatsAppGateResolvedInvoiceId(printInvoice.invoiceId)}
           whatsappNotice={whatsappNotice}
+          whatsAppSent={whatsAppSentInvoiceId === printInvoice.invoiceId}
         />
       )}
 

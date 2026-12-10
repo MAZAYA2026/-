@@ -83,6 +83,8 @@ import {
   RECOMMENDED_UNIFIED_META_TEMPLATE_PARAMS,
   RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_TEXT,
   RECOMMENDED_WELCOME_PASSPORT_META_TEMPLATE_PARAMS,
+  RECOMMENDED_READY_PASSPORT_META_TEMPLATE_TEXT,
+  RECOMMENDED_READY_PASSPORT_META_TEMPLATE_PARAMS,
   resolveMojeebTemplatePayload
 } from "../lib/whatsapp";
 
@@ -145,6 +147,7 @@ export default function SettingsConfig({
   const [mojeebTestFeedback, setMojeebTestFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [copiedUnifiedMetaTemplate, setCopiedUnifiedMetaTemplate] = useState(false);
   const [copiedWelcomePassportMetaTemplate, setCopiedWelcomePassportMetaTemplate] = useState(false);
+  const [copiedReadyPassportMetaTemplate, setCopiedReadyPassportMetaTemplate] = useState(false);
   const [copiedFirstContactMetaTemplate, setCopiedFirstContactMetaTemplate] = useState(false);
   const [copiedPartialReadyMetaTemplate, setCopiedPartialReadyMetaTemplate] = useState(false);
   const [copiedReminderMetaTemplate, setCopiedReminderMetaTemplate] = useState(false);
@@ -156,6 +159,12 @@ export default function SettingsConfig({
     if (settings.firstContactMessage !== undefined) {
       setFirstContactMessage(settings.firstContactMessage || DEFAULT_FIRST_CONTACT_MESSAGE);
     }
+    if (settings.welcomePassportMessage !== undefined) {
+      setWelcomePassportMessage(settings.welcomePassportMessage || "");
+    }
+    if (settings.readyPassportMessage !== undefined) {
+      setReadyPassportMessage(settings.readyPassportMessage || DEFAULT_READY_PASSPORT_MESSAGE);
+    }
     if (settings.reminderMessage !== undefined) {
       setReminderMessage(settings.reminderMessage || DEFAULT_REMINDER_MESSAGE);
     }
@@ -164,7 +173,7 @@ export default function SettingsConfig({
         settings.urgentPassportReminderMessage || DEFAULT_URGENT_PASSPORT_REMINDER_MESSAGE
       );
     }
-  }, [settings.mojeebAgentId, settings.mojeebFromPhone, settings.mojeebTemplates, settings.firstContactMessage, settings.reminderMessage, settings.urgentPassportReminderMessage]);
+  }, [settings.mojeebAgentId, settings.mojeebFromPhone, settings.mojeebTemplates, settings.firstContactMessage, settings.welcomePassportMessage, settings.readyPassportMessage, settings.reminderMessage, settings.urgentPassportReminderMessage]);
 
   const getScenarioTemplate = (scenario: MojeebTemplateScenario): MojeebTemplateConfig => {
     const existing = mojeebTemplates[scenario];
@@ -1275,7 +1284,8 @@ export default function SettingsConfig({
               { key: "firstContact", label: "مراسلة أول مرة (بدء محادثة)", badge: "لبدء محادثة" },
               { key: "welcome", label: "الترحيب بالفاتورة (باقي الخدمات)", badge: "أساسي" },
               { key: "welcomePassport", label: "الترحيب بالجوازات (# / ##)", badge: "جوازات" },
-              { key: "ready", label: "جاهز للتسليم" },
+              { key: "ready", label: "جاهز للتسليم (باقي الخدمات)" },
+              { key: "readyPassport", label: "جاهز للتسليم - الجوازات (# / ##)", badge: "جوازات" },
               { key: "delivered", label: "تم التسليم" },
               { key: "partialReady", label: "إشعار جزئي" },
               { key: "reminder", label: "تذكير موعد" },
@@ -1488,6 +1498,56 @@ export default function SettingsConfig({
                       <div className="text-[10px] text-slate-600 bg-white/80 border border-indigo-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
                         <strong className="text-indigo-900">شرح المتغيّرات الـ 6:</strong>{" "}
                         <span>{"{{1}}"} = اسم العميل | {"{{2}}"} = رقم الفاتورة | {"{{3}}"} = اسم المكتب | {"{{4}}"} = تفاصيل طلب الجواز (الاسم الإنجليزي والمهنة والصفة والخدمة) | {"{{5}}"} = موعد التسليم | {"{{6}}"} = الإجمالي.</span>
+                      </div>
+                    </div>
+                  ) : activeMojeebScenario === "readyPassport" ? (
+                    <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-extrabold text-amber-950 block">
+                            🛂 نموذج قالب «جاهز للتسليم المخصص لخدمات الجوازات (# أو ##)» الجاهز للاعتماد على مجيب وميتا (Utility):
+                          </span>
+                          <span className="text-[10px] text-amber-900 block mt-0.5">
+                            يُرسل تلقائياً عند جاهزية أي فاتورة تحتوي على خدمة جوازات تبدأ بـ <code className="font-mono font-bold bg-amber-100 px-1 rounded">#</code> أو <code className="font-mono font-bold bg-amber-100 px-1 rounded">##</code> بتعليمات استلام الجوازات المحددة، وبشكل مستقل عن قالب جاهز للتسليم العام. وعند تعطيله يعود تلقائياً لقالب «جاهز للتسليم (باقي الخدمات)».
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(RECOMMENDED_READY_PASSPORT_META_TEMPLATE_TEXT);
+                              setCopiedReadyPassportMetaTemplate(true);
+                              setTimeout(() => setCopiedReadyPassportMetaTemplate(false), 2500);
+                            }}
+                            className="px-2.5 py-1.5 bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            {copiedReadyPassportMetaTemplate ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedReadyPassportMetaTemplate ? "تم النسخ!" : "نسخ النص لمجيب"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateScenarioTemplate("readyPassport", {
+                                enabled: true,
+                                language: currentTpl.language || "ar",
+                                parameters: RECOMMENDED_READY_PASSPORT_META_TEMPLATE_PARAMS.map((p) => ({ ...p })),
+                              });
+                            }}
+                            className="px-2.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>تطبيق المتغيّرات الـ 6 تلقائياً</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <pre className="bg-white border border-amber-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
+                        {RECOMMENDED_READY_PASSPORT_META_TEMPLATE_TEXT}
+                      </pre>
+
+                      <div className="text-[10px] text-slate-600 bg-white/80 border border-amber-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                        <strong className="text-amber-950">شرح المتغيّرات الـ 6:</strong>{" "}
+                        <span>{"{{1}}"} = اسم العميل | {"{{2}}"} = رقم الفاتورة | {"{{3}}"} = اسم المكتب | {"{{4}}"} = الخدمات | {"{{5}}"} = رقم الأرشيف / مكان الحفظ | {"{{6}}"} = تعليمات التسليم الخاصة بالخدمة.</span>
                       </div>
                     </div>
                   ) : activeMojeebScenario === "partialReady" ? (
@@ -2310,12 +2370,12 @@ _{الترويسة_الفرعية}_
               </div>
             </div>
 
-            {/* Ready WhatsApp Message for Passport Services (#) */}
+            {/* Ready WhatsApp Message for Passport Services (# or ##) */}
             <div className="space-y-2 border border-amber-200 bg-amber-50/40 rounded-xl p-3.5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <label className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
                   <span>🛂</span>
-                  <span>قالب رسالة جاهزية معاملات جوازات السفر (للخدمات التي تبدأ بـ #):</span>
+                  <span>قالب رسالة جاهز للتسليم المخصص لخدمات الجوازات (التي تبدأ بـ # أو ##):</span>
                 </label>
                 <button
                   type="button"
@@ -2326,7 +2386,7 @@ _{الترويسة_الفرعية}_
                 </button>
               </div>
               <p className="text-[11px] text-slate-600">
-                هذا القالب يُرسل تلقائياً عند جاهزية أي فاتورة تشتمل على خدمات جوازات السفر (التي تبدأ أسمائها بـ #). تم تخصيص محتواه ليتضمن تعليمات استلام الجواز وحضور صاحب الشأن أو الأب/الزوج وأصل الفاتورة والبطاقة.
+                هذا القالب يُرسل تلقائياً عند جاهزية أي فاتورة تشتمل على خدمات جوازات السفر (التي تبدأ أسماؤها بـ <code className="font-mono font-bold text-amber-900">#</code> أو <code className="font-mono font-bold text-amber-900">##</code>) لتضمين التعليمات المحددة لاستلام الجوازات بشكل مستقل عن باقي الخدمات.
               </p>
               <textarea 
                 value={readyPassportMessage}
@@ -2344,6 +2404,7 @@ _{الترويسة_الفرعية}_
                     "{رقم_الفاتورة}",
                     "{رقم_الارشيف}",
                     "{الخدمات}",
+                    "{تعليمات_التسليم}",
                     "{اسم_المكتب}",
                     "{الترويسة_الفرعية}",
                     "{هاتف_التواصل}",
@@ -2378,7 +2439,7 @@ _{الترويسة_الفرعية}_
                 </button>
               </div>
               <p className="text-[11px] text-slate-600">
-                هذا القالب يُرسل تلقائياً لباقي المعاملات الحكومية العادية (كالشهادات، القيد العائلي، التوثيق، إلخ) التي لا تشتمل على خدمات جوازات السفر (#).
+                هذا القالب يُرسل تلقائياً لباقي المعاملات الحكومية العادية (كالشهادات، القيد العائلي، التوثيق، إلخ) التي لا تشتمل على خدمات جوازات السفر (# أو ##).
               </p>
               <textarea 
                 value={readyMessage}

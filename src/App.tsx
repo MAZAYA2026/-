@@ -11,6 +11,7 @@ import CollectionPanel from "./components/CollectionPanel";
 import ServicesConfig from "./components/ServicesConfig";
 import SettingsConfig from "./components/SettingsConfig";
 import PotentialCustomersPanel from "./components/PotentialCustomersPanel";
+import CustomerPhotoStudio from "./components/CustomerPhotoStudio";
 import FirstContactWhatsAppModal, { FirstContactPreset } from "./components/FirstContactWhatsAppModal";
 import { 
   PlusCircle, 
@@ -27,7 +28,8 @@ import {
   Flame,
   HelpCircle,
   Users,
-  MessageCircle
+  MessageCircle,
+  Camera
 } from "lucide-react";
 
 export default function App() {
@@ -50,7 +52,7 @@ export default function App() {
   const [isFirstContactOpen, setIsFirstContactOpen] = useState(false);
   const [firstContactPreset, setFirstContactPreset] = useState<FirstContactPreset | null>(null);
   
-  const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "reminders" | "collection" | "services" | "settings" | "prospects">("create");
+  const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "reminders" | "collection" | "services" | "settings" | "prospects" | "photos">("create");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -338,6 +340,20 @@ export default function App() {
           </button>
 
           <button
+            onClick={() => setActiveTab("photos")}
+            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
+              activeTab === "photos" 
+                ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
+                : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
+            }`}
+          >
+            <span className="flex items-center gap-1.5">
+              <Camera className="w-4 h-4 text-sky-500" />
+              صور العملاء (4×6)
+            </span>
+          </button>
+
+          <button
             onClick={() => setActiveTab("query")}
             className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
               activeTab === "query" 
@@ -586,6 +602,13 @@ export default function App() {
               dictionary={dictionary}
               settings={settings || undefined}
               onOpenFirstContact={openFirstContactModal}
+            />
+          )}
+
+          {activeTab === "photos" && (
+            <CustomerPhotoStudio
+              invoices={invoices}
+              potentialCustomers={potentialCustomers}
             />
           )}
         </main>

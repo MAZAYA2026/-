@@ -3469,6 +3469,594 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   }
 });
 
+// 1A-2. Customer Passport Portrait Studio — 3-Stage Face-Lock Pipeline
+// Stage 1: Fast face/head/neck geometry detection for exact 4x6 alignment without touching facial pixels
+// Stage 2: Masked OpenAI (gpt-image-1) / Gemini 2K (gemini-nano-banana-3 -> gemini-3.1-flash-lite-image) background & suit edit
+// Stage 3: Client-side 1600x2400 soft-feathered original face compositing (100% real facial features)
+const photoGeminiAi =
+  geminiApiKey && geminiApiKey !== "MY_GEMINI_API_KEY"
+    ? new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      })
+    : null;
+
+function parseIncomingDataUrl(raw: string): { mimeType: string; base64Data: string } | null {
+  const ALLOWED_MIMES = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
+  const trimmed = (raw || "").trim();
+  if (!trimmed || trimmed.length > 20_000_000) return null;
+
+  let mimeType = "image/jpeg";
+  let base64Data = trimmed;
+  if (trimmed.startsWith("data:")) {
+    const m = trimmed.match(/^data:([a-zA-Z0-9.+/-]+);base64,([A-Za-z0-9+/=\s]+)$/);
+    if (!m) return null;
+    mimeType = m[1].toLowerCase();
+    base64Data = m[2].replace(/\s+/g, "");
+  } else {
+    base64Data = trimmed.replace(/\s+/g, "");
+  }
+  if (mimeType === "image/jpg") mimeType = "image/jpeg";
+  if (!ALLOWED_MIMES.has(mimeType) || !base64Data) return null;
+  return { mimeType, base64Data };
+}
+
+function clampCoord(v: unknown, fallback: number, min = 0, max = 1000): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeDetectedGeometry(raw: any) {
+  const faceLeftX = clampCoord(raw?.faceLeftX, 340, 40, 880);
+  const faceRightX = clampCoord(raw?.faceRightX, 660, faceLeftX + 60, 960);
+  const faceCenterX = clampCoord(raw?.faceCenterX, Math.round((faceLeftX + faceRightX) / 2), faceLeftX, faceRightX);
+  const headTopY = clampCoord(raw?.headTopY, 120, 0, 750);
+  const faceTopY = clampCoord(raw?.faceTopY, Math.min(headTopY + 90, 820), headTopY, 850);
+  const chinY = clampCoord(raw?.chinY, Math.min(faceTopY + 320, 960), faceTopY + 70, 980);
+  const eyesY = clampCoord(raw?.eyesY, Math.round(faceTopY + (chinY - faceTopY) * 0.42), faceTopY, chinY);
+  const neckBottomY = clampCoord(raw?.neckBottomY, Math.min(chinY + 110, 995), chinY + 20, 1000);
+  return {
+    faceCenterX,
+    eyesY,
+    headTopY,
+    faceTopY,
+    chinY,
+    faceLeftX,
+    faceRightX,
+    neckBottomY,
+    hasHijab: Boolean(raw?.hasHijab),
+  };
+}
+
+app.post("/api/photo/detect-face", async (req, res) => {
+  const { image, preferredProvider } = req.body || {};
+  const parsed = typeof image === "string" ? parseIncomingDataUrl(image) : null;
+  if (!parsed) {
+    return res.status(400).json({ error: "يرجى إرسال صورة صالحة لتحديد موقع الوجه." });
+  }
+
+  const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+  const preferGemini = preferredProvider === "gemini";
+
+  const detectPrompt = `Analyze this portrait photograph and locate the main person's head, face, eyes, chin, and collar line using normalized 0 to 1000 coordinates (0 = top/left edge, 1000 = bottom/right edge).
+Return ONLY valid JSON with these exact keys:
+{
+  "faceCenterX": number,
+  "eyesY": number,
+  "headTopY": number,
+  "faceTopY": number,
+  "chinY": number,
+  "faceLeftX": number,
+  "faceRightX": number,
+  "neckBottomY": number,
+  "hasHijab": boolean
+}
+Guidelines:
+- headTopY: very top of the hair or headscarf/hijab.
+- faceTopY: top of the forehead/hairline (or front edge of hijab on forehead).
+- eyesY: vertical center of the pupils.
+- chinY: very bottom tip of the chin.
+- faceLeftX / faceRightX: left and right outer edges of the face/cheeks (not including wide shoulders).
+- neckBottomY: where the neck meets the shirt collar / upper chest.
+- hasHijab: true if wearing a headscarf/hijab, false otherwise.`;
+
+  const tryOpenAiDetect = async () => {
+    if (!openAiKey) return null;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+    try {
+      const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${openAiKey}`,
+        },
+        body: JSON.stringify({
+          model: process.env.OPENAI_OCR_MODEL || "gpt-4o-mini",
+          temperature: 0,
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: detectPrompt },
+                {
+                  type: "image_url",
+                  image_url: {
+                    url: `data:${parsed.mimeType};base64,${parsed.base64Data}`,
+                    detail: "low",
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      const json: any = await resp.json().catch(() => ({}));
+      const txt = json?.choices?.[0]?.message?.content;
+      if (!txt) return null;
+      return sanitizeDetectedGeometry(JSON.parse(txt));
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const tryGeminiDetect = async () => {
+    if (!photoGeminiAi) return null;
+    try {
+      const resp = await photoGeminiAi.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: {
+          parts: [
+            { inlineData: { data: parsed.base64Data, mimeType: parsed.mimeType } },
+            { text: detectPrompt },
+          ],
+        },
+        config: {
+          temperature: 0,
+          responseMimeType: "application/json",
+        },
+      });
+      const txt = resp.text?.trim();
+      if (!txt) return null;
+      const cleaned = txt.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+      return sanitizeDetectedGeometry(JSON.parse(cleaned));
+    } catch {
+      return null;
+    }
+  };
+
+  let geometry = null;
+  if (preferGemini) {
+    geometry = (await tryGeminiDetect()) || (await tryOpenAiDetect());
+  } else {
+    geometry = (await tryOpenAiDetect()) || (await tryGeminiDetect());
+  }
+
+  if (!geometry) {
+    return res.json({
+      status: "fallback",
+      geometry: sanitizeDetectedGeometry({}),
+    });
+  }
+
+  return res.json({
+    status: "success",
+    geometry,
+  });
+});
+
+app.post("/api/photo/enhance-passport", async (req, res) => {
+  const startedAt = Date.now();
+  const {
+    image,
+    mask,
+    preferredProvider,
+    resolution = "2K",
+    whiteBackground = true,
+    enhanceLighting = true,
+    skinRetouch = true,
+    detailSharpening = true,
+    centerFraming = true,
+    suitStyle = "mens_suit_tie",
+    allowFallback = true,
+    faceLockMode = true,
+  } = req.body || {};
+
+  if (!image || typeof image !== "string" || !image.trim()) {
+    return res.status(400).json({ error: "يرجى التقاط أو رفع صورة العميل أولاً قبل المعالجة." });
+  }
+
+  const parsedImage = parseIncomingDataUrl(image);
+  if (!parsedImage) {
+    return res.status(400).json({ error: "صيغة الصورة غير مدعومة أو حجمها كبير جداً (المسموح: JPG / PNG / WebP)." });
+  }
+  const { mimeType, base64Data } = parsedImage;
+
+  const parsedMask = typeof mask === "string" && mask.trim() ? parseIncomingDataUrl(mask) : null;
+  const maskBuffer = parsedMask && parsedMask.mimeType === "image/png" ? Buffer.from(parsedMask.base64Data, "base64") : null;
+
+  const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+  const envOpenAiImageModel = (process.env.OPENAI_IMAGE_MODEL || "").trim();
+  const preferGemini = preferredProvider === "gemini";
+  const targetGeminiSize: "2K" | "4K" = resolution === "4K" ? "4K" : "2K";
+
+  if (!openAiKey && !photoGeminiAi) {
+    return res.status(503).json({
+      error: "تعديل الصور يتطلب تفعيل مفتاح OPENAI_API_KEY أو GEMINI_API_KEY في إعدادات الخادم (Settings > Secrets).",
+    });
+  }
+
+  const instructions: string[] = [
+    "Act as a master commercial portrait studio photographer and high-end photo retoucher. Transform this portrait into an ultra-sharp, print-ready official Egyptian 4x6 cm passport photograph (2:3 vertical aspect ratio), as if photographed on a full-frame professional camera with an 85mm f/4 studio portrait lens.",
+    "STRICT BIOMETRIC IDENTITY PRESERVATION: Preserve the person's EXACT biometric facial geometry — exact eye shape, eye spacing, gaze, eyelids, eyebrows, nose bridge and width, lip shape, cheekbones, jawline, ears, facial hair pattern, hairline/hairstyle, hijab/headscarf (if worn), glasses (if worn, removing only harsh glare), natural expression, and exact age. Do NOT reshape, feminize/masculinize, rejuvenate, or alter any facial proportion.",
+  ];
+
+  if (faceLockMode) {
+    instructions.push(
+      "STRICT ZERO-SHIFT REGISTRATION: The portrait is ALREADY pre-framed and centered to exact 4x6 passport proportions. Keep the head, face, eyes, and neck in the EXACT same pixel coordinates and scale as the input image without shifting, zooming, tilting, or reframing."
+    );
+  } else if (centerFraming) {
+    instructions.push(
+      "FRAMING & ALIGNMENT: Center the head and upper shoulders symmetrically straight-on facing the camera, eyes level and horizontal, proper headroom above the head, framed strictly in official 4x6 passport head-and-shoulders proportions."
+    );
+  }
+
+  if (whiteBackground) {
+    instructions.push(
+      "BACKGROUND: Replace the entire background cleanly right up to the finest hair strands and shoulder edges with a solid, uniform pure studio white (#FFFFFF) background — zero gradients, zero gray cast, zero halo edges, and zero cast shadows."
+    );
+  }
+
+  if (enhanceLighting) {
+    instructions.push(
+      "STUDIO LIGHTING: Re-balance the portrait with soft, even, flattering dual-softbox commercial studio lighting across both sides of the face and neck, correcting dim exposure, removing harsh directional shadows and yellow/green color casts, and adding crisp natural catchlights in the eyes."
+    );
+  }
+
+  if (skinRetouch) {
+    instructions.push(
+      "PROFESSIONAL SKIN RETOUCHING (FREQUENCY SEPARATION STYLE): Gently even out blotchy skin tones, soften harsh under-eye shadows, reduce oily forehead/nose shine and temporary minor blemishes, and give the skin a healthy, clean, vibrant studio complexion — while strictly preserving authentic natural skin pores, micro-texture, moles, and facial lines (NEVER waxy, airbrushed, or plastic)."
+    );
+  }
+
+  if (detailSharpening) {
+    instructions.push(
+      "OPTICAL DETAIL & PRINT SHARPNESS: Enhance high-resolution photographic micro-detail and optical crispness across the irises, eyelashes, eyebrows, individual hair strands, facial hair, and woven suit fabric, removing digital camera noise and compression blur for razor-sharp 600 DPI lab printing."
+    );
+  }
+
+  if (suitStyle === "mens_suit_tie") {
+    instructions.push(
+      "ATTIRE: Seamlessly replace ONLY the clothing below the neck/collar line with a crisp, tailored classic dark navy-blue or charcoal wool men's formal business suit jacket, crisp white collared dress shirt, and a neat dark formal necktie, fitting naturally onto the person's exact neck and shoulder posture."
+    );
+  } else if (suitStyle === "mens_suit_open") {
+    instructions.push(
+      "ATTIRE: Seamlessly replace ONLY the clothing below the neck/collar line with a crisp, tailored classic dark formal men's suit jacket over a clean white collared dress shirt (neatly open top collar, no tie), fitting naturally onto the person's exact neck and shoulders."
+    );
+  } else if (suitStyle === "womens_blazer") {
+    instructions.push(
+      "ATTIRE: Seamlessly replace ONLY the clothing below the neck/hijab with a modest, tailored dark navy or black formal women's blazer over a neat white blouse/top, keeping any existing hijab/headscarf completely intact and naturally draped."
+    );
+  } else {
+    instructions.push(
+      "ATTIRE: Keep the person's original clothing intact and neat, only cleaning the background to pure white and improving studio lighting, color balance, and fabric sharpness."
+    );
+  }
+
+  instructions.push(
+    "STRICT OUTPUT RULE: Do NOT add any text, letters, names, borders, frames, watermarks, or logos anywhere on the photo. Output only the clean borderless ultra-high-resolution passport portrait."
+  );
+
+  const editPrompt = instructions.join("\n");
+  const imageBuffer = Buffer.from(base64Data, "base64");
+  const fileExt = mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
+
+  let outputDataUrl = "";
+  let usedProvider: "openai" | "gemini" = preferGemini ? "gemini" : "openai";
+  let usedModel = "";
+  let usedMask = false;
+  let openAiError = "";
+  let geminiError = "";
+
+  const runOpenAiEdit = async () => {
+    if (!openAiKey || outputDataUrl) return;
+    // Prefer latest highest-fidelity gpt-image-1.5 if available, then gpt-image-1
+    const candidateModels = Array.from(
+      new Set([envOpenAiImageModel, "gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"].filter(Boolean))
+    );
+
+    let hadAccessError = false;
+
+    for (const modelName of candidateModels) {
+      const attemptCall = async (includeInputFidelity: boolean, includeMask: boolean) => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 85000);
+        try {
+          const formData = new FormData();
+          formData.append("model", modelName);
+          formData.append("prompt", editPrompt);
+          formData.append("size", "1024x1536");
+          formData.append("quality", "high");
+          formData.append("output_format", "png");
+          if (includeInputFidelity && !modelName.includes("mini")) {
+            formData.append("input_fidelity", "high");
+          }
+          const blob = new Blob([imageBuffer], { type: mimeType });
+          formData.append("image", blob, `portrait.${fileExt}`);
+
+          if (includeMask && maskBuffer && mimeType === "image/png") {
+            const maskBlob = new Blob([maskBuffer], { type: "image/png" });
+            formData.append("mask", maskBlob, "mask.png");
+          }
+
+          const response = await fetch("https://api.openai.com/v1/images/edits", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${openAiKey}`,
+            },
+            body: formData,
+            signal: controller.signal,
+          });
+
+          const json: any = await response.json().catch(() => ({}));
+          return { response, json, sentMask: Boolean(includeMask && maskBuffer && mimeType === "image/png") };
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      };
+
+      try {
+        let withFidelity = true;
+        let withMask = Boolean(maskBuffer && mimeType === "image/png");
+        let { response, json, sentMask } = await attemptCall(withFidelity, withMask);
+
+        if (!response.ok && response.status === 400) {
+          const msgLower = String(json?.error?.message || "").toLowerCase();
+          if (withFidelity && msgLower.includes("input_fidelity")) {
+            withFidelity = false;
+            ({ response, json, sentMask } = await attemptCall(withFidelity, withMask));
+          }
+          if (!response.ok && response.status === 400 && withMask && String(json?.error?.message || "").toLowerCase().includes("mask")) {
+            withMask = false;
+            ({ response, json, sentMask } = await attemptCall(withFidelity, withMask));
+          }
+        }
+
+        if (response.ok) {
+          const b64 = json?.data?.[0]?.b64_json;
+          const imgUrl = json?.data?.[0]?.url;
+          if (b64) {
+            outputDataUrl = `data:image/png;base64,${b64}`;
+            usedProvider = "openai";
+            usedModel = modelName;
+            usedMask = sentMask;
+            return;
+          }
+          if (imgUrl && typeof imgUrl === "string") {
+            const imgResp = await fetch(imgUrl);
+            if (imgResp.ok) {
+              const arrBuf = await imgResp.arrayBuffer();
+              const fetchedMime = imgResp.headers.get("content-type") || "image/png";
+              outputDataUrl = `data:${fetchedMime};base64,${Buffer.from(arrBuf).toString("base64")}`;
+              usedProvider = "openai";
+              usedModel = modelName;
+              usedMask = sentMask;
+              return;
+            }
+          }
+        }
+
+        const errCode = String(json?.error?.code || json?.error?.type || `HTTP_${response.status}`);
+        const errMsg = String(json?.error?.message || "");
+        if (response.status === 403 || response.status === 404 || errCode === "model_not_found") {
+          hadAccessError = true;
+          continue;
+        }
+        if (response.status === 401) {
+          openAiError = "مفتاح OpenAI API غير صالح، يرجى مراجعة OPENAI_API_KEY في الإعدادات.";
+          return;
+        }
+        if (response.status === 429) {
+          openAiError = "تم تجاوز حد الاستخدام أو الرصيد في حساب OpenAI API حالياً.";
+          return;
+        }
+        if (errMsg.toLowerCase().includes("verified") || errMsg.toLowerCase().includes("organization")) {
+          openAiError = "موديل صور OpenAI يتطلب إتمام توثيق الحساب (Organization Verification) في لوحة OpenAI.";
+          return;
+        }
+        openAiError = `تعذر معالجة الصورة عبر OpenAI حالياً (${errCode}).`;
+        return;
+      } catch (err: any) {
+        openAiError =
+          err?.name === "AbortError"
+            ? "انتهت مهلة معالجة الصورة عبر OpenAI، يرجى إعادة المحاولة أو التبديل إلى Gemini."
+            : "تعذر الاتصال بخدمة OpenAI لتعديل الصور حالياً.";
+        return;
+      }
+    }
+
+    if (!outputDataUrl && !openAiError && hadAccessError) {
+      openAiError =
+        "حساب OpenAI الحالي لا يملك صلاحية الوصول لموديل تعديل الصور (gpt-image-1). يرجى تفعيله في لوحة OpenAI أو التبديل إلى Gemini.";
+    }
+  };
+
+  const runGeminiEdit = async () => {
+    if (!photoGeminiAi || outputDataUrl) return;
+
+    // Prioritize high-resolution 2K / 4K model (gemini-nano-banana-3), falling back cleanly to 2K or gemini-3.1-flash-lite-image if needed
+    const geminiCandidates: { model: string; imageConfig: { aspectRatio: string; imageSize?: string }; timeoutMs: number }[] =
+      targetGeminiSize === "4K"
+        ? [
+            { model: "gemini-nano-banana-3", imageConfig: { aspectRatio: "2:3", imageSize: "4K" }, timeoutMs: 65000 },
+            { model: "gemini-nano-banana-3", imageConfig: { aspectRatio: "2:3", imageSize: "2K" }, timeoutMs: 65000 },
+            { model: "gemini-3.1-flash-lite-image", imageConfig: { aspectRatio: "2:3" }, timeoutMs: 55000 },
+          ]
+        : [
+            { model: "gemini-nano-banana-3", imageConfig: { aspectRatio: "2:3", imageSize: "2K" }, timeoutMs: 65000 },
+            { model: "gemini-3.1-flash-lite-image", imageConfig: { aspectRatio: "2:3" }, timeoutMs: 55000 },
+          ];
+
+    // Keep JSON response safely under proxy/Cloud Run HTTP response truncation thresholds (~14MB base64)
+    const MAX_SAFE_BASE64_CHARS = 14_000_000;
+
+    for (const candidate of geminiCandidates) {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const generatePromise = photoGeminiAi.models.generateContent({
+          model: candidate.model,
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  data: base64Data,
+                  mimeType,
+                },
+              },
+              {
+                text: editPrompt,
+              },
+            ],
+          },
+          config: {
+            imageConfig: candidate.imageConfig,
+          },
+        });
+
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            const err: any = new Error("GEMINI_IMAGE_TIMEOUT");
+            err.isTimeout = true;
+            reject(err);
+          }, candidate.timeoutMs);
+        });
+
+        const response = await Promise.race([generatePromise, timeoutPromise]);
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+
+        const parts = response.candidates?.[0]?.content?.parts ?? [];
+        for (const part of parts) {
+          if ((part as any).thought) continue;
+          if (part.inlineData?.data) {
+            const rawB64 = part.inlineData.data;
+            // If a 4K PNG exceeds safe proxy transfer size, fall back cleanly to 2K so the browser never receives truncated JSON
+            if (candidate.imageConfig.imageSize === "4K" && rawB64.length > MAX_SAFE_BASE64_CHARS) {
+              console.warn(`[PhotoStudio] 4K response too large (${Math.round(rawB64.length / 1024)}KB), retrying cleanly at 2K`);
+              break;
+            }
+            const outMime = part.inlineData.mimeType || "image/png";
+            outputDataUrl = `data:${outMime};base64,${rawB64}`;
+            usedProvider = "gemini";
+            usedModel = candidate.imageConfig.imageSize
+              ? `${candidate.model} (${candidate.imageConfig.imageSize})`
+              : candidate.model;
+            return;
+          }
+        }
+      } catch (err: any) {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+        const errStatus = typeof err?.status === "number" ? err.status : undefined;
+        const errStr = String(err?.message || err || "");
+
+        if (err?.isTimeout) {
+          if (candidate.imageConfig.imageSize === "4K") {
+            console.warn("[PhotoStudio] 4K Gemini request timed out, retrying at 2K");
+            continue;
+          }
+          geminiError = "استغرقت معالجة الصورة عبر Gemini وقتاً طويلاً، يرجى إعادة المحاولة بدقة 2K أو التبديل إلى OpenAI.";
+          return;
+        }
+
+        if (
+          candidate.model === "gemini-nano-banana-3" &&
+          (errStatus === 400 || errStatus === 403 || errStatus === 404 || errStr.includes("NOT_FOUND") || errStr.includes("PERMISSION_DENIED"))
+        ) {
+          continue;
+        }
+
+        if (errStatus === 429 || errStr.includes("RESOURCE_EXHAUSTED") || errStr.includes("429")) {
+          geminiError = "تم استنفاد حصة Gemini للصور حالياً. يرجى التبديل إلى OpenAI أو التأكد من تفعيل الفوترة لمفتاح Gemini.";
+          return;
+        } else if (
+          errStatus === 401 ||
+          errStatus === 403 ||
+          errStr.includes("PERMISSION_DENIED") ||
+          errStr.includes("API_KEY_INVALID")
+        ) {
+          geminiError = "مفتاح Gemini API غير صالح أو لا يملك صلاحية موديل الصور، يرجى التحقق من Settings > Secrets.";
+          return;
+        } else if (errStatus === 503 || errStr.includes("UNAVAILABLE")) {
+          geminiError = "خوادم Gemini للصور مزدحمة مؤقتاً (503)، يرجى إعادة المحاولة بعد ثوانٍ أو التبديل إلى OpenAI.";
+          return;
+        } else {
+          const hint = errStatus ? ` (HTTP ${errStatus})` : "";
+          geminiError = `تعذر معالجة الصورة عبر Gemini حالياً${hint}.`;
+          return;
+        }
+      }
+    }
+
+    if (!outputDataUrl && !geminiError) {
+      geminiError = "لم يُرجع محرك Gemini صورة معدّلة، يرجى إعادة المحاولة بصورة أوضح أو التبديل إلى OpenAI.";
+    }
+  };
+
+  try {
+    let fallbackNotice = "";
+    if (preferGemini) {
+      await runGeminiEdit();
+      if (!outputDataUrl && allowFallback && openAiKey) {
+        await runOpenAiEdit();
+        if (outputDataUrl && geminiError) {
+          fallbackNotice = "تعذر استخدام Gemini مؤقتاً، فتمت المعالجة تلقائياً عبر OpenAI.";
+        }
+      }
+    } else {
+      await runOpenAiEdit();
+      if (!outputDataUrl && allowFallback && photoGeminiAi) {
+        await runGeminiEdit();
+        if (outputDataUrl && openAiError) {
+          fallbackNotice = "تعذر استخدام OpenAI حالياً، فتمت المعالجة تلقائياً عبر Gemini.";
+        }
+      }
+    }
+
+    if (!outputDataUrl) {
+      const finalError = preferGemini
+        ? (geminiError || openAiError || "تعذر معالجة الصورة عبر Gemini حالياً.")
+        : (openAiError || geminiError || "تعذر معالجة الصورة عبر OpenAI حالياً.");
+      return res.status(502).json({ error: finalError });
+    }
+
+    const elapsedMs = Date.now() - startedAt;
+    const sizeKb = Math.round(outputDataUrl.length / 1024);
+    console.log(`[PhotoStudio] Done in ${elapsedMs}ms via ${usedProvider} (${usedModel}, mask=${usedMask}, ${sizeKb}KB)`);
+
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      status: "success",
+      provider: usedProvider,
+      model: usedModel,
+      usedMask,
+      image: outputDataUrl,
+      fallbackNotice: fallbackNotice || undefined,
+    });
+  } catch (err: any) {
+    console.error("Passport Photo Studio Error:", err?.message || err);
+    return res.status(500).json({ error: "حدث خطأ غير متوقع أثناء معالجة الصورة، يرجى إعادة المحاولة." });
+  }
+});
+
 // 1B. AI Smart Voice Dictation (Arabic Egyptian Speech -> Single or Multi-Customer Structured Fields)
 app.post("/api/voice/parse-customer", async (req, res) => {
   const { audio, mimeType: rawMimeType, applicantCapacities, allowMultiple } = req.body || {};
