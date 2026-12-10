@@ -848,12 +848,179 @@ export async function detectPortraitFace(params: {
   return { status: "fallback", geometry: defaultGeometry };
 }
 
+export type PassportPhotoProvider = "artguru" | "openai" | "gemini";
+export type ArtguruEnhanceMode = "enhance" | "unblur" | "upscale";
+export type ArtguruStage = "full" | "remove_bg_only" | "enhance_only";
 export type PassportPhotoResolution = "2K" | "4K";
+
+export async function enhancePassportPhotoWithArtguru(params: {
+  image: string;
+  artguruMode?: ArtguruEnhanceMode;
+  artguruStage?: ArtguruStage;
+  whiteBackground?: boolean;
+  enhanceLighting?: boolean;
+  skinRetouch?: boolean;
+  detailSharpening?: boolean;
+  progressPrefix?: string;
+  onProgress?: (label: string) => void;
+}): Promise<{
+  status: string;
+  provider: "artguru";
+  model: string;
+  image: string;
+}> {
+  const postJsonSafe = async (url: string, body: Record<string, any>) => {
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+      } catch {
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 1200));
+          continue;
+        }
+        throw new Error("تعذر الاتصال بخادم معالجة الصور حالياً، يرجى التحقق من الاتصال وإعادة المحاولة.");
+      }
+
+      const ct = (response.headers.get("content-type") || "").toLowerCase();
+      const rawText = await response.text().catch(() => "");
+      const trimmed = rawText.trim();
+      const looksLikeHtml = trimmed.startsWith("<") || ct.includes("text/html");
+
+      let parsed: any = null;
+      if (trimmed && !looksLikeHtml) {
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          parsed = null;
+        }
+      }
+
+      if (!response.ok) {
+        if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
+          const err: any = new Error(parsed.error);
+          if (parsed.missingKey) err.missingKey = true;
+          throw err;
+        }
+        const isTransient = response.status === 502 || response.status === 503 || response.status === 504;
+        if ((isTransient || looksLikeHtml) && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 1400));
+          continue;
+        }
+        if (looksLikeHtml) {
+          throw new Error(
+            "أعاد الخادم صفحة ويب مؤقتاً أثناء استيقاظ الخادم أو انتهاء جلسة المعاينة. يرجى تحديث الصفحة (F5) ثم إعادة المحاولة."
+          );
+        }
+        throw new Error(`فشل الاتصال بمحرك Artguru (رمز الحالة ${response.status})، يرجى إعادة المحاولة.`);
+      }
+
+      if (parsed && typeof parsed === "object") {
+        return parsed;
+      }
+
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 1400));
+        continue;
+      }
+
+      throw new Error(
+        looksLikeHtml
+          ? "أعاد الخادم صفحة ويب مؤقتاً أثناء استيقاظ الخادم أو انتهاء جلسة المعاينة. يرجى تحديث الصفحة (F5) ثم إعادة المحاولة."
+          : "تعذر قراءة استجابة خادم Artguru، يرجى إعادة المحاولة."
+      );
+    }
+    throw new Error("تعذر الاتصال بمحرك Artguru، يرجى إعادة المحاولة.");
+  };
+
+  const stepPrefix = params.progressPrefix || "2/3";
+  params.onProgress?.(`${stepPrefix} جاري رفع الصورة وإرسالها إلى Artguru...`);
+  const startData = await postJsonSafe("/api/photo/artguru/start", {
+    image: params.image,
+    artguruMode: params.artguruMode || "enhance",
+    artguruStage: params.artguruStage || "full",
+    whiteBackground: params.whiteBackground ?? true,
+    enhanceLighting: params.enhanceLighting ?? true,
+    skinRetouch: params.skinRetouch ?? true,
+    detailSharpening: params.detailSharpening ?? true,
+  });
+
+  if (startData.status === "success" && typeof startData.image === "string" && startData.image.trim()) {
+    return {
+      status: "success",
+      provider: "artguru",
+      model: startData.model || "artguru",
+      image: startData.image,
+    };
+  }
+
+  let currentTaskId = String(startData.taskId || "");
+  let currentBusinessType = String(startData.businessType || "");
+  let currentNextRemoveBg = Boolean(startData.nextRemoveBg);
+  let currentSteps: string[] = Array.isArray(startData.executedSteps) ? startData.executedSteps : [];
+  let currentStepLabel = String(startData.stepLabel || "تحسين الصورة");
+
+  if (!currentTaskId || !currentBusinessType) {
+    throw new Error("تعذر استلام رقم مهمة المعالجة من Artguru، يرجى إعادة المحاولة.");
+  }
+
+  const deadline = Date.now() + 95000;
+  let pollCount = 0;
+
+  while (Date.now() < deadline) {
+    pollCount++;
+    params.onProgress?.(
+      `${stepPrefix} جاري ${currentStepLabel} عبر Artguru (بدون تغيير الملامح)...`
+    );
+
+    await new Promise((r) => setTimeout(r, pollCount === 1 ? 1400 : 1800));
+
+    const pollData = await postJsonSafe("/api/photo/artguru/poll", {
+      taskId: currentTaskId,
+      businessType: currentBusinessType,
+      nextRemoveBg: currentNextRemoveBg,
+      executedSteps: currentSteps,
+    });
+
+    if (pollData.status === "success" && typeof pollData.image === "string" && pollData.image.trim()) {
+      return {
+        status: "success",
+        provider: "artguru",
+        model: pollData.model || "artguru",
+        image: pollData.image,
+      };
+    }
+
+    if (pollData.status === "next_step" && pollData.taskId && pollData.businessType) {
+      currentTaskId = String(pollData.taskId);
+      currentBusinessType = String(pollData.businessType);
+      currentNextRemoveBg = Boolean(pollData.nextRemoveBg);
+      currentSteps = Array.isArray(pollData.executedSteps) ? pollData.executedSteps : currentSteps;
+      currentStepLabel = String(pollData.stepLabel || "عزل الخلفية البيضاء");
+      pollCount = 0;
+      continue;
+    }
+  }
+
+  throw new Error("استغرقت معالجة الصورة عبر Artguru وقتاً أطول من المعتاد، يرجى إعادة المحاولة.");
+}
 
 export async function enhancePassportPhotoWithAI(params: {
   image: string;
   mask?: string;
-  preferredProvider: "openai" | "gemini";
+  preferredProvider: PassportPhotoProvider;
+  openAiModel?: string;
+  artguruMode?: ArtguruEnhanceMode;
   resolution?: PassportPhotoResolution;
   whiteBackground?: boolean;
   enhanceLighting?: boolean;
@@ -863,15 +1030,16 @@ export async function enhancePassportPhotoWithAI(params: {
   suitStyle?: PassportPhotoSuitStyle;
   allowFallback?: boolean;
   faceLockMode?: boolean;
+  attireOnlyMode?: boolean;
 }): Promise<{
   status: string;
-  provider: "openai" | "gemini";
+  provider: PassportPhotoProvider;
   model: string;
   usedMask?: boolean;
   image: string;
   fallbackNotice?: string;
 }> {
-  const maxAttempts = 2;
+  const maxAttempts = 3;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     // On retry after a truncated/empty 4K response, step down cleanly to 2K so transfer succeeds reliably
@@ -885,6 +1053,7 @@ export async function enhancePassportPhotoWithAI(params: {
       response = await fetch("/api/photo/enhance-passport", {
         method: "POST",
         cache: "no-store",
+        credentials: "same-origin",
         headers: {
           "Content-Type": "application/json",
           "Accept": "application/json",
@@ -893,7 +1062,7 @@ export async function enhancePassportPhotoWithAI(params: {
       });
     } catch {
       if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 1000));
+        await new Promise((r) => setTimeout(r, 1200));
         continue;
       }
       throw new Error("تعذر الاتصال بخادم معالجة الصور حالياً، يرجى التحقق من الاتصال وإعادة المحاولة.");
@@ -919,7 +1088,7 @@ export async function enhancePassportPhotoWithAI(params: {
       }
       const isTransientGateway = response.status === 502 || response.status === 503 || response.status === 504;
       if ((isTransientGateway || looksLikeHtml) && attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 1000));
+        await new Promise((r) => setTimeout(r, 1400));
         continue;
       }
       if (looksLikeHtml) {
@@ -936,7 +1105,7 @@ export async function enhancePassportPhotoWithAI(params: {
 
     // HTTP 200 returned HTML, empty body, or truncated large JSON (e.g., 4K PNG over proxy or server wake-up)
     if (attempt < maxAttempts) {
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise((r) => setTimeout(r, 1400));
       continue;
     }
 

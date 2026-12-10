@@ -21,9 +21,12 @@ import {
 } from "lucide-react";
 import { Invoice, PotentialCustomer } from "../types";
 import {
+  ArtguruEnhanceMode,
   detectPortraitFace,
   DetectedPortraitGeometry,
   enhancePassportPhotoWithAI,
+  enhancePassportPhotoWithArtguru,
+  PassportPhotoProvider,
   PassportPhotoResolution,
   PassportPhotoSuitStyle,
 } from "../lib/api";
@@ -33,7 +36,7 @@ import {
   applyProStudioFinish,
   composeHighResPassportCard,
   composeHighResPrintSheetPng,
-  generateOpenAiEditMaskPng,
+  compositePortraitOnPureWhite,
   optimizePortraitForUpload,
 } from "../lib/passportPhotoEngine";
 
@@ -52,7 +55,7 @@ interface SessionPhotoItem {
   aiRawImage: string;
   region: AlignedFaceRegion;
   composedImage: string;
-  provider: "openai" | "gemini";
+  provider: PassportPhotoProvider;
   model: string;
   suitStyle: PassportPhotoSuitStyle;
   createdAt: string;
@@ -106,13 +109,23 @@ export default function CustomerPhotoStudio({
   invoices,
   potentialCustomers,
 }: CustomerPhotoStudioProps) {
-  // AI Engine Preference (persisted; Gemini 2K/4K delivers highest print sharpness & likeness)
-  const [provider, setProvider] = useState<"openai" | "gemini">(() => {
+  // Core Engine: Artguru is ALWAYS the foundation (BG removal + Final HD Finish).
+  // suitProvider (OpenAI Sunburst 2.6 or Gemini 2K/4K) is ONLY invoked when dressing the customer in a formal suit!
+  const [suitProvider, setSuitProvider] = useState<"openai" | "gemini">(() => {
     try {
-      const saved = localStorage.getItem("mazaya_photo_provider");
-      return saved === "openai" ? "openai" : "gemini";
+      const saved = localStorage.getItem("mazaya_photo_suit_provider");
+      return saved === "gemini" ? "gemini" : "openai";
     } catch {
-      return "gemini";
+      return "openai";
+    }
+  });
+  const [artguruMode, setArtguruMode] = useState<ArtguruEnhanceMode>(() => {
+    try {
+      const saved = localStorage.getItem("mazaya_photo_artguru_mode");
+      if (saved === "unblur" || saved === "upscale" || saved === "enhance") return saved;
+      return "enhance";
+    } catch {
+      return "enhance";
     }
   });
   const [resolution, setResolution] = useState<PassportPhotoResolution>(() => {
@@ -125,10 +138,17 @@ export default function CustomerPhotoStudio({
   });
   const [allowFallback, setAllowFallback] = useState<boolean>(true);
 
-  const handleSelectProvider = (next: "openai" | "gemini") => {
-    setProvider(next);
+  const handleSelectSuitProvider = (next: "openai" | "gemini") => {
+    setSuitProvider(next);
     try {
-      localStorage.setItem("mazaya_photo_provider", next);
+      localStorage.setItem("mazaya_photo_suit_provider", next);
+    } catch {}
+  };
+
+  const handleSelectArtguruMode = (next: ArtguruEnhanceMode) => {
+    setArtguruMode(next);
+    try {
+      localStorage.setItem("mazaya_photo_artguru_mode", next);
     } catch {}
   };
 
@@ -147,13 +167,13 @@ export default function CustomerPhotoStudio({
   const [customerSearch, setCustomerSearch] = useState<string>("");
   const [showCustomerPicker, setShowCustomerPicker] = useState<boolean>(false);
 
-  // Studio Retouching Options
+  // Studio Retouching Options (Default: keep_original -> 100% Artguru!)
   const [whiteBackground, setWhiteBackground] = useState<boolean>(true);
   const [enhanceLighting, setEnhanceLighting] = useState<boolean>(true);
   const [skinRetouch, setSkinRetouch] = useState<boolean>(true);
   const [detailSharpening, setDetailSharpening] = useState<boolean>(true);
   const [centerFraming, setCenterFraming] = useState<boolean>(true);
-  const [suitStyle, setSuitStyle] = useState<PassportPhotoSuitStyle>("mens_suit_tie");
+  const [suitStyle, setSuitStyle] = useState<PassportPhotoSuitStyle>("keep_original");
 
   // Stage 1: Original + Pre-Framing Geometry
   const [originalImage, setOriginalImage] = useState<string | null>(null);
@@ -170,7 +190,7 @@ export default function CustomerPhotoStudio({
 
   // Stage 2: Raw AI Retouched Result
   const [aiRawImage, setAiRawImage] = useState<string | null>(null);
-  const [lastUsedProvider, setLastUsedProvider] = useState<"openai" | "gemini" | null>(null);
+  const [lastUsedProvider, setLastUsedProvider] = useState<PassportPhotoProvider | null>(null);
   const [lastUsedModel, setLastUsedModel] = useState<string>("");
 
   // Stage 3: Live Instant Pro Studio Finish Controls (1600x2400, zero API wait!)
@@ -178,7 +198,7 @@ export default function CustomerPhotoStudio({
   const [detailClarity, setDetailClarity] = useState<number>(40);   // 0..100
   const [exposure, setExposure] = useState<number>(2);              // -20..25
   const [contrast, setContrast] = useState<number>(6);              // -15..25
-  const [faceBlendStrength, setFaceBlendStrength] = useState<number>(25); // 0..100%
+  const [faceBlendStrength, setFaceBlendStrength] = useState<number>(0); // 0% default (prevents double-face ghosting)
   const [maskScale, setMaskScale] = useState<number>(1.0);
   const [compositeOffsetX, setCompositeOffsetX] = useState<number>(0);
   const [compositeOffsetY, setCompositeOffsetY] = useState<number>(0);
@@ -253,7 +273,7 @@ export default function CustomerPhotoStudio({
       try {
         const res = await detectPortraitFace({
           image: srcDataUrl,
-          preferredProvider: provider,
+          preferredProvider: suitProvider,
         });
         setDetectedGeometry(res.geometry || DEFAULT_GEOMETRY);
         if (res.geometry?.hasHijab && suitStyle === "mens_suit_tie") {
@@ -265,7 +285,7 @@ export default function CustomerPhotoStudio({
         setIsDetectingFace(false);
       }
     },
-    [provider, suitStyle]
+    [suitProvider, suitStyle]
   );
 
   // Stage 1: Pre-frame original to exact 2:3 official passport proportions BEFORE AI call
@@ -494,25 +514,33 @@ export default function CustomerPhotoStudio({
     return () => window.removeEventListener("paste", onPaste);
   }, [isProcessing, acceptNewSourceImage]);
 
-  // Execute High-Res Studio Retouching Pipeline
-  const handleProcessPhoto = async (overrideProvider?: "openai" | "gemini") => {
+  // Execute Artguru-First Studio Pipeline:
+  // - Keep Original Clothing: 100% Artguru (Enhance + Remove BG -> Pure White #FFFFFF)
+  // - Formal Suit Needed: Step 1 Artguru Remove BG -> Step 2 OpenAI/Gemini Attire-Only Suit -> Step 3 Artguru Final HD Finish!
+  const handleProcessPhoto = async (overrideSuitProvider?: "openai" | "gemini") => {
     if (!originalImage || isProcessing) return;
-    const activeProvider = overrideProvider || provider;
-    if (overrideProvider) {
-      handleSelectProvider(overrideProvider);
+    const activeSuitProvider = overrideSuitProvider || suitProvider;
+    if (overrideSuitProvider) {
+      handleSelectSuitProvider(overrideSuitProvider);
     }
+
+    const needsSuitChange = suitStyle !== "keep_original";
 
     setIsProcessing(true);
     setErrorNotice(null);
     setInfoNotice(null);
 
     try {
-      setProcessingStageLabel("1/3 ضبط التمركز وتأطير الصورة الأصلية على مقاس 4×6...");
+      setProcessingStageLabel(
+        needsSuitChange
+          ? "1/4 ضبط إطار 4.5×5.5 سم وتوسيط الوجه..."
+          : "1/3 ضبط إطار 4.5×5.5 سم وتوسيط الوجه..."
+      );
       let geo = detectedGeometry;
       if (!geo) {
         const det = await detectPortraitFace({
           image: originalImage,
-          preferredProvider: activeProvider,
+          preferredProvider: activeSuitProvider,
         });
         geo = det.geometry || DEFAULT_GEOMETRY;
         setDetectedGeometry(geo);
@@ -529,41 +557,121 @@ export default function CustomerPhotoStudio({
       setAlignedAiPng(stage1.alignedAiPngDataUrl);
       setAlignedRegion(stage1.region);
 
-      // Send crisp 1600x2400 pre-framed image to Gemini 2K/4K, or exact 1024x1536 PNG + Edit Mask to OpenAI
-      const isGemini = activeProvider === "gemini";
-      const imageForAi = isGemini ? stage1.alignedHighResDataUrl : stage1.alignedAiPngDataUrl;
-      const maskForOpenAi = !isGemini ? generateOpenAiEditMaskPng(stage1.region, maskScale) : undefined;
+      let finalRawImage = "";
+      let usedProvider: PassportPhotoProvider = "artguru";
+      let usedModelLabel = "";
+      let extraNotice = "";
 
-      setProcessingStageLabel(
-        isGemini
-          ? `2/3 صقل البشرة والتفاصيل وتجهيز البدلة عبر Gemini (${resolution})...`
-          : "2/3 عزل الخلفية وتجهيز البدلة وصقل التفاصيل عبر OpenAI..."
-      );
+      if (!needsSuitChange) {
+        // 100% Artguru Pipeline (Zero OpenAI/Gemini cost, 100% original face)
+        const artResult = await enhancePassportPhotoWithArtguru({
+          image: stage1.alignedHighResDataUrl,
+          artguruMode,
+          artguruStage: "full",
+          whiteBackground,
+          enhanceLighting,
+          skinRetouch,
+          detailSharpening,
+          progressPrefix: "2/3",
+          onProgress: (label) => setProcessingStageLabel(label),
+        });
+        finalRawImage = artResult.image;
+        usedProvider = "artguru";
+        usedModelLabel = artResult.model;
+      } else {
+        // Hybrid 3-Stage Studio Pipeline:
+        // Stage A: Artguru Background Removal -> spotless pure white #FFFFFF
+        let suitInputImage = stage1.alignedHighResDataUrl;
+        const pipelineSteps: string[] = [];
 
-      const result = await enhancePassportPhotoWithAI({
-        image: imageForAi,
-        mask: maskForOpenAi,
-        preferredProvider: activeProvider,
-        resolution,
-        whiteBackground,
-        enhanceLighting,
-        skinRetouch,
-        detailSharpening,
-        centerFraming,
-        suitStyle,
-        allowFallback,
-        faceLockMode: true,
-      });
+        if (whiteBackground) {
+          const bgCutout = await enhancePassportPhotoWithArtguru({
+            image: stage1.alignedHighResDataUrl,
+            artguruMode,
+            artguruStage: "remove_bg_only",
+            whiteBackground: true,
+            progressPrefix: "2/4",
+            onProgress: (label) => setProcessingStageLabel(label),
+          });
+          // Flatten Artguru's transparent cutout cleanly onto pure #FFFFFF studio white
+          suitInputImage = await compositePortraitOnPureWhite(
+            bgCutout.image,
+            activeSuitProvider === "openai" ? 1024 : 1620,
+            activeSuitProvider === "openai" ? 1252 : 1980,
+            activeSuitProvider === "openai"
+          );
+          pipelineSteps.push("Artguru BG");
+        } else if (activeSuitProvider === "openai") {
+          suitInputImage = await compositePortraitOnPureWhite(stage1.alignedHighResDataUrl, 1024, 1252, true);
+        }
 
-      setAiRawImage(result.image);
-      setLastUsedProvider(result.provider);
-      setLastUsedModel(result.model);
+        // Stage B: OpenAI or Gemini — STRICTLY Attire-Only (clothes below neck/hijab only, zero touch to face/BG)
+        setProcessingStageLabel(
+          activeSuitProvider === "openai"
+            ? "3/4 تلبيس البدلة الرسمية فقط عبر OpenAI (بدون لمس الوجه أو الخلفية)..."
+            : `3/4 تلبيس البدلة الرسمية فقط عبر Gemini (${resolution}) (بدون لمس الوجه أو الخلفية)...`
+        );
+
+        const suitResult = await enhancePassportPhotoWithAI({
+          image: suitInputImage,
+          preferredProvider: activeSuitProvider,
+          openAiModel: "gpt-image-2.6-sunburst",
+          resolution,
+          whiteBackground: false,
+          enhanceLighting: false,
+          skinRetouch: false,
+          detailSharpening: false,
+          centerFraming: false,
+          suitStyle,
+          allowFallback,
+          faceLockMode: true,
+          attireOnlyMode: true,
+        });
+
+        usedProvider = suitResult.provider;
+        pipelineSteps.push(suitResult.provider === "openai" ? "OpenAI Suit" : `Gemini Suit (${resolution})`);
+        if (suitResult.fallbackNotice) {
+          extraNotice = suitResult.fallbackNotice;
+        }
+
+        // Stage C: Artguru Final HD Enhancement (الفينيش النهائي للوجه والبدلة معاً)
+        const shouldRunFinalArtguruFinish = Boolean(enhanceLighting || skinRetouch || detailSharpening);
+        if (shouldRunFinalArtguruFinish) {
+          try {
+            const artFinish = await enhancePassportPhotoWithArtguru({
+              image: suitResult.image,
+              artguruMode,
+              artguruStage: "enhance_only",
+              whiteBackground: false,
+              enhanceLighting: true,
+              skinRetouch: true,
+              detailSharpening: true,
+              progressPrefix: "4/4",
+              onProgress: (label) => setProcessingStageLabel(label),
+            });
+            finalRawImage = artFinish.image;
+            pipelineSteps.push(`Artguru ${artguruMode}`);
+          } catch {
+            // Preserve the suited photo gracefully if final Artguru polish hits a transient blip
+            finalRawImage = suitResult.image;
+            extraNotice = extraNotice || "تم تلبيس البدلة بنجاح وتعذر الفينيش الأخير عبر Artguru مؤقتاً، تم حفظ النتيجة بدقة عالية.";
+          }
+        } else {
+          finalRawImage = suitResult.image;
+        }
+
+        usedModelLabel = pipelineSteps.join(" → ");
+      }
+
+      setAiRawImage(finalRawImage);
+      setLastUsedProvider(usedProvider);
+      setLastUsedModel(usedModelLabel);
       setCompositeOffsetX(0);
       setCompositeOffsetY(0);
 
-      setProcessingStageLabel("3/3 تطبيق الصقل النهائي ورفع الدقة إلى 1600×2400...");
+      setProcessingStageLabel("تطبيق الصقل النهائي وتجهيز كارت 4.5×6.5 سم فائق الدقة...");
       const finished = await applyProStudioFinish(
-        result.image,
+        finalRawImage,
         stage1.alignedHighResDataUrl,
         stage1.region,
         {
@@ -593,22 +701,26 @@ export default function CustomerPhotoStudio({
           originalImage,
           geometry: geo,
           alignedHighRes: stage1.alignedHighResDataUrl,
-          aiRawImage: result.image,
+          aiRawImage: finalRawImage,
           region: stage1.region,
           composedImage: finalCard,
-          provider: result.provider,
-          model: result.model,
+          provider: usedProvider,
+          model: usedModelLabel,
           suitStyle,
           createdAt: new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" }),
         },
         ...prev.slice(0, 11),
       ]);
 
-      if (result.fallbackNotice) {
-        setInfoNotice(result.fallbackNotice);
+      if (extraNotice) {
+        setInfoNotice(extraNotice);
+      } else if (!needsSuitChange) {
+        setInfoNotice(
+          "تم تجهيز الصورة بالكامل عبر Artguru (عزل الخلفية + تحسين الجودة HD بدون تغيير الملامح) بمقاس 4.5×6.5 سم."
+        );
       } else {
         setInfoNotice(
-          `تم تجهيز وصقل الصورة بدقة عالية (1600×2400) عبر ${result.provider === "gemini" ? `Gemini (${resolution})` : "OpenAI"}. يمكنك الآن استخدام شريط الصقل والمقارنة فوراً.`
+          `تم تنفيذ المسار الهجين بنجاح (${usedModelLabel}) بمقاس 4.5×6.5 سم مع الحفاظ التام على ملامح الوجه الأصلية.`
         );
       }
     } catch (err: any) {
@@ -619,24 +731,24 @@ export default function CustomerPhotoStudio({
     }
   };
 
-  // Download Single 4x6 Ultra-HD PNG (1600x2400)
+  // Download Single 4.5x6.5 Ultra-HD PNG (1620x2340)
   const handleDownloadSingle = () => {
     if (!composedCardImage) return;
     const safeName = (twoWordCaption.trim() || "عميل").replace(/[^\u0600-\u06FFa-zA-Z0-9\s_-]/g, "").replace(/\s+/g, "_");
     const link = document.createElement("a");
     link.href = composedCardImage;
-    link.download = `صورة_${safeName}_4x6_HD.png`;
+    link.download = `صورة_${safeName}_4.5x6.5_HD.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  // Download Printable Sheet PNG (600 DPI 10x15 or 300 DPI A4)
+  // Download Printable Sheet PNG (600 DPI 10x15 with 4 cards + crop guides or 300 DPI A4 with 8 cards)
   const handleDownloadSheet = async (layout: "10x15_4" | "a4_8") => {
     if (!composedCardImage) return;
     const sheetUrl = await composeHighResPrintSheetPng(composedCardImage, layout);
     const safeName = (twoWordCaption.trim() || "عميل").replace(/[^\u0600-\u06FFa-zA-Z0-9\s_-]/g, "").replace(/\s+/g, "_");
-    const suffix = layout === "10x15_4" ? "10x15_4صور_600DPI" : "A4_8صور";
+    const suffix = layout === "10x15_4" ? "10x15_4صور_4.5x6.5_بعلامات_قص" : "A4_8صور_4.5x6.5";
     const link = document.createElement("a");
     link.href = sheetUrl;
     link.download = `طباعة_${safeName}_${suffix}.png`;
@@ -726,7 +838,7 @@ export default function CustomerPhotoStudio({
     setDetailClarity(40);
     setExposure(2);
     setContrast(6);
-    setFaceBlendStrength(25);
+    setFaceBlendStrength(0);
     setMaskScale(1.0);
     setCompositeOffsetX(0);
     setCompositeOffsetY(0);
@@ -738,43 +850,69 @@ export default function CustomerPhotoStudio({
       <div className="bg-slate-900 text-white rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base sm:text-lg font-black text-white">
-            استوديو الصور الشخصية للعملاء (4×6 فائق الدقة)
+            استوديو الصور الشخصية للعملاء (4.5×6.5 سم · صافي الشخص 4.5×5.5 سم)
           </h2>
           <p className="text-xs text-slate-300 mt-0.5">
-            ريتاتش استوديو احترافي (2K / 4K) — تعزيز طبيعي للبشرة، صقل التفاصيل الدقيقة، تثبيت الملامح، وطباعة 600 DPI
+            الأساس دائماً Artguru (عزل الخلفية + تحسين الجودة النهائي) — ويُستخدم OpenAI أو Gemini فقط عند اختيار بدلة رسمية
           </p>
         </div>
 
-        {/* Engine Switcher + Gemini 2K/4K Resolution Toggle */}
+        {/* Artguru Quality Mode (Always Active Core) + Suit Engine Selector (Used Only When Suit Selected) */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-1">
+            <span className="px-2 text-[11px] font-black text-teal-300">Artguru:</span>
+            {(
+              [
+                { id: "enhance", label: "تحسين HD" },
+                { id: "unblur", label: "إزالة ضبابية" },
+                { id: "upscale", label: "تكبير 4K" },
+              ] as { id: ArtguruEnhanceMode; label: string }[]
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                disabled={isProcessing}
+                onClick={() => handleSelectArtguruMode(m.id)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
+                  artguruMode === m.id
+                    ? "bg-teal-400 text-slate-950"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-1">
+            <span className="px-2 text-[11px] font-bold text-slate-400">محرك البدلة:</span>
             <button
               type="button"
               disabled={isProcessing}
-              onClick={() => handleSelectProvider("gemini")}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
-                provider === "gemini"
+              onClick={() => handleSelectSuitProvider("openai")}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
+                suitProvider === "openai"
+                  ? "bg-emerald-500 text-slate-950 shadow-xs"
+                  : "text-slate-300 hover:text-white"
+              }`}
+            >
+              OpenAI (2.6)
+            </button>
+            <button
+              type="button"
+              disabled={isProcessing}
+              onClick={() => handleSelectSuitProvider("gemini")}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
+                suitProvider === "gemini"
                   ? "bg-blue-500 text-white shadow-xs"
                   : "text-slate-300 hover:text-white"
               }`}
             >
               Gemini ({resolution})
             </button>
-            <button
-              type="button"
-              disabled={isProcessing}
-              onClick={() => handleSelectProvider("openai")}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
-                provider === "openai"
-                  ? "bg-emerald-500 text-slate-950 shadow-xs"
-                  : "text-slate-300 hover:text-white"
-              }`}
-            >
-              OpenAI (HD)
-            </button>
           </div>
 
-          {provider === "gemini" && (
+          {suitProvider === "gemini" && (
             <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-1">
               <button
                 type="button"
@@ -812,13 +950,15 @@ export default function CustomerPhotoStudio({
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>{errorNotice}</span>
           </div>
-          {originalImage && !isProcessing && (
+          {originalImage && !isProcessing && suitStyle !== "keep_original" && (
             <button
               type="button"
-              onClick={() => void handleProcessPhoto(provider === "openai" ? "gemini" : "openai")}
+              onClick={() => void handleProcessPhoto(suitProvider === "openai" ? "gemini" : "openai")}
               className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-extrabold whitespace-nowrap cursor-pointer self-end sm:self-center"
             >
-              {provider === "openai" ? `التبديل والمعالجة عبر Gemini (${resolution})` : "التبديل والمعالجة عبر OpenAI"}
+              {suitProvider === "openai"
+                ? `إعادة تجربة البدلة عبر Gemini (${resolution})`
+                : "إعادة تجربة البدلة عبر OpenAI (2.6)"}
             </button>
           )}
         </div>
@@ -994,9 +1134,20 @@ export default function CustomerPhotoStudio({
               </label>
             </div>
 
-            {/* Suit Style Selector */}
+            {/* Suit Style Selector + Live Pipeline Indicator */}
             <div className="space-y-2 pt-1">
-              <label className="text-xs font-bold text-slate-700 block">تغيير الملابس إلى بدلة رسمية:</label>
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <label className="text-xs font-bold text-slate-700 block">اختيار الملابس (تحديد مسار المعالجة):</label>
+                {suitStyle === "keep_original" ? (
+                  <span className="text-[10px] font-extrabold text-teal-900 bg-teal-50 border border-teal-200 rounded-md px-2 py-0.5">
+                    المسار: Artguru فقط (اقتصادي · بدون OpenAI)
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-extrabold text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-md px-2 py-0.5">
+                    1) عزل Artguru ← 2) بدلة {suitProvider === "openai" ? "OpenAI" : "Gemini"} ← 3) فينيش Artguru
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 {SUIT_OPTIONS.map((opt) => {
                   const active = suitStyle === opt.value;
@@ -1021,15 +1172,17 @@ export default function CustomerPhotoStudio({
               </div>
             </div>
 
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer select-none pt-1">
-              <input
-                type="checkbox"
-                checked={allowFallback}
-                onChange={(e) => setAllowFallback(e.target.checked)}
-                className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
-              />
-              <span>التبديل التلقائي بين Gemini و OpenAI في حال تعذر المحرك المختار</span>
-            </label>
+            {suitStyle !== "keep_original" && (
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={allowFallback}
+                  onChange={(e) => setAllowFallback(e.target.checked)}
+                  className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
+                />
+                <span>التبديل التلقائي بين OpenAI و Gemini لتلبيس البدلة في حال تعذر أحدهما</span>
+              </label>
+            )}
           </div>
 
           {/* Primary Process Action */}
@@ -1042,7 +1195,7 @@ export default function CustomerPhotoStudio({
             {isProcessing ? (
               <>
                 <RefreshCw className="w-5 h-5 animate-spin shrink-0" />
-                <span className="truncate">{processingStageLabel || "جاري صقل وتجهيز الصورة..."}</span>
+                <span className="truncate">{processingStageLabel || "جاري معالجة الصورة..."}</span>
               </>
             ) : isDetectingFace ? (
               <>
@@ -1053,7 +1206,9 @@ export default function CustomerPhotoStudio({
               <>
                 <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
                 <span>
-                  معالجة وصقل الصورة عبر {provider === "gemini" ? `Gemini (${resolution})` : "OpenAI (HD)"}
+                  {suitStyle === "keep_original"
+                    ? "معالجة كاملة عبر Artguru (عزل الخلفية + تحسين الجودة)"
+                    : `عزل Artguru + تلبيس البدلة (${suitProvider === "openai" ? "OpenAI" : "Gemini"}) + فينيش Artguru`}
                 </span>
               </>
             )}
@@ -1065,7 +1220,7 @@ export default function CustomerPhotoStudio({
           <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-black text-slate-900">
-                {composedCardImage ? "المعاينة والمقارنة (دقة 1600×2400)" : "3. تصوير العميل أو رفع الصورة"}
+                {composedCardImage ? "المعاينة والمقارنة (4.5×6.5 سم · دقة 1620×2340)" : "3. تصوير العميل أو رفع الصورة"}
               </h3>
               <div className="flex flex-wrap items-center gap-2">
                 {!useCamera ? (
@@ -1230,7 +1385,13 @@ export default function CustomerPhotoStudio({
                     </div>
                     {lastUsedProvider && (
                       <span className="text-[11px] font-mono font-bold text-slate-600">
-                        {lastUsedModel || (lastUsedProvider === "gemini" ? "Gemini" : "OpenAI")} · 1600×2400
+                        {lastUsedModel ||
+                          (lastUsedProvider === "artguru"
+                            ? "Artguru"
+                            : lastUsedProvider === "gemini"
+                              ? "Gemini"
+                              : "OpenAI")}{" "}
+                        · 4.5×6.5 سم
                       </span>
                     )}
                   </div>
@@ -1241,7 +1402,7 @@ export default function CustomerPhotoStudio({
                   <div className="space-y-3">
                     <div
                       dir="ltr"
-                      className="relative aspect-[2/3] w-full max-w-[360px] mx-auto rounded-2xl overflow-hidden border-2 border-slate-900 shadow-md bg-white select-none"
+                      className="relative aspect-[9/11] w-full max-w-[360px] mx-auto rounded-2xl overflow-hidden border-2 border-slate-900 shadow-md bg-white select-none"
                     >
                       {/* After (Finished Pro Studio Portrait) */}
                       <img
@@ -1297,7 +1458,7 @@ export default function CustomerPhotoStudio({
                     {/* Original Pre-Framed Portrait */}
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-700">
-                        <span>الصورة الأصلية (مؤطّرة 4×6)</span>
+                        <span>الصورة الأصلية (صافي 4.5×5.5 سم)</span>
                         <button
                           type="button"
                           onClick={() => setShowAlignControls((v) => !v)}
@@ -1308,7 +1469,7 @@ export default function CustomerPhotoStudio({
                         </button>
                       </div>
 
-                      <div className="aspect-[2/3] w-full max-w-[290px] mx-auto bg-slate-100 border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center relative">
+                      <div className="aspect-[9/11] w-full max-w-[290px] mx-auto bg-slate-100 border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center relative">
                         <img
                           src={alignedHighRes || originalImage}
                           alt="الصورة الأصلية"
@@ -1325,7 +1486,7 @@ export default function CustomerPhotoStudio({
                       {showAlignControls && (
                         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
                           <div className="flex items-center justify-between">
-                            <span className="font-black text-slate-800">ضبط إطار 4×6 قبل المعالجة</span>
+                            <span className="font-black text-slate-800">ضبط إطار 4.5×5.5 سم قبل المعالجة</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -1389,15 +1550,15 @@ export default function CustomerPhotoStudio({
                       )}
                     </div>
 
-                    {/* Final 4x6 High-Res Portrait with Two-Word Arabic Name */}
+                    {/* Final 4.5x6.5 cm High-Res Card with Two-Word Arabic Name */}
                     <div className="space-y-2">
                       <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                        <span>النتيجة النهائية (4×6 HD)</span>
+                        <span>النتيجة النهائية (4.5×6.5 سم)</span>
                         {composedCardImage && (
-                          <span className="text-emerald-700 font-mono text-[11px]">1600×2400 PNG</span>
+                          <span className="text-emerald-700 font-mono text-[11px]">1620×2340 PNG</span>
                         )}
                       </div>
-                      <div className="aspect-[2/3] w-full max-w-[290px] mx-auto bg-white border-2 border-slate-300 rounded-xl overflow-hidden flex items-center justify-center relative shadow-sm">
+                      <div className="aspect-[9/13] w-full max-w-[290px] mx-auto bg-white border-2 border-slate-300 rounded-xl overflow-hidden flex items-center justify-center relative shadow-sm">
                         {isProcessing ? (
                           <div className="p-6 text-center space-y-3">
                             <RefreshCw className="w-10 h-10 text-slate-900 animate-spin mx-auto" />
@@ -1627,7 +1788,7 @@ export default function CustomerPhotoStudio({
                         className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
                       >
                         <Download className="w-4 h-4" />
-                        <span>تحميل 4×6 فائق الدقة (PNG)</span>
+                        <span>تحميل 4.5×6.5 فائق الدقة (PNG)</span>
                       </button>
 
                       <button
@@ -1636,7 +1797,7 @@ export default function CustomerPhotoStudio({
                         className="px-4 py-2.5 bg-slate-950 hover:bg-slate-800 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
                       >
                         <Printer className="w-4 h-4" />
-                        <span>طباعة كارت 10×15 (4 صور · 600 DPI)</span>
+                        <span>طباعة كارت 10×15 (4 صور + علامات قص)</span>
                       </button>
 
                       <button
@@ -1645,7 +1806,7 @@ export default function CustomerPhotoStudio({
                         className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
                       >
                         <Printer className="w-4 h-4" />
-                        <span>طباعة ورقة A4 (8 صور)</span>
+                        <span>طباعة ورقة A4 (8 صور + علامات قص)</span>
                       </button>
 
                       <button
@@ -1654,16 +1815,24 @@ export default function CustomerPhotoStudio({
                         className="px-3.5 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>تحميل كارت 4 صور</span>
+                        <span>تحميل كارت 4 صور (بعلامات القص)</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => void handleProcessPhoto(lastUsedProvider === "openai" ? "gemini" : "openai")}
-                        className="px-3.5 py-2.5 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-800 rounded-xl text-xs font-bold cursor-pointer mr-auto"
-                      >
-                        تجربة عبر {lastUsedProvider === "openai" ? `Gemini (${resolution})` : "OpenAI (HD)"}
-                      </button>
+                      {suitStyle !== "keep_original" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleProcessPhoto(
+                              suitProvider === "openai" ? "gemini" : "openai"
+                            )
+                          }
+                          className="px-3.5 py-2.5 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-800 rounded-xl text-xs font-bold cursor-pointer mr-auto"
+                        >
+                          {suitProvider === "openai"
+                            ? `تجربة البدلة عبر Gemini (${resolution}) + فينيش Artguru`
+                            : "تجربة البدلة عبر OpenAI + فينيش Artguru"}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1735,7 +1904,12 @@ export default function CustomerPhotoStudio({
                       {item.twoWordName}
                     </span>
                     <span className="block text-[10px] text-slate-400">
-                      {item.provider === "openai" ? "OpenAI" : "Gemini"} · {item.createdAt}
+                      {item.suitStyle === "keep_original"
+                        ? "Artguru"
+                        : item.provider === "openai"
+                          ? "Art+OpenAI"
+                          : "Art+Gemini"}{" "}
+                      · {item.createdAt}
                     </span>
                   </button>
                 ))}

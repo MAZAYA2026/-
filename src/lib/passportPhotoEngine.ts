@@ -1,7 +1,12 @@
 import { DetectedPortraitGeometry } from "./api";
 
-export const MASTER_W = 1600;
-export const MASTER_H = 2400;
+// Exact physical print proportions at 360 px/cm:
+// - Net portrait subject area: 4.5 cm x 5.5 cm -> 1620 x 1980 px (9:11)
+// - Outer card with 1.0 cm Arabic name strip: 4.5 cm x 6.5 cm -> 1620 x 2340 px (9:13)
+export const MASTER_W = 1620;
+export const MASTER_H = 1980;
+export const CARD_W = 1620;
+export const CARD_H = 2340;
 export const AI_WORK_W = 1024;
 export const AI_WORK_H = 1536;
 
@@ -52,6 +57,40 @@ export function loadImageElement(src: string): Promise<HTMLImageElement> {
     img.onerror = () => reject(new Error("تعذر تحميل الصورة للمعالجة."));
     img.src = src;
   });
+}
+
+/**
+ * Places a transparent cutout (e.g., from Artguru Remove Background) onto a pure studio white (#FFFFFF) canvas
+ * while preserving exact aspect ratio, ready to send to OpenAI/Gemini for attire-only suit dressing.
+ */
+export async function compositePortraitOnPureWhite(
+  sourceDataUrl: string,
+  targetW = MASTER_W,
+  targetH = MASTER_H,
+  asPng = false
+): Promise<string> {
+  const img = await loadImageElement(sourceDataUrl);
+  const canvas = document.createElement("canvas");
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return sourceDataUrl;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, targetW, targetH);
+
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  const scale = Math.min(targetW / srcW, targetH / srcH);
+  const drawW = Math.round(srcW * scale);
+  const drawH = Math.round(srcH * scale);
+  const dx = Math.round((targetW - drawW) / 2);
+  const dy = targetH - drawH; // Keep shoulders anchored cleanly at the bottom edge
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+
+  return asPng ? canvas.toDataURL("image/png") : canvas.toDataURL("image/jpeg", 0.96);
 }
 
 /**
@@ -177,13 +216,15 @@ export async function alignOriginalToPassportFrame(
     const rawFaceCenterX = (geometry.faceCenterX / 1000) * srcW;
 
     const headHeightPx = Math.max(srcH * 0.14, Math.min(srcH * 0.82, rawChin - rawHeadTop));
-    const desiredHeadFraction = Math.max(0.28, Math.min(0.68, 0.45 * options.zoomAdjust));
+    // Natural Egyptian studio portrait proportions inside 4.5 x 5.5 cm net area:
+    // Full subject presence (~44% head height, ~12% clean white headroom, broad shoulders filling 4.5 cm width)
+    const desiredHeadFraction = Math.max(0.26, Math.min(0.65, 0.44 * options.zoomAdjust));
 
     cropH = headHeightPx / desiredHeadFraction;
     cropW = cropH * targetRatio;
 
     cropX = rawFaceCenterX - cropW * 0.5 - options.offsetX * cropW;
-    cropY = rawHeadTop - cropH * 0.11 - options.offsetY * cropH;
+    cropY = rawHeadTop - cropH * 0.12 - options.offsetY * cropH;
   } else {
     const srcRatio = srcW / srcH;
     if (srcRatio > targetRatio) {
@@ -483,7 +524,27 @@ export async function applyProStudioFinish(
   baseCtx.imageSmoothingQuality = "high";
   baseCtx.fillStyle = "#ffffff";
   baseCtx.fillRect(0, 0, MASTER_W, MASTER_H);
-  baseCtx.drawImage(aiImg, 0, 0, MASTER_W, MASTER_H);
+
+  // Preserve exact 1:1 facial aspect ratio (zero stretching if AI returned 2:3 while master is 9:11)
+  const srcW = aiImg.naturalWidth || aiImg.width;
+  const srcH = aiImg.naturalHeight || aiImg.height;
+  const srcRatio = srcW / srcH;
+  const dstRatio = MASTER_W / MASTER_H;
+  if (Math.abs(srcRatio - dstRatio) < 0.035) {
+    baseCtx.drawImage(aiImg, 0, 0, MASTER_W, MASTER_H);
+  } else if (srcRatio < dstRatio) {
+    // Source is taller (e.g. 2:3 from OpenAI/Gemini): cover width cleanly, biased slightly toward top to keep full headroom
+    const drawW = MASTER_W;
+    const drawH = Math.round(MASTER_W / srcRatio);
+    const dy = Math.round((MASTER_H - drawH) * 0.28);
+    baseCtx.drawImage(aiImg, 0, dy, drawW, drawH);
+  } else {
+    // Source is wider: cover height cleanly centered horizontally
+    const drawH = MASTER_H;
+    const drawW = Math.round(MASTER_H * srcRatio);
+    const dx = Math.round((MASTER_W - drawW) / 2);
+    baseCtx.drawImage(aiImg, dx, 0, drawW, drawH);
+  }
 
   // Optional: Silky Feathered Original Face Restoration Blend (0% .. 100%)
   if (
@@ -594,8 +655,9 @@ export async function applyProStudioFinish(
 }
 
 /**
- * Composes an ultra-high-resolution 4x6 cm (1600x2400) passport card PNG
- * with the customer's crisp black two-word Arabic name cleanly rendered underneath in Cairo font.
+ * Composes an ultra-high-resolution 4.5 x 6.5 cm (1620 x 2340 px at 360 px/cm) passport card PNG:
+ * - Net subject photo area: exact 4.5 x 5.5 cm (1620 x 1980 px)
+ * - Bottom Arabic name strip: exact 4.5 x 1.0 cm (1620 x 360 px)
  */
 export async function composeHighResPassportCard(
   sourceDataUrl: string,
@@ -611,8 +673,8 @@ export async function composeHighResPassportCard(
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const cardW = MASTER_W;
-      const cardH = MASTER_H;
+      const cardW = CARD_W;
+      const cardH = CARD_H;
       const canvas = document.createElement("canvas");
       canvas.width = cardW;
       canvas.height = cardH;
@@ -628,35 +690,46 @@ export async function composeHighResPassportCard(
       ctx.fillRect(0, 0, cardW, cardH);
 
       const cleanCaption = showCaption ? captionText.trim() : "";
-      const captionStripH = cleanCaption ? 250 : 0;
+      // Exact 5.5 cm photo height (1980 px) + 1.0 cm bottom strip (360 px) = 6.5 cm outer frame (2340 px)
+      const captionStripH = cleanCaption ? cardH - MASTER_H : 0;
       const photoAreaH = cardH - captionStripH;
 
-      const targetRatio = cardW / photoAreaH;
-      const imgRatio = img.width / img.height;
-      let sx = 0;
-      let sy = 0;
-      let sw = img.width;
-      let sh = img.height;
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
 
-      if (imgRatio > targetRatio) {
-        sw = img.height * targetRatio;
-        sx = (img.width - sw) / 2;
+      if (cleanCaption) {
+        // Fill the entire 4.5 x 5.5 cm (1620 x 1980) subject area edge-to-edge without shrinking
+        const scale = Math.max(cardW / srcW, photoAreaH / srcH);
+        const drawW = Math.round(srcW * scale);
+        const drawH = Math.round(srcH * scale);
+        const dx = Math.round((cardW - drawW) / 2);
+        const dy = Math.round((photoAreaH - drawH) * 0.35);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, cardW, photoAreaH);
+        ctx.clip();
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+        ctx.restore();
       } else {
-        sh = img.width / targetRatio;
-        sy = Math.max(0, (img.height - sh) * 0.14);
+        // When caption is hidden, place the 4.5 x 5.5 cm portrait cleanly centered vertically inside the 4.5 x 6.5 cm frame
+        const scale = Math.min(cardW / srcW, cardH / srcH);
+        const drawW = Math.round(srcW * scale);
+        const drawH = Math.round(srcH * scale);
+        const dx = Math.round((cardW - drawW) / 2);
+        const dy = Math.round((cardH - drawH) / 2);
+        ctx.drawImage(img, dx, dy, drawW, drawH);
       }
-
-      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cardW, photoAreaH);
 
       if (cleanCaption) {
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, photoAreaH, cardW, captionStripH);
 
-        ctx.strokeStyle = "#e2e8f0";
+        // Subtle separator line between 4.5x5.5 cm photo and 1.0 cm name strip
+        ctx.strokeStyle = "#cbd5e1";
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(44, photoAreaH + 2);
-        ctx.lineTo(cardW - 44, photoAreaH + 2);
+        ctx.moveTo(48, photoAreaH + 2);
+        ctx.lineTo(cardW - 48, photoAreaH + 2);
         ctx.stroke();
 
         ctx.fillStyle = "#000000";
@@ -664,15 +737,15 @@ export async function composeHighResPassportCard(
         ctx.textBaseline = "middle";
         (ctx as any).direction = "rtl";
 
-        let fontSize = 108;
-        const maxWidth = cardW - 96;
-        while (fontSize > 48) {
+        let fontSize = 122;
+        const maxWidth = cardW - 104;
+        while (fontSize > 52) {
           ctx.font = `800 ${fontSize}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
           if (ctx.measureText(cleanCaption).width <= maxWidth) break;
           fontSize -= 4;
         }
 
-        ctx.fillText(cleanCaption, cardW / 2, photoAreaH + captionStripH / 2 + 4);
+        ctx.fillText(cleanCaption, cardW / 2, photoAreaH + captionStripH / 2 + 6);
       }
 
       resolve(canvas.toDataURL("image/png"));
@@ -683,9 +756,150 @@ export async function composeHighResPassportCard(
 }
 
 /**
- * Generates lab-grade printable sheet PNG of 4x6 cm photos:
- * - "10x15_4": 600 DPI (2362x3543 px) photo paper with 4 photos (each 945x1417 px!)
- * - "a4_8": 300 DPI (2480x3508 px) A4 paper with 8 photos (each 472x709 px)
+ * Draws crisp lab-grade cutting/crop guide marks with spotless white stapling margins above every photo:
+ * - Zero marks above any photo (no top outline, no top corner marks, no top paper-edge ticks).
+ * - Horizontal cut guide sits right along the exact bottom edge of the upper row photos so cutting
+ *   there trims the top photos cleanly and leaves a full clean white margin above every lower photo.
+ */
+function drawPrecisionCutGuides(
+  ctx: CanvasRenderingContext2D,
+  sheetW: number,
+  sheetH: number,
+  cols: number,
+  rows: number,
+  startX: number,
+  startY: number,
+  cellW: number,
+  cellH: number,
+  gapX: number,
+  gapY: number,
+  is600Dpi: boolean
+) {
+  const markLen = is600Dpi ? 52 : 26;
+  const markGap = is600Dpi ? 8 : 4;
+  const solidWidth = is600Dpi ? 3.5 : 2;
+  const dashWidth = is600Dpi ? 2.5 : 1.5;
+
+  // 1. Subtle dashed left, right, and bottom outline around each card (open top for clean white top space)
+  ctx.save();
+  ctx.strokeStyle = "#94a3b8";
+  ctx.lineWidth = dashWidth;
+  ctx.setLineDash(is600Dpi ? [14, 12] : [7, 6]);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const left = startX + c * (cellW + gapX);
+      const top = startY + r * (cellH + gapY);
+      const right = left + cellW;
+      const bottom = top + cellH;
+
+      ctx.beginPath();
+      ctx.moveTo(left, top);
+      ctx.lineTo(left, bottom);
+      ctx.lineTo(right, bottom);
+      ctx.lineTo(right, top);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // 2. Crisp dark bottom-corner crop marks only (never above any photo, and never protruding into the next row's top margin)
+  ctx.save();
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = solidWidth;
+  ctx.lineCap = "square";
+
+  for (let r = 0; r < rows; r++) {
+    const isLastRow = r === rows - 1;
+    for (let c = 0; c < cols; c++) {
+      const left = startX + c * (cellW + gapX);
+      const top = startY + r * (cellH + gapY);
+      const right = left + cellW;
+      const bottom = top + cellH;
+
+      const hLenLeft = Math.min(markLen, Math.max(12, (c === 0 ? left : gapX / 2) - markGap));
+      const hLenRight = Math.min(markLen, Math.max(12, (c === cols - 1 ? sheetW - right : gapX / 2) - markGap));
+      const vLenBottom = Math.min(markLen, Math.max(12, sheetH - bottom - markGap));
+
+      ctx.beginPath();
+      // Bottom-left horizontal tick
+      ctx.moveTo(left - markGap - hLenLeft, bottom);
+      ctx.lineTo(left - markGap, bottom);
+      // Bottom-right horizontal tick
+      ctx.moveTo(right + markGap, bottom);
+      ctx.lineTo(right + markGap + hLenRight, bottom);
+
+      // Downward vertical ticks only on the bottom row (waste margin below last row)
+      if (isLastRow) {
+        ctx.moveTo(left, bottom + markGap);
+        ctx.lineTo(left, bottom + markGap + vLenBottom);
+        ctx.moveTo(right, bottom + markGap);
+        ctx.lineTo(right, bottom + markGap + vLenBottom);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // 3. Paper-edge guillotine guide ticks: bottom edge only for vertical cuts, and bottom-of-row only for horizontal cuts
+  ctx.strokeStyle = "#334155";
+  ctx.lineWidth = is600Dpi ? 3 : 1.5;
+  const edgeTick = is600Dpi ? 44 : 22;
+
+  const verticalCuts: number[] = [];
+  for (let c = 0; c < cols; c++) {
+    const left = startX + c * (cellW + gapX);
+    verticalCuts.push(left, left + cellW);
+  }
+  const horizontalBottomCuts: number[] = [];
+  for (let r = 0; r < rows; r++) {
+    const top = startY + r * (cellH + gapY);
+    horizontalBottomCuts.push(top + cellH);
+  }
+
+  ctx.beginPath();
+  for (const vx of verticalCuts) {
+    // Bottom paper edge tick only (top paper edge stays spotless white for stapling margin)
+    ctx.moveTo(vx, sheetH);
+    ctx.lineTo(
+      vx,
+      sheetH - Math.min(edgeTick, Math.max(10, sheetH - (startY + rows * cellH + (rows - 1) * gapY) - markGap))
+    );
+  }
+  for (const hy of horizontalBottomCuts) {
+    // Left paper edge tick at bottom of each row
+    ctx.moveTo(0, hy);
+    ctx.lineTo(Math.min(edgeTick, Math.max(10, startX - markGap)), hy);
+    // Right paper edge tick at bottom of each row
+    ctx.moveTo(sheetW, hy);
+    ctx.lineTo(sheetW - Math.min(edgeTick, Math.max(10, sheetW - (startX + cols * cellW + (cols - 1) * gapX) - markGap)), hy);
+  }
+  ctx.stroke();
+
+  // 4. Divider guide lines:
+  //    - Vertical divider down the center gap between columns
+  //    - Horizontal cut line placed right along the exact bottom edge of the upper row photos
+  ctx.strokeStyle = "#475569";
+  ctx.lineWidth = is600Dpi ? 3 : 1.75;
+  ctx.setLineDash(is600Dpi ? [18, 14] : [10, 8]);
+  ctx.beginPath();
+  for (let c = 0; c < cols - 1; c++) {
+    const midX = Math.round(startX + (c + 1) * cellW + c * gapX + gapX / 2);
+    ctx.moveTo(midX, is600Dpi ? 24 : 12);
+    ctx.lineTo(midX, sheetH - (is600Dpi ? 24 : 12));
+  }
+  for (let r = 0; r < rows - 1; r++) {
+    const upperRowBottomY = Math.round(startY + (r + 1) * cellH + r * gapY);
+    ctx.moveTo(0, upperRowBottomY);
+    ctx.lineTo(sheetW, upperRowBottomY);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Generates lab-grade printable sheet PNG of exact 4.5 x 6.5 cm cards (subject 4.5 x 5.5 cm) with cutting guides:
+ * - "10x15_4": 600 DPI (2362x3543 px = 100x150 mm) photo paper with 4 cards (each exact 1063x1535 px = 45x65 mm!)
+ *   and identical 7.0 mm clean white top stapling margin above both upper and lower rows.
+ * - "a4_8": 300 DPI (2480x3508 px = 210x297 mm) A4 paper with 8 cards (each exact 531x768 px = 45x65 mm!)
  */
 export async function composeHighResPrintSheetPng(
   cardDataUrl: string,
@@ -697,17 +911,22 @@ export async function composeHighResPrintSheetPng(
       const is10x15 = layout === "10x15_4";
       const sheetW = is10x15 ? 2362 : 2480;
       const sheetH = is10x15 ? 3543 : 3508;
-      const cellW = is10x15 ? 945 : 472;
-      const cellH = is10x15 ? 1417 : 709;
+      // Exact 4.5 x 6.5 cm physical dimensions:
+      // 600 DPI (23.622 px/mm): 45mm = 1063px, 65mm = 1535px
+      // 300 DPI (11.811 px/mm): 45mm = 531px,  65mm = 768px
+      const cellW = is10x15 ? 1063 : 531;
+      const cellH = is10x15 ? 1535 : 768;
       const cols = is10x15 ? 2 : 4;
       const rows = 2;
-      const gapX = is10x15 ? 144 : 76;
-      const gapY = is10x15 ? 192 : 96;
+      // 10x15: 3mm outer L/R margins + 4mm center gap (71 + 1063 + 94 + 1063 + 71 = 2362 px)
+      //        7.0mm clean white top margin above Row 0 (165 px) + 7.0mm clean white top margin above Row 1 (gapY = 165 px)
+      //        + 6.0mm bottom trim margin (143 px): 165 + 1535 + 165 + 1535 + 143 = 3543 px
+      const gapX = is10x15 ? 94 : 71;
+      const gapY = is10x15 ? 165 : 94;
 
       const totalGridW = cols * cellW + (cols - 1) * gapX;
-      const totalGridH = rows * cellH + (rows - 1) * gapY;
       const startX = Math.round((sheetW - totalGridW) / 2);
-      const startY = is10x15 ? Math.round((sheetH - totalGridH) / 2) : 140;
+      const startY = is10x15 ? 165 : 142;
 
       const canvas = document.createElement("canvas");
       canvas.width = sheetW;
@@ -728,15 +947,23 @@ export async function composeHighResPrintSheetPng(
           const x = startX + c * (cellW + gapX);
           const y = startY + r * (cellH + gapY);
           ctx.drawImage(img, x, y, cellW, cellH);
-
-          ctx.save();
-          ctx.strokeStyle = "#94a3b8";
-          ctx.lineWidth = is10x15 ? 3 : 2;
-          ctx.setLineDash(is10x15 ? [14, 14] : [8, 8]);
-          ctx.strokeRect(x - 1, y - 1, cellW + 2, cellH + 2);
-          ctx.restore();
         }
       }
+
+      drawPrecisionCutGuides(
+        ctx,
+        sheetW,
+        sheetH,
+        cols,
+        rows,
+        startX,
+        startY,
+        cellW,
+        cellH,
+        gapX,
+        gapY,
+        is10x15
+      );
 
       resolve(canvas.toDataURL("image/png"));
     };

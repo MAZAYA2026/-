@@ -3655,12 +3655,271 @@ Guidelines:
   });
 });
 
+const ARTGURU_BASE = "https://api.artguru.ai";
+const ARTGURU_SAFE_TASK_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const ARTGURU_ALLOWED_BUSINESS_TYPES = new Set([
+  "ENHANCE",
+  "UNBLUR",
+  "UPSCALE",
+  "REMOVE_BACKGROUND",
+]);
+const ARTGURU_ALLOWED_STEP_TAGS = new Set([
+  "enhance:portrait",
+  "unblur:portrait",
+  "upscale:4k:portrait",
+  "remove-bg",
+]);
+
+function isSafeExternalHttpsImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host.includes(":") ||
+      /^\d{1,3}(\.\d{1,3}){3}$/.test(host)
+    ) {
+      return false;
+    }
+    return host.includes(".");
+  } catch {
+    return false;
+  }
+}
+
+function mapArtguruHttpError(status: number, json: any, contextLabel: string): string {
+  const msg = String(json?.message || json?.msg || json?.error || "").trim();
+  const msgLower = msg.toLowerCase();
+  const bizCode = typeof json?.code === "number" ? json.code : undefined;
+  if (
+    status === 401 ||
+    status === 403 ||
+    bizCode === -1 ||
+    msgLower.includes("api key") ||
+    msgLower.includes("api-key") ||
+    msgLower.includes("unauthorized")
+  ) {
+    return "مفتاح Artguru API غير صالح أو غير مفعّل، يرجى مراجعة ARTGURU_API_KEY في الإعدادات (Settings > Secrets).";
+  }
+  if (
+    status === 402 ||
+    msgLower.includes("credit") ||
+    msgLower.includes("balance") ||
+    msgLower.includes("quota") ||
+    msgLower.includes("insufficient")
+  ) {
+    return "رصيد النقاط (Credits) في حساب Artguru API غير كافٍ حالياً. يرجى شحن الرصيد أو التبديل مؤقتاً إلى Gemini / OpenAI.";
+  }
+  if (
+    status === 429 ||
+    bizCode === -1000 ||
+    msgLower.includes("rate limit") ||
+    msgLower.includes("too many") ||
+    msgLower.includes("temporarily unavailable")
+  ) {
+    return "خادم Artguru مشغول مؤقتاً أو تم بلوغ الحد الأقصى للطلبات المتزامنة، يرجى الانتظار ثوانٍ وإعادة المحاولة.";
+  }
+  const codeHint = bizCode !== undefined ? `code=${bizCode}` : `HTTP ${status}`;
+  return `تعذر تنفيذ ${contextLabel} عبر Artguru حالياً (${codeHint}${msg ? `: ${msg.slice(0, 120)}` : ""}).`;
+}
+
+async function downloadSafeArtguruImageAsDataUrl(initialUrl: string): Promise<string> {
+  let targetUrl = initialUrl;
+  let imgResp: Response | null = null;
+  for (let hop = 0; hop < 3; hop++) {
+    if (!isSafeExternalHttpsImageUrl(targetUrl)) {
+      throw new Error("رابط الصورة الناتجة من Artguru غير صالح للأمان.");
+    }
+    const dlController = new AbortController();
+    const dlTimeout = setTimeout(() => dlController.abort(), 30000);
+    let resp: Response;
+    try {
+      resp = await fetch(targetUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: dlController.signal,
+      });
+    } finally {
+      clearTimeout(dlTimeout);
+    }
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get("location");
+      if (!loc) {
+        throw new Error("رابط إعادة التوجيه للصورة من Artguru غير مكتمل.");
+      }
+      targetUrl = new URL(loc, targetUrl).toString();
+      continue;
+    }
+    imgResp = resp;
+    break;
+  }
+
+  if (!imgResp) {
+    throw new Error("تجاوز تنزيل الصورة من Artguru الحد الأقصى لإعادة التوجيه.");
+  }
+  if (!imgResp.ok) {
+    throw new Error(`تعذر تنزيل الصورة المعالجة من خادم Artguru (HTTP ${imgResp.status}).`);
+  }
+
+  const fetchedMimeRaw = (imgResp.headers.get("content-type") || "image/png").split(";")[0].trim().toLowerCase();
+  if (!fetchedMimeRaw.startsWith("image/")) {
+    throw new Error("الاستجابة المستلمة من رابط نتيجة Artguru ليست ملف صورة صالحاً.");
+  }
+
+  const arrBuf = await imgResp.arrayBuffer();
+  if (arrBuf.byteLength === 0 || arrBuf.byteLength > 18 * 1024 * 1024) {
+    throw new Error("حجم الصورة المستلمة من Artguru غير مناسب للمعالجة.");
+  }
+
+  return `data:${fetchedMimeRaw};base64,${Buffer.from(arrBuf).toString("base64")}`;
+}
+
+async function uploadBufferToArtguru(
+  key: string,
+  buf: Buffer,
+  imgMime: string,
+  ext: string
+): Promise<string> {
+  let lastErr: Error | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    try {
+      const formData = new FormData();
+      const blob = new Blob([buf], { type: imgMime });
+      // Official Artguru OpenAPI /api/v1/image/upload requires multipart field name "image"
+      formData.append("image", blob, `portrait.${ext}`);
+
+      const resp = await fetch(`${ARTGURU_BASE}/api/v1/image/upload`, {
+        method: "POST",
+        headers: {
+          "x-api-key": key,
+        },
+        body: formData,
+        signal: controller.signal,
+      });
+
+      const json: any = await resp.json().catch(() => ({}));
+      const uploadedUrl =
+        json?.data?.imageUrl ||
+        json?.data?.url ||
+        json?.data?.image ||
+        json?.data?.fileUrl ||
+        (typeof json?.data === "string" ? json.data : "") ||
+        json?.imageUrl ||
+        json?.url ||
+        "";
+
+      if (resp.ok && json?.code === 0 && uploadedUrl && typeof uploadedUrl === "string") {
+        return uploadedUrl.trim();
+      }
+      if (resp.ok && uploadedUrl && typeof uploadedUrl === "string" && (json?.code === undefined || json?.code === 200)) {
+        return uploadedUrl.trim();
+      }
+
+      console.warn(
+        `[PhotoStudio][Artguru] upload failed attempt=${attempt + 1} status=${resp.status} requestId=${json?.requestId || ""} code=${json?.code ?? ""} msg=${json?.message || json?.msg || ""}`
+      );
+      lastErr = new Error(mapArtguruHttpError(resp.status, json, "رفع الصورة"));
+
+      const isRetryable = resp.status === 429 || resp.status === 503 || json?.code === -1000;
+      if (isRetryable && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+  throw lastErr || new Error("تعذر رفع الصورة إلى خادم Artguru.");
+}
+
+async function submitArtguruTaskOnce(
+  key: string,
+  endpointPath:
+    | "/api/v1/enhance/generate"
+    | "/api/v1/unblur/generate"
+    | "/api/v1/upscale/generate"
+    | "/api/v1/background/remove/generate",
+  sourceImageUrl: string,
+  stepLabel: string
+): Promise<{ taskId: string; businessType: string; rank?: number; waitTime?: number; directUrl?: string }> {
+  const payload: Record<string, any> = { image: sourceImageUrl };
+  if (endpointPath === "/api/v1/enhance/generate" || endpointPath === "/api/v1/unblur/generate") {
+    payload.mode = "portrait";
+  } else if (endpointPath === "/api/v1/upscale/generate") {
+    payload.mode = "portrait";
+    payload.resolution = "4k";
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
+    let resp: Response;
+    let json: any = {};
+    try {
+      resp = await fetch(`${ARTGURU_BASE}${endpointPath}`, {
+        method: "POST",
+        headers: {
+          "x-api-key": key,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      json = await resp.json().catch(() => ({}));
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    const taskId = String(json?.data?.taskId || json?.taskId || "").trim();
+    const businessType = String(json?.data?.businessType || json?.businessType || "").trim().toUpperCase();
+    const directUrl = String(json?.data?.generateUrl || json?.generateUrl || "").trim();
+
+    if (resp.ok && (json?.code === 0 || json?.code === 200 || json?.code === undefined)) {
+      if (directUrl && isSafeExternalHttpsImageUrl(directUrl)) {
+        return { taskId: taskId || "direct", businessType: businessType || "ENHANCE", directUrl };
+      }
+      if (taskId && ARTGURU_SAFE_TASK_ID_RE.test(taskId) && ARTGURU_ALLOWED_BUSINESS_TYPES.has(businessType)) {
+        return {
+          taskId,
+          businessType,
+          rank: typeof json?.data?.asyncTaskQueueVO?.rank === "number" ? json.data.asyncTaskQueueVO.rank : undefined,
+          waitTime:
+            typeof json?.data?.asyncTaskQueueVO?.waitTime === "number" ? json.data.asyncTaskQueueVO.waitTime : undefined,
+        };
+      }
+    }
+
+    console.warn(
+      `[PhotoStudio][Artguru] submit ${endpointPath} failed attempt=${attempt + 1} status=${resp.status} requestId=${json?.requestId || ""} code=${json?.code ?? ""} msg=${json?.message || json?.msg || ""}`
+    );
+    const isRetryable = resp.status === 429 || resp.status === 503 || json?.code === -1000;
+    if (isRetryable && attempt === 0) {
+      await new Promise((r) => setTimeout(r, 1500));
+      continue;
+    }
+    throw new Error(mapArtguruHttpError(resp.status, json, stepLabel));
+  }
+
+  throw new Error(`تعذر إرسال مهمة ${stepLabel} إلى Artguru.`);
+}
+
 app.post("/api/photo/enhance-passport", async (req, res) => {
   const startedAt = Date.now();
   const {
     image,
     mask,
     preferredProvider,
+    openAiModel,
+    artguruMode = "enhance",
     resolution = "2K",
     whiteBackground = true,
     enhanceLighting = true,
@@ -3670,6 +3929,7 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
     suitStyle = "mens_suit_tie",
     allowFallback = true,
     faceLockMode = true,
+    attireOnlyMode = false,
   } = req.body || {};
 
   if (!image || typeof image !== "string" || !image.trim()) {
@@ -3685,106 +3945,261 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
   const parsedMask = typeof mask === "string" && mask.trim() ? parseIncomingDataUrl(mask) : null;
   const maskBuffer = parsedMask && parsedMask.mimeType === "image/png" ? Buffer.from(parsedMask.base64Data, "base64") : null;
 
+  const artguruApiKey = (process.env.ARTGURU_API_KEY || "").trim();
   const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+  const requestedOpenAiModel = typeof openAiModel === "string" && openAiModel.trim() ? openAiModel.trim() : "";
   const envOpenAiImageModel = (process.env.OPENAI_IMAGE_MODEL || "").trim();
-  const preferGemini = preferredProvider === "gemini";
+  const resolvedProvider: "artguru" | "openai" | "gemini" =
+    preferredProvider === "artguru"
+      ? "artguru"
+      : preferredProvider === "gemini"
+        ? "gemini"
+        : "openai";
+  const resolvedArtguruMode: "enhance" | "unblur" | "upscale" =
+    artguruMode === "unblur" ? "unblur" : artguruMode === "upscale" ? "upscale" : "enhance";
   const targetGeminiSize: "2K" | "4K" = resolution === "4K" ? "4K" : "2K";
 
-  if (!openAiKey && !photoGeminiAi) {
+  if (!artguruApiKey && !openAiKey && !photoGeminiAi) {
     return res.status(503).json({
-      error: "تعديل الصور يتطلب تفعيل مفتاح OPENAI_API_KEY أو GEMINI_API_KEY في إعدادات الخادم (Settings > Secrets).",
+      error: "تعديل الصور يتطلب تفعيل مفتاح ARTGURU_API_KEY أو OPENAI_API_KEY أو GEMINI_API_KEY في إعدادات الخادم (Settings > Secrets).",
     });
   }
 
-  const instructions: string[] = [
-    "Act as a master commercial portrait studio photographer and high-end photo retoucher. Transform this portrait into an ultra-sharp, print-ready official Egyptian 4x6 cm passport photograph (2:3 vertical aspect ratio), as if photographed on a full-frame professional camera with an 85mm f/4 studio portrait lens.",
-    "STRICT BIOMETRIC IDENTITY PRESERVATION: Preserve the person's EXACT biometric facial geometry — exact eye shape, eye spacing, gaze, eyelids, eyebrows, nose bridge and width, lip shape, cheekbones, jawline, ears, facial hair pattern, hairline/hairstyle, hijab/headscarf (if worn), glasses (if worn, removing only harsh glare), natural expression, and exact age. Do NOT reshape, feminize/masculinize, rejuvenate, or alter any facial proportion.",
-  ];
+  const instructions: string[] = [];
 
-  if (faceLockMode) {
+  if (attireOnlyMode && suitStyle !== "keep_original") {
+    // Dedicated strict ATTIRE-ONLY mode: background removal & final HD enhancement are handled by Artguru
     instructions.push(
-      "STRICT ZERO-SHIFT REGISTRATION: The portrait is ALREADY pre-framed and centered to exact 4x6 passport proportions. Keep the head, face, eyes, and neck in the EXACT same pixel coordinates and scale as the input image without shifting, zooming, tilting, or reframing."
+      "STRICT ATTIRE-ONLY PHOTO EDITING TASK: The input portrait ALREADY has its final pure solid white (#FFFFFF) background and exact framing. Your ONLY job is to change the clothing below the neck/collar/hijab line."
     );
-  } else if (centerFraming) {
     instructions.push(
-      "FRAMING & ALIGNMENT: Center the head and upper shoulders symmetrically straight-on facing the camera, eyes level and horizontal, proper headroom above the head, framed strictly in official 4x6 passport head-and-shoulders proportions."
+      "ABSOLUTE ZERO-TOUCH FACE, HEAD & BACKGROUND LOCK: Do NOT alter, retouch, smooth, re-render, brighten, reshape, zoom, crop, or modify ANY pixel of the person's face, eyes, gaze, eyebrows, nose, lips, skin pores, facial expression, age, hair, ears, glasses, or hijab/headscarf. Keep the head and face 100% IDENTICAL to the original input photo. Keep the pure solid white (#FFFFFF) background and exact head-to-frame scale completely untouched."
     );
-  }
-
-  if (whiteBackground) {
+    if (suitStyle === "mens_suit_tie") {
+      instructions.push(
+        "CLOTHING CHANGE ONLY: Seamlessly dress ONLY the torso and shoulders below the neck/collar line in a crisp, tailored classic dark navy-blue or charcoal wool men's formal business suit jacket, crisp white collared dress shirt, and a neat dark formal necktie, fitting naturally onto the person's exact existing neck and shoulder posture."
+      );
+    } else if (suitStyle === "mens_suit_open") {
+      instructions.push(
+        "CLOTHING CHANGE ONLY: Seamlessly dress ONLY the torso and shoulders below the neck/collar line in a crisp, tailored classic dark formal men's suit jacket over a clean white collared dress shirt (neatly open top collar, no tie), fitting naturally onto the person's exact existing neck and shoulder posture."
+      );
+    } else if (suitStyle === "womens_blazer") {
+      instructions.push(
+        "CLOTHING CHANGE ONLY: Seamlessly dress ONLY the shoulders and upper torso below the neck/hijab line in a modest, tailored dark navy or black formal women's blazer over a neat white blouse/top, keeping any existing hijab/headscarf completely untouched and naturally draped over the blazer."
+      );
+    }
     instructions.push(
-      "BACKGROUND: Replace the entire background cleanly right up to the finest hair strands and shoulder edges with a solid, uniform pure studio white (#FFFFFF) background — zero gradients, zero gray cast, zero halo edges, and zero cast shadows."
-    );
-  }
-
-  if (enhanceLighting) {
-    instructions.push(
-      "STUDIO LIGHTING: Re-balance the portrait with soft, even, flattering dual-softbox commercial studio lighting across both sides of the face and neck, correcting dim exposure, removing harsh directional shadows and yellow/green color casts, and adding crisp natural catchlights in the eyes."
-    );
-  }
-
-  if (skinRetouch) {
-    instructions.push(
-      "PROFESSIONAL SKIN RETOUCHING (FREQUENCY SEPARATION STYLE): Gently even out blotchy skin tones, soften harsh under-eye shadows, reduce oily forehead/nose shine and temporary minor blemishes, and give the skin a healthy, clean, vibrant studio complexion — while strictly preserving authentic natural skin pores, micro-texture, moles, and facial lines (NEVER waxy, airbrushed, or plastic)."
-    );
-  }
-
-  if (detailSharpening) {
-    instructions.push(
-      "OPTICAL DETAIL & PRINT SHARPNESS: Enhance high-resolution photographic micro-detail and optical crispness across the irises, eyelashes, eyebrows, individual hair strands, facial hair, and woven suit fabric, removing digital camera noise and compression blur for razor-sharp 600 DPI lab printing."
-    );
-  }
-
-  if (suitStyle === "mens_suit_tie") {
-    instructions.push(
-      "ATTIRE: Seamlessly replace ONLY the clothing below the neck/collar line with a crisp, tailored classic dark navy-blue or charcoal wool men's formal business suit jacket, crisp white collared dress shirt, and a neat dark formal necktie, fitting naturally onto the person's exact neck and shoulder posture."
-    );
-  } else if (suitStyle === "mens_suit_open") {
-    instructions.push(
-      "ATTIRE: Seamlessly replace ONLY the clothing below the neck/collar line with a crisp, tailored classic dark formal men's suit jacket over a clean white collared dress shirt (neatly open top collar, no tie), fitting naturally onto the person's exact neck and shoulders."
-    );
-  } else if (suitStyle === "womens_blazer") {
-    instructions.push(
-      "ATTIRE: Seamlessly replace ONLY the clothing below the neck/hijab with a modest, tailored dark navy or black formal women's blazer over a neat white blouse/top, keeping any existing hijab/headscarf completely intact and naturally draped."
+      "STRICT OUTPUT RULE: Do NOT add any text, letters, names, borders, frames, shadows on the white background, or watermarks. Output ONLY the edited borderless portrait with the exact untouched face and pure #FFFFFF background."
     );
   } else {
     instructions.push(
-      "ATTIRE: Keep the person's original clothing intact and neat, only cleaning the background to pure white and improving studio lighting, color balance, and fabric sharpness."
+      "Act as a master commercial portrait studio photographer and high-end photo retoucher. Transform this portrait into an ultra-sharp, print-ready official Egyptian passport photograph, as if photographed on a full-frame professional camera with an 85mm f/4 studio portrait lens.",
+      "STRICT BIOMETRIC IDENTITY PRESERVATION: Preserve the person's EXACT biometric facial geometry — exact eye shape, eye spacing, gaze, eyelids, eyebrows, nose bridge and width, lip shape, cheekbones, jawline, ears, facial hair pattern, hairline/hairstyle, hijab/headscarf (if worn), glasses (if worn, removing only harsh glare), natural expression, and exact age. Do NOT reshape, feminize/masculinize, rejuvenate, or alter any facial proportion."
+    );
+
+    if (faceLockMode) {
+      instructions.push(
+        "OFFICIAL PASSPORT FRAMING & HEADROOM (CRITICAL — DO NOT ZOOM IN): Keep the exact scale and generous framing of the pre-framed portrait. Do NOT zoom in closely on the face or crop tight to the top of the head. Leave a clean 12% to 15% margin of pure white space above the top of the hair/hijab, keep the full head (top of head to chin) at roughly 44% to 48% of total image height, and clearly show the full neck, upper chest, and BOTH shoulders symmetrically centered."
+      );
+    } else if (centerFraming) {
+      instructions.push(
+        "OFFICIAL PASSPORT FRAMING & HEADROOM (CRITICAL — DO NOT ZOOM IN): Center the head and upper shoulders symmetrically straight-on facing the camera, eyes level and horizontal. Leave a clean 12% to 15% pure white headroom margin above the top of the hair/hijab, keep head height (top of head to chin) at roughly 44% to 48% of image height, and clearly show both shoulders."
+      );
+    }
+
+    if (whiteBackground) {
+      instructions.push(
+        "BACKGROUND: Replace the entire background cleanly right up to the finest hair strands and shoulder edges with a solid, uniform pure studio white (#FFFFFF) background — zero gradients, zero gray cast, zero halo edges, and zero cast shadows."
+      );
+    }
+
+    if (enhanceLighting) {
+      instructions.push(
+        "STUDIO LIGHTING: Re-balance the portrait with soft, even, flattering dual-softbox commercial studio lighting across both sides of the face and neck, correcting dim exposure, removing harsh directional shadows and yellow/green color casts, and adding crisp natural catchlights in the eyes."
+      );
+    }
+
+    if (skinRetouch) {
+      instructions.push(
+        "PROFESSIONAL SKIN RETOUCHING (FREQUENCY SEPARATION STYLE): Gently even out blotchy skin tones, soften harsh under-eye shadows, reduce oily forehead/nose shine and temporary minor blemishes, and give the skin a healthy, clean, vibrant studio complexion — while strictly preserving authentic natural skin pores, micro-texture, moles, and facial lines (NEVER waxy, airbrushed, or plastic)."
+      );
+    }
+
+    if (detailSharpening) {
+      instructions.push(
+        "OPTICAL DETAIL & PRINT SHARPNESS: Enhance high-resolution photographic micro-detail and optical crispness across the irises, eyelashes, eyebrows, individual hair strands, facial hair, and woven suit fabric, removing digital camera noise and compression blur for razor-sharp 600 DPI lab printing."
+      );
+    }
+
+    if (suitStyle === "mens_suit_tie") {
+      instructions.push(
+        "ATTIRE: Seamlessly replace ONLY the clothing below the neck/collar line with a crisp, tailored classic dark navy-blue or charcoal wool men's formal business suit jacket, crisp white collared dress shirt, and a neat dark formal necktie, fitting naturally onto the person's exact neck and shoulder posture."
+      );
+    } else if (suitStyle === "mens_suit_open") {
+      instructions.push(
+        "ATTIRE: Seamlessly replace ONLY the clothing below the neck/collar line with a crisp, tailored classic dark formal men's suit jacket over a clean white collared dress shirt (neatly open top collar, no tie), fitting naturally onto the person's exact neck and shoulders."
+      );
+    } else if (suitStyle === "womens_blazer") {
+      instructions.push(
+        "ATTIRE: Seamlessly replace ONLY the clothing below the neck/hijab with a modest, tailored dark navy or black formal women's blazer over a neat white blouse/top, keeping any existing hijab/headscarf completely intact and naturally draped."
+      );
+    } else {
+      instructions.push(
+        "ATTIRE: Keep the person's original clothing intact and neat, only cleaning the background to pure white and improving studio lighting, color balance, and fabric sharpness."
+      );
+    }
+
+    instructions.push(
+      "STRICT OUTPUT RULE: Do NOT add any text, letters, names, borders, frames, watermarks, or logos anywhere on the photo. Output only the clean borderless ultra-high-resolution passport portrait."
     );
   }
-
-  instructions.push(
-    "STRICT OUTPUT RULE: Do NOT add any text, letters, names, borders, frames, watermarks, or logos anywhere on the photo. Output only the clean borderless ultra-high-resolution passport portrait."
-  );
 
   const editPrompt = instructions.join("\n");
   const imageBuffer = Buffer.from(base64Data, "base64");
   const fileExt = mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
 
   let outputDataUrl = "";
-  let usedProvider: "openai" | "gemini" = preferGemini ? "gemini" : "openai";
+  let usedProvider: "artguru" | "openai" | "gemini" = resolvedProvider;
   let usedModel = "";
   let usedMask = false;
+  let artguruError = "";
   let openAiError = "";
   let geminiError = "";
 
+  const runArtguruEdit = async () => {
+    if (outputDataUrl) return;
+    if (!artguruApiKey) {
+      artguruError =
+        "مفتاح Artguru API غير مضاف بعد. يرجى إضافة ARTGURU_API_KEY في إعدادات الأسرار (Settings > Secrets) أو اختيار OpenAI / Gemini.";
+      return;
+    }
+
+    const submitAndPoll = async (
+      endpointPath:
+        | "/api/v1/enhance/generate"
+        | "/api/v1/unblur/generate"
+        | "/api/v1/upscale/generate"
+        | "/api/v1/background/remove/generate",
+      sourceImageUrl: string,
+      stepLabel: string
+    ): Promise<string> => {
+      const submitted = await submitArtguruTaskOnce(artguruApiKey, endpointPath, sourceImageUrl, stepLabel);
+      if (submitted.directUrl) return submitted.directUrl;
+
+      const pollUrl = `${ARTGURU_BASE}/api/v1/tasks/${encodeURIComponent(submitted.businessType)}/${encodeURIComponent(submitted.taskId)}`;
+      const pollDeadline = Date.now() + 75000;
+
+      while (Date.now() < pollDeadline) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
+        let pollResp: Response;
+        let pollJson: any = {};
+        try {
+          pollResp = await fetch(pollUrl, {
+            method: "GET",
+            headers: { "x-api-key": artguruApiKey },
+            signal: controller.signal,
+          });
+          pollJson = await pollResp.json().catch(() => ({}));
+        } finally {
+          clearTimeout(timeoutId);
+        }
+
+        if (!pollResp.ok) {
+          if (pollResp.status === 429 || pollResp.status >= 500) continue;
+          throw new Error(mapArtguruHttpError(pollResp.status, pollJson, stepLabel));
+        }
+
+        const taskData = pollJson?.data || pollJson || {};
+        const status = String(taskData?.status || "").toUpperCase();
+
+        if (status === "SUCCESS" || status === "SUCCEEDED" || status === "COMPLETED") {
+          const genUrl = String(taskData?.generateUrl || taskData?.url || taskData?.resultUrl || "").trim();
+          if (!genUrl) {
+            throw new Error(`اكتملت عملية ${stepLabel} عبر Artguru بدون رابط للصورة الناتجة.`);
+          }
+          return genUrl;
+        }
+        if (status === "FAIL" || status === "FAILED" || status === "ERROR" || status === "OTHER") {
+          const reason = String(taskData?.errorMessage || taskData?.message || pollJson?.message || "").trim();
+          throw new Error(
+            `تعذر إتمام ${stepLabel} عبر Artguru (${status}${reason ? `: ${reason.slice(0, 100)}` : ""}).`
+          );
+        }
+      }
+
+      throw new Error(`استغرقت معالجة ${stepLabel} عبر Artguru وقتاً أطول من المعتاد، يرجى إعادة المحاولة.`);
+    };
+
+    try {
+      let currentImageUrl = await uploadBufferToArtguru(artguruApiKey, imageBuffer, mimeType, fileExt);
+      const executedSteps: string[] = [];
+
+      const shouldRunQualityStage = Boolean(
+        enhanceLighting || skinRetouch || detailSharpening || !whiteBackground
+      );
+
+      if (shouldRunQualityStage) {
+        if (resolvedArtguruMode === "unblur") {
+          currentImageUrl = await submitAndPoll("/api/v1/unblur/generate", currentImageUrl, "إزالة الضبابية (Unblur)");
+          executedSteps.push("unblur:portrait");
+        } else if (resolvedArtguruMode === "upscale") {
+          currentImageUrl = await submitAndPoll("/api/v1/upscale/generate", currentImageUrl, "تكبير الدقة 4K (Upscale)");
+          executedSteps.push("upscale:4k:portrait");
+        } else {
+          currentImageUrl = await submitAndPoll("/api/v1/enhance/generate", currentImageUrl, "تحسين البورتريه HD");
+          executedSteps.push("enhance:portrait");
+        }
+      }
+
+      if (whiteBackground) {
+        currentImageUrl = await submitAndPoll("/api/v1/background/remove/generate", currentImageUrl, "عزل الخلفية البيضاء");
+        executedSteps.push("remove-bg");
+      }
+
+      outputDataUrl = await downloadSafeArtguruImageAsDataUrl(currentImageUrl);
+      usedProvider = "artguru";
+      usedModel = `artguru (${executedSteps.join(" + ")})`;
+      usedMask = false;
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        artguruError = "انتهت مهلة الاتصال بخدمة Artguru API، يرجى إعادة المحاولة.";
+      } else {
+        artguruError = err?.message || "تعذر معالجة الصورة عبر Artguru حالياً.";
+      }
+    }
+  };
+
   const runOpenAiEdit = async () => {
     if (!openAiKey || outputDataUrl) return;
-    // Prioritize GA gpt-image-1 first so OpenAI /v1/images/edits succeeds on the first try without invalid_value errors
+    // Prioritize gpt-image-2.6-sunburst as requested, with automatic fallback to gpt-image-1.5 / gpt-image-1
     const candidateModels = Array.from(
-      new Set([envOpenAiImageModel, "gpt-image-1", "gpt-image-1.5", "gpt-image-1-mini"].filter(Boolean))
+      new Set(
+        [
+          requestedOpenAiModel,
+          envOpenAiImageModel,
+          "gpt-image-2.6-sunburst",
+          "gpt-image-1.5",
+          "gpt-image-1",
+          "gpt-image-1-mini",
+        ].filter(Boolean)
+      )
     );
 
     let hadAccessError = false;
 
     for (const modelName of candidateModels) {
+      const isGptImage2 = modelName.startsWith("gpt-image-2");
+
       const attemptCall = async (opts: {
         includeInputFidelity: boolean;
+        includeComplexity: boolean;
         includeMask: boolean;
         includeOutputFormat: boolean;
       }) => {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 85000);
+        const timeoutId = setTimeout(() => controller.abort(), 90000);
         try {
           const formData = new FormData();
           formData.append("model", modelName);
@@ -3794,7 +4209,11 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
           if (opts.includeOutputFormat) {
             formData.append("output_format", "png");
           }
-          if (opts.includeInputFidelity && !modelName.includes("mini")) {
+          if (opts.includeComplexity && isGptImage2) {
+            formData.append("complexity", "high");
+          }
+          // gpt-image-2* models omit input_fidelity; gpt-image-1 / 1.5 support input_fidelity="high"
+          if (opts.includeInputFidelity && !isGptImage2 && !modelName.includes("mini")) {
             formData.append("input_fidelity", "high");
           }
           const blob = new Blob([imageBuffer], { type: mimeType });
@@ -3824,25 +4243,28 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
 
       try {
         const callOpts = {
-          includeInputFidelity: true,
+          includeInputFidelity: !isGptImage2,
+          includeComplexity: isGptImage2,
           includeMask: Boolean(maskBuffer && mimeType === "image/png"),
           includeOutputFormat: true,
         };
 
         let { response, json, sentMask } = await attemptCall(callOpts);
 
-        // Automatically strip any optional parameter rejected with HTTP 400 (e.g. input_fidelity, mask, output_format)
-        for (let retryIdx = 0; retryIdx < 3 && !response.ok && response.status === 400; retryIdx++) {
+        // Automatically strip any optional parameter rejected with HTTP 400
+        for (let retryIdx = 0; retryIdx < 4 && !response.ok && response.status === 400; retryIdx++) {
           const errParam = String(json?.error?.param || "").toLowerCase();
           const msgLower = String(json?.error?.message || "").toLowerCase();
 
-          // If OpenAI rejects the model name itself (invalid_value on model), move immediately to the next candidate model
           if (errParam === "model" || (msgLower.includes("model") && msgLower.includes(modelName.toLowerCase()))) {
             break;
           }
 
           let changed = false;
-          if (callOpts.includeInputFidelity && (errParam === "input_fidelity" || msgLower.includes("input_fidelity"))) {
+          if (callOpts.includeComplexity && (errParam === "complexity" || msgLower.includes("complexity"))) {
+            callOpts.includeComplexity = false;
+            changed = true;
+          } else if (callOpts.includeInputFidelity && (errParam === "input_fidelity" || msgLower.includes("input_fidelity"))) {
             callOpts.includeInputFidelity = false;
             changed = true;
           } else if (
@@ -3854,8 +4276,8 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
           } else if (callOpts.includeOutputFormat && (errParam === "output_format" || msgLower.includes("output_format"))) {
             callOpts.includeOutputFormat = false;
             changed = true;
-          } else if (callOpts.includeMask || callOpts.includeInputFidelity || callOpts.includeOutputFormat) {
-            // Last-resort clean call with only core GA parameters
+          } else if (callOpts.includeComplexity || callOpts.includeMask || callOpts.includeInputFidelity || callOpts.includeOutputFormat) {
+            callOpts.includeComplexity = false;
             callOpts.includeMask = false;
             callOpts.includeInputFidelity = false;
             callOpts.includeOutputFormat = false;
@@ -3932,24 +4354,25 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
 
     if (!outputDataUrl && !openAiError && hadAccessError) {
       openAiError =
-        "حساب OpenAI الحالي لا يملك صلاحية الوصول لموديل تعديل الصور (gpt-image-1). يرجى تفعيله في لوحة OpenAI أو التبديل إلى Gemini.";
+        "حساب OpenAI الحالي لا يملك صلاحية الوصول لموديل تعديل الصور (gpt-image-2.6-sunburst / gpt-image-1). يرجى تفعيله في لوحة OpenAI أو التبديل إلى Gemini.";
     }
   };
 
   const runGeminiEdit = async () => {
     if (!photoGeminiAi || outputDataUrl) return;
 
-    // Prioritize high-resolution 2K / 4K model (gemini-nano-banana-3), falling back cleanly to 2K or gemini-3.1-flash-lite-image if needed
+    // Match 4.5x5.5 cm portrait proportions closely (3:4 in attire-only mode, 2:3 otherwise)
+    const geminiAspect = attireOnlyMode ? "3:4" : "2:3";
     const geminiCandidates: { model: string; imageConfig: { aspectRatio: string; imageSize?: string }; timeoutMs: number }[] =
       targetGeminiSize === "4K"
         ? [
-            { model: "gemini-nano-banana-3", imageConfig: { aspectRatio: "2:3", imageSize: "4K" }, timeoutMs: 65000 },
-            { model: "gemini-nano-banana-3", imageConfig: { aspectRatio: "2:3", imageSize: "2K" }, timeoutMs: 65000 },
-            { model: "gemini-3.1-flash-lite-image", imageConfig: { aspectRatio: "2:3" }, timeoutMs: 55000 },
+            { model: "gemini-nano-banana-3", imageConfig: { aspectRatio: geminiAspect, imageSize: "4K" }, timeoutMs: 65000 },
+            { model: "gemini-nano-banana-3", imageConfig: { aspectRatio: geminiAspect, imageSize: "2K" }, timeoutMs: 65000 },
+            { model: "gemini-3.1-flash-lite-image", imageConfig: { aspectRatio: geminiAspect }, timeoutMs: 55000 },
           ]
         : [
-            { model: "gemini-nano-banana-3", imageConfig: { aspectRatio: "2:3", imageSize: "2K" }, timeoutMs: 65000 },
-            { model: "gemini-3.1-flash-lite-image", imageConfig: { aspectRatio: "2:3" }, timeoutMs: 55000 },
+            { model: "gemini-nano-banana-3", imageConfig: { aspectRatio: geminiAspect, imageSize: "2K" }, timeoutMs: 65000 },
+            { model: "gemini-3.1-flash-lite-image", imageConfig: { aspectRatio: geminiAspect }, timeoutMs: 55000 },
           ];
 
     // Keep JSON response safely under proxy/Cloud Run HTTP response truncation thresholds (~14MB base64)
@@ -4058,7 +4481,23 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
 
   try {
     let fallbackNotice = "";
-    if (preferGemini) {
+    if (resolvedProvider === "artguru") {
+      await runArtguruEdit();
+      // Only auto-fallback from Artguru if a key was configured and a runtime error occurred (never silently burn OpenAI/Gemini credits when ARTGURU_API_KEY is missing)
+      if (!outputDataUrl && allowFallback && artguruApiKey) {
+        if (photoGeminiAi) {
+          await runGeminiEdit();
+          if (outputDataUrl && artguruError) {
+            fallbackNotice = "تعذر استخدام Artguru مؤقتاً، فتمت المعالجة تلقائياً عبر Gemini.";
+          }
+        } else if (openAiKey) {
+          await runOpenAiEdit();
+          if (outputDataUrl && artguruError) {
+            fallbackNotice = "تعذر استخدام Artguru مؤقتاً، فتمت المعالجة تلقائياً عبر OpenAI.";
+          }
+        }
+      }
+    } else if (resolvedProvider === "gemini") {
       await runGeminiEdit();
       if (!outputDataUrl && allowFallback && openAiKey) {
         await runOpenAiEdit();
@@ -4077,9 +4516,12 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
     }
 
     if (!outputDataUrl) {
-      const finalError = preferGemini
-        ? (geminiError || openAiError || "تعذر معالجة الصورة عبر Gemini حالياً.")
-        : (openAiError || geminiError || "تعذر معالجة الصورة عبر OpenAI حالياً.");
+      const finalError =
+        resolvedProvider === "artguru"
+          ? (artguruError || geminiError || openAiError || "تعذر معالجة الصورة عبر Artguru حالياً.")
+          : resolvedProvider === "gemini"
+            ? (geminiError || openAiError || "تعذر معالجة الصورة عبر Gemini حالياً.")
+            : (openAiError || geminiError || "تعذر معالجة الصورة عبر OpenAI حالياً.");
       return res.status(502).json({ error: finalError });
     }
 
@@ -4099,6 +4541,256 @@ app.post("/api/photo/enhance-passport", async (req, res) => {
   } catch (err: any) {
     console.error("Passport Photo Studio Error:", err?.message || err);
     return res.status(500).json({ error: "حدث خطأ غير متوقع أثناء معالجة الصورة، يرجى إعادة المحاولة." });
+  }
+});
+
+// Fast Non-Blocking Artguru Start Endpoint (uploads + submits 1st async task in ~1-2s, never hits proxy timeout)
+app.post("/api/photo/artguru/start", async (req, res) => {
+  const {
+    image,
+    artguruMode = "enhance",
+    artguruStage = "full",
+    whiteBackground = true,
+    enhanceLighting = true,
+    skinRetouch = true,
+    detailSharpening = true,
+  } = req.body || {};
+
+  const artguruApiKey = (process.env.ARTGURU_API_KEY || "").trim();
+  if (!artguruApiKey) {
+    return res.status(503).json({
+      error: "مفتاح Artguru API غير مضاف بعد. يرجى إضافة ARTGURU_API_KEY في إعدادات الأسرار (Settings > Secrets).",
+      missingKey: true,
+    });
+  }
+
+  if (!image || typeof image !== "string" || !image.trim()) {
+    return res.status(400).json({ error: "يرجى التقاط أو رفع صورة العميل أولاً قبل المعالجة." });
+  }
+
+  const parsedImage = parseIncomingDataUrl(image);
+  if (!parsedImage) {
+    return res.status(400).json({ error: "صيغة الصورة غير مدعومة أو حجمها كبير جداً (المسموح: JPG / PNG / WebP)." });
+  }
+
+  const resolvedMode: "enhance" | "unblur" | "upscale" =
+    artguruMode === "unblur" ? "unblur" : artguruMode === "upscale" ? "upscale" : "enhance";
+  const resolvedStage: "remove_bg_only" | "enhance_only" | "full" =
+    artguruStage === "remove_bg_only"
+      ? "remove_bg_only"
+      : artguruStage === "enhance_only"
+        ? "enhance_only"
+        : "full";
+  const shouldRunQualityStage =
+    resolvedStage === "enhance_only"
+      ? true
+      : resolvedStage === "remove_bg_only"
+        ? false
+        : Boolean(enhanceLighting || skinRetouch || detailSharpening || !whiteBackground);
+
+  try {
+    const imgBuf = Buffer.from(parsedImage.base64Data, "base64");
+    const ext = parsedImage.mimeType === "image/png" ? "png" : parsedImage.mimeType === "image/webp" ? "webp" : "jpg";
+    const uploadedUrl = await uploadBufferToArtguru(artguruApiKey, imgBuf, parsedImage.mimeType, ext);
+
+    let endpoint:
+      | "/api/v1/enhance/generate"
+      | "/api/v1/unblur/generate"
+      | "/api/v1/upscale/generate"
+      | "/api/v1/background/remove/generate" = "/api/v1/enhance/generate";
+    let stepTag = "enhance:portrait";
+    let stepLabel = "تحسين البورتريه HD";
+    let nextRemoveBg = resolvedStage === "full" ? Boolean(whiteBackground) : false;
+
+    if (shouldRunQualityStage) {
+      if (resolvedMode === "unblur") {
+        endpoint = "/api/v1/unblur/generate";
+        stepTag = "unblur:portrait";
+        stepLabel = "إزالة الضبابية (Unblur)";
+      } else if (resolvedMode === "upscale") {
+        endpoint = "/api/v1/upscale/generate";
+        stepTag = "upscale:4k:portrait";
+        stepLabel = "تكبير الدقة 4K (Upscale)";
+      }
+    } else {
+      endpoint = "/api/v1/background/remove/generate";
+      stepTag = "remove-bg";
+      stepLabel = "عزل الخلفية البيضاء";
+      nextRemoveBg = false;
+    }
+
+    const submitted = await submitArtguruTaskOnce(artguruApiKey, endpoint, uploadedUrl, stepLabel);
+
+    res.setHeader("Cache-Control", "no-store");
+    if (submitted.directUrl) {
+      if (nextRemoveBg) {
+        const bgSub = await submitArtguruTaskOnce(
+          artguruApiKey,
+          "/api/v1/background/remove/generate",
+          submitted.directUrl,
+          "عزل الخلفية البيضاء"
+        );
+        if (bgSub.directUrl) {
+          const dataUrl = await downloadSafeArtguruImageAsDataUrl(bgSub.directUrl);
+          return res.json({
+            status: "success",
+            provider: "artguru",
+            model: `artguru (${stepTag} + remove-bg)`,
+            image: dataUrl,
+          });
+        }
+        return res.json({
+          status: "pending",
+          taskId: bgSub.taskId,
+          businessType: bgSub.businessType,
+          stepLabel: "عزل الخلفية البيضاء",
+          executedSteps: [stepTag, "remove-bg"],
+          nextRemoveBg: false,
+          rank: bgSub.rank,
+          waitTime: bgSub.waitTime,
+        });
+      }
+      const dataUrl = await downloadSafeArtguruImageAsDataUrl(submitted.directUrl);
+      return res.json({
+        status: "success",
+        provider: "artguru",
+        model: `artguru (${stepTag})`,
+        image: dataUrl,
+      });
+    }
+
+    return res.json({
+      status: "pending",
+      taskId: submitted.taskId,
+      businessType: submitted.businessType,
+      stepLabel,
+      executedSteps: [stepTag],
+      nextRemoveBg,
+      rank: submitted.rank,
+      waitTime: submitted.waitTime,
+    });
+  } catch (err: any) {
+    const msg =
+      err?.name === "AbortError"
+        ? "انتهت مهلة الاتصال بخدمة Artguru API، يرجى إعادة المحاولة."
+        : err?.message || "تعذر بدء معالجة الصورة عبر Artguru حالياً.";
+    return res.status(502).json({ error: msg });
+  }
+});
+
+// Fast Non-Blocking Artguru Poll Endpoint (~0.5-1.5s per call, chains background removal cleanly)
+app.post("/api/photo/artguru/poll", async (req, res) => {
+  const { taskId, businessType, nextRemoveBg = false, executedSteps = [] } = req.body || {};
+
+  const artguruApiKey = (process.env.ARTGURU_API_KEY || "").trim();
+  if (!artguruApiKey) {
+    return res.status(503).json({
+      error: "مفتاح Artguru API غير مضاف في إعدادات الخادم.",
+      missingKey: true,
+    });
+  }
+
+  const cleanTaskId = typeof taskId === "string" ? taskId.trim() : "";
+  const cleanBiz = typeof businessType === "string" ? businessType.trim().toUpperCase() : "";
+
+  if (!cleanTaskId || !ARTGURU_SAFE_TASK_ID_RE.test(cleanTaskId) || !ARTGURU_ALLOWED_BUSINESS_TYPES.has(cleanBiz)) {
+    return res.status(400).json({ error: "بيانات تتبع مهمة Artguru غير صالحة." });
+  }
+
+  const safeSteps: string[] = Array.isArray(executedSteps)
+    ? executedSteps.filter((s: any) => typeof s === "string" && ARTGURU_ALLOWED_STEP_TAGS.has(s)).slice(0, 4)
+    : [];
+
+  try {
+    const pollUrl = `${ARTGURU_BASE}/api/v1/tasks/${encodeURIComponent(cleanBiz)}/${encodeURIComponent(cleanTaskId)}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    let pollResp: Response;
+    let pollJson: any = {};
+    try {
+      pollResp = await fetch(pollUrl, {
+        method: "GET",
+        headers: { "x-api-key": artguruApiKey },
+        signal: controller.signal,
+      });
+      pollJson = await pollResp.json().catch(() => ({}));
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+
+    if (!pollResp.ok) {
+      if (pollResp.status === 429 || pollResp.status >= 500) {
+        return res.json({ status: "pending" });
+      }
+      return res.status(502).json({ error: mapArtguruHttpError(pollResp.status, pollJson, "متابعة حالة الصورة") });
+    }
+
+    const taskData = pollJson?.data || pollJson || {};
+    const taskStatus = String(taskData?.status || "").toUpperCase();
+
+    if (taskStatus === "SUCCESS" || taskStatus === "SUCCEEDED" || taskStatus === "COMPLETED") {
+      const genUrl = String(taskData?.generateUrl || taskData?.url || taskData?.resultUrl || "").trim();
+      if (!genUrl) {
+        return res.status(502).json({ error: "اكتملت المعالجة عبر Artguru بدون رابط للصورة الناتجة." });
+      }
+
+      // If enhancement finished and white background removal is next, chain it cleanly right here
+      if (Boolean(nextRemoveBg)) {
+        const bgSub = await submitArtguruTaskOnce(
+          artguruApiKey,
+          "/api/v1/background/remove/generate",
+          genUrl,
+          "عزل الخلفية البيضاء"
+        );
+        const combinedSteps = [...safeSteps, "remove-bg"];
+        if (bgSub.directUrl) {
+          const dataUrl = await downloadSafeArtguruImageAsDataUrl(bgSub.directUrl);
+          return res.json({
+            status: "success",
+            provider: "artguru",
+            model: `artguru (${combinedSteps.join(" + ")})`,
+            image: dataUrl,
+          });
+        }
+        return res.json({
+          status: "next_step",
+          taskId: bgSub.taskId,
+          businessType: bgSub.businessType,
+          stepLabel: "عزل الخلفية البيضاء",
+          executedSteps: combinedSteps,
+          nextRemoveBg: false,
+          rank: bgSub.rank,
+          waitTime: bgSub.waitTime,
+        });
+      }
+
+      const dataUrl = await downloadSafeArtguruImageAsDataUrl(genUrl);
+      const modelSummary = safeSteps.length > 0 ? `artguru (${safeSteps.join(" + ")})` : `artguru (${cleanBiz.toLowerCase()})`;
+      console.log(`[PhotoStudio][Artguru] Async pipeline finished (${modelSummary}, ${Math.round(dataUrl.length / 1024)}KB)`);
+      return res.json({
+        status: "success",
+        provider: "artguru",
+        model: modelSummary,
+        image: dataUrl,
+      });
+    }
+
+    if (taskStatus === "FAIL" || taskStatus === "FAILED" || taskStatus === "ERROR" || taskStatus === "OTHER") {
+      const reason = String(taskData?.errorMessage || taskData?.message || pollJson?.message || "").trim();
+      return res.status(502).json({
+        error: `تعذر إتمام معالجة الصورة عبر Artguru (${taskStatus}${reason ? `: ${reason.slice(0, 100)}` : ""}).`,
+      });
+    }
+
+    return res.json({ status: "pending" });
+  } catch (err: any) {
+    const msg =
+      err?.name === "AbortError"
+        ? "انتهت مهلة التحقق من حالة Artguru، سيتم إعادة المحاولة..."
+        : err?.message || "تعذر متابعة حالة الصورة عبر Artguru حالياً.";
+    return res.status(502).json({ error: msg });
   }
 });
 
