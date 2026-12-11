@@ -609,6 +609,7 @@ export default function App() {
             <CustomerPhotoStudio
               invoices={invoices}
               potentialCustomers={potentialCustomers}
+              settings={settings || undefined}
             />
           )}
         </main>

@@ -18,17 +18,20 @@ import {
   SlidersHorizontal,
   Columns2,
   SplitSquareHorizontal,
+  Send,
+  Phone,
+  MessageCircle,
 } from "lucide-react";
-import { Invoice, PotentialCustomer } from "../types";
+import { AppSettings, Invoice, PotentialCustomer } from "../types";
 import {
-  ArtguruEnhanceMode,
   detectPortraitFace,
   DetectedPortraitGeometry,
   enhancePassportPhotoWithAI,
   enhancePassportPhotoWithArtguru,
+  fetchAvailableOpenAiImageModels,
   PassportPhotoProvider,
-  PassportPhotoResolution,
   PassportPhotoSuitStyle,
+  sendCustomerPhotoViaMojeebTemplate,
 } from "../lib/api";
 import {
   AlignedFaceRegion,
@@ -36,23 +39,28 @@ import {
   applyProStudioFinish,
   composeHighResPassportCard,
   composeHighResPrintSheetPng,
-  compositePortraitOnPureWhite,
+  ensureCompactUploadDataUrl,
   optimizePortraitForUpload,
 } from "../lib/passportPhotoEngine";
 
 interface CustomerPhotoStudioProps {
   invoices: Invoice[];
   potentialCustomers: PotentialCustomer[];
+  settings?: AppSettings;
 }
 
 interface SessionPhotoItem {
   id: string;
   customerFullName: string;
+  customerPhone?: string;
   twoWordName: string;
   originalImage: string;
   geometry: DetectedPortraitGeometry;
   alignedHighRes: string;
   aiRawImage: string;
+  baseEnhancedImage?: string | null;
+  preArtguruImage?: string | null;
+  artguruPolished?: boolean;
   region: AlignedFaceRegion;
   composedImage: string;
   provider: PassportPhotoProvider;
@@ -99,81 +107,130 @@ const DEFAULT_GEOMETRY: DetectedPortraitGeometry = {
 };
 
 const SUIT_OPTIONS: { value: PassportPhotoSuitStyle; label: string; hint: string }[] = [
+  { value: "keep_original", label: "الإبقاء على الملابس الأصلية", hint: "تغيير الخلفية للأبيض فقط بدون تغيير الملابس" },
   { value: "mens_suit_tie", label: "بدلة رجالي + كرافتة", hint: "بدلة رسمية داكنة وقميص أبيض وكرافتة" },
   { value: "mens_suit_open", label: "بدلة بدون كرافتة", hint: "بدلة رسمية وقميص أبيض مفتوح الياقة" },
-  { value: "womens_blazer", label: "بليزر حريمي رسمي", hint: "بليزر داكن مع الحفاظ على الحجاب إن وُجد" },
-  { value: "keep_original", label: "الإبقاء على الملابس", hint: "بدون تغيير الملابس الأصلية" },
+  { value: "womens_blazer", label: "بليزر حريمي رسمي", hint: "بليزر داكن مع الحفاظ التام على الحجاب والوجه" },
 ];
 
 export default function CustomerPhotoStudio({
   invoices,
   potentialCustomers,
+  settings,
 }: CustomerPhotoStudioProps) {
-  // Core Engine: Artguru is ALWAYS the foundation (BG removal + Final HD Finish).
-  // suitProvider (OpenAI Sunburst 2.6 or Gemini 2K/4K) is ONLY invoked when dressing the customer in a formal suit!
-  const [suitProvider, setSuitProvider] = useState<"openai" | "gemini">(() => {
+  // Stage 1 Engine: OpenAI by default, with optional switch to Direct Artguru.
+  // Stage 2: Dedicated "تحسين الجودة عبر Artguru" button after reviewing Stage 1!
+  const [primaryEngine, setPrimaryEngine] = useState<PassportPhotoProvider>(() => {
     try {
-      const saved = localStorage.getItem("mazaya_photo_suit_provider");
-      return saved === "gemini" ? "gemini" : "openai";
+      const saved = localStorage.getItem("mazaya_photo_primary_engine");
+      if (saved === "artguru" || saved === "openai") return saved;
+      return "openai";
     } catch {
       return "openai";
     }
   });
-  const [artguruMode, setArtguruMode] = useState<ArtguruEnhanceMode>(() => {
+  const [openAiModel, setOpenAiModel] = useState<string>(() => {
     try {
-      const saved = localStorage.getItem("mazaya_photo_artguru_mode");
-      if (saved === "unblur" || saved === "upscale" || saved === "enhance") return saved;
-      return "enhance";
+      const saved = (localStorage.getItem("mazaya_photo_openai_model") || "").trim();
+      return saved || "gpt-image-2.6-sunburst";
     } catch {
-      return "enhance";
+      return "gpt-image-2.6-sunburst";
     }
   });
-  const [resolution, setResolution] = useState<PassportPhotoResolution>(() => {
-    try {
-      const saved = localStorage.getItem("mazaya_photo_resolution");
-      return saved === "4K" ? "4K" : "2K";
-    } catch {
-      return "2K";
-    }
-  });
-  const [allowFallback, setAllowFallback] = useState<boolean>(true);
+  const [availableOpenAiModels, setAvailableOpenAiModels] = useState<string[]>([]);
 
-  const handleSelectSuitProvider = (next: "openai" | "gemini") => {
-    setSuitProvider(next);
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAvailableOpenAiImageModels().then((models) => {
+      if (cancelled || models.length === 0) return;
+      setAvailableOpenAiModels(models);
+      setOpenAiModel((current) => {
+        const trimmed = current.trim();
+        if (trimmed && models.includes(trimmed)) return current;
+        const bestModel = models[0];
+        try {
+          localStorage.setItem("mazaya_photo_openai_model", bestModel);
+        } catch {}
+        return bestModel;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSelectPrimaryEngine = (next: PassportPhotoProvider) => {
+    setPrimaryEngine(next);
     try {
-      localStorage.setItem("mazaya_photo_suit_provider", next);
+      localStorage.setItem("mazaya_photo_primary_engine", next);
     } catch {}
   };
 
-  const handleSelectArtguruMode = (next: ArtguruEnhanceMode) => {
-    setArtguruMode(next);
+  const handleChangeOpenAiModel = (nextModel: string) => {
+    setOpenAiModel(nextModel);
     try {
-      localStorage.setItem("mazaya_photo_artguru_mode", next);
+      localStorage.setItem("mazaya_photo_openai_model", nextModel.trim());
     } catch {}
   };
 
-  const handleSelectResolution = (next: PassportPhotoResolution) => {
-    setResolution(next);
-    try {
-      localStorage.setItem("mazaya_photo_resolution", next);
-    } catch {}
-  };
-
-  // Customer Name & Two-Word Caption
+  // Customer Name, WhatsApp Phone & Two-Word Caption
   const [customerFullName, setCustomerFullName] = useState<string>("");
+  const [customerPhone, setCustomerPhone] = useState<string>("");
   const [twoWordCaption, setTwoWordCaption] = useState<string>("");
   const [captionManuallyEdited, setCaptionManuallyEdited] = useState<boolean>(false);
   const [showNameBelow, setShowNameBelow] = useState<boolean>(true);
   const [customerSearch, setCustomerSearch] = useState<string>("");
   const [showCustomerPicker, setShowCustomerPicker] = useState<boolean>(false);
 
-  // Studio Retouching Options (Default: keep_original -> 100% Artguru!)
+  // Mojeeb WhatsApp Photo Template Dispatch State
+  const savedSettingsPhotoTpl = settings?.mojeebTemplates?.customerPhoto;
+  const [showMojeebPanel, setShowMojeebPanel] = useState<boolean>(false);
+  const [mojeebPhotoVariant, setMojeebPhotoVariant] = useState<"portrait" | "card">("portrait");
+  const [mojeebTemplateName, setMojeebTemplateName] = useState<string>(() => {
+    const fromSettings = (savedSettingsPhotoTpl?.name || "").trim();
+    if (fromSettings) return fromSettings;
+    try {
+      return (localStorage.getItem("mazaya_photo_mojeeb_tpl_name") || "").trim();
+    } catch {
+      return "";
+    }
+  });
+  const [mojeebTemplateLang, setMojeebTemplateLang] = useState<string>(() => {
+    const fromSettings = (savedSettingsPhotoTpl?.language || "").trim();
+    if (fromSettings) return fromSettings;
+    try {
+      return (localStorage.getItem("mazaya_photo_mojeeb_tpl_lang") || "ar").trim() || "ar";
+    } catch {
+      return "ar";
+    }
+  });
+  const [mojeebIncludeNameParam, setMojeebIncludeNameParam] = useState<boolean>(() => {
+    if (savedSettingsPhotoTpl?.parameters && savedSettingsPhotoTpl.parameters.length > 0) return true;
+    try {
+      const saved = localStorage.getItem("mazaya_photo_mojeeb_include_name");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [isSendingMojeeb, setIsSendingMojeeb] = useState<boolean>(false);
+  const [mojeebResult, setMojeebResult] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (savedSettingsPhotoTpl?.name?.trim()) {
+      setMojeebTemplateName(savedSettingsPhotoTpl.name.trim());
+    }
+    if (savedSettingsPhotoTpl?.language?.trim()) {
+      setMojeebTemplateLang(savedSettingsPhotoTpl.language.trim());
+    }
+  }, [savedSettingsPhotoTpl?.name, savedSettingsPhotoTpl?.language]);
+
+  // Stage 1 Options: Clean, Unrestricted Controls (White Background + Enhance Quality + Free Details Box + Optional Suit)
   const [whiteBackground, setWhiteBackground] = useState<boolean>(true);
-  const [enhanceLighting, setEnhanceLighting] = useState<boolean>(true);
-  const [skinRetouch, setSkinRetouch] = useState<boolean>(true);
-  const [detailSharpening, setDetailSharpening] = useState<boolean>(true);
+  const [enhanceQuality, setEnhanceQuality] = useState<boolean>(true);
   const [centerFraming, setCenterFraming] = useState<boolean>(true);
   const [suitStyle, setSuitStyle] = useState<PassportPhotoSuitStyle>("keep_original");
+  const [customDetails, setCustomDetails] = useState<string>("");
 
   // Stage 1: Original + Pre-Framing Geometry
   const [originalImage, setOriginalImage] = useState<string | null>(null);
@@ -188,16 +245,21 @@ export default function CustomerPhotoStudio({
   const [alignedAiPng, setAlignedAiPng] = useState<string | null>(null);
   const [alignedRegion, setAlignedRegion] = useState<AlignedFaceRegion | null>(null);
 
-  // Stage 2: Raw AI Retouched Result
+  // Stage 1 Output (OpenAI BG+Clothing) + Stage 2 Output (Artguru HD Quality Enhancement)
   const [aiRawImage, setAiRawImage] = useState<string | null>(null);
+  const [preArtguruImage, setPreArtguruImage] = useState<string | null>(null);
+  const [artguruPolished, setArtguruPolished] = useState<boolean>(false);
+  const [isPolishingArtguru, setIsPolishingArtguru] = useState<boolean>(false);
   const [lastUsedProvider, setLastUsedProvider] = useState<PassportPhotoProvider | null>(null);
   const [lastUsedModel, setLastUsedModel] = useState<string>("");
 
-  // Stage 3: Live Instant Pro Studio Finish Controls (1600x2400, zero API wait!)
-  const [skinGlow, setSkinGlow] = useState<number>(22);             // 0..100
-  const [detailClarity, setDetailClarity] = useState<number>(40);   // 0..100
-  const [exposure, setExposure] = useState<number>(2);              // -20..25
-  const [contrast, setContrast] = useState<number>(6);              // -15..25
+  // Live Instant Pro Studio Finish Controls (pure 0 neutral defaults + automatic true-color match to original photo!)
+  const [skinGlow, setSkinGlow] = useState<number>(0);               // 0..100
+  const [detailClarity, setDetailClarity] = useState<number>(0);     // 0..100
+  const [exposure, setExposure] = useState<number>(0);               // -20..25
+  const [contrast, setContrast] = useState<number>(0);               // -15..25
+  const [saturation, setSaturation] = useState<number>(0);           // -45..20
+  const [naturalColorMatch, setNaturalColorMatch] = useState<boolean>(false);
   const [faceBlendStrength, setFaceBlendStrength] = useState<number>(0); // 0% default (prevents double-face ghosting)
   const [maskScale, setMaskScale] = useState<number>(1.0);
   const [compositeOffsetX, setCompositeOffsetX] = useState<number>(0);
@@ -208,7 +270,7 @@ export default function CustomerPhotoStudio({
   const [viewMode, setViewMode] = useState<"side_by_side" | "slider">("side_by_side");
   const [compareSplit, setCompareSplit] = useState<number>(50); // 0..100%
 
-  // Finished Portrait (without text strip, for exact before/after slider) & Final 4x6 Card (with caption)
+  // Finished Portrait (without text strip, for exact before/after slider) & Final 4.5x6.5 Card (with caption)
   const [finishedPortrait, setFinishedPortrait] = useState<string | null>(null);
   const [composedCardImage, setComposedCardImage] = useState<string | null>(null);
 
@@ -230,27 +292,35 @@ export default function CustomerPhotoStudio({
   // Current Shift Gallery
   const [sessionPhotos, setSessionPhotos] = useState<SessionPhotoItem[]>([]);
 
-  // Recent unique customers from Invoices + Potential Customers
+  // Recent unique customers from Invoices + Potential Customers (including phone numbers!)
   const customerSuggestions = useMemo(() => {
-    const map = new Map<string, { name: string; source: string }>();
-    for (const p of potentialCustomers) {
-      const n = (p.arabicName || "").trim();
-      if (n && !map.has(n)) {
-        map.set(n, { name: n, source: "عميل محتمل" });
-      }
-    }
-    for (const inv of invoices.slice(0, 80)) {
+    const map = new Map<string, { name: string; phone: string; source: string }>();
+    for (const inv of invoices.slice(0, 120)) {
       for (const c of inv.customers || []) {
         const n = (c.arabicName || "").trim();
-        if (n && !map.has(n)) {
-          map.set(n, { name: n, source: `فاتورة #${inv.invoiceId}` });
+        const ph = (c.phone || "").trim();
+        if (!n) continue;
+        const existing = map.get(n);
+        if (!existing || (!existing.phone && ph)) {
+          map.set(n, { name: n, phone: ph || existing?.phone || "", source: `فاتورة #${inv.invoiceId}` });
         }
+      }
+    }
+    for (const p of potentialCustomers) {
+      const n = (p.arabicName || "").trim();
+      const ph = (p.phone || "").trim();
+      if (!n) continue;
+      const existing = map.get(n);
+      if (!existing || (!existing.phone && ph)) {
+        map.set(n, { name: n, phone: ph || existing?.phone || "", source: "عميل محتمل" });
       }
     }
     const all = Array.from(map.values());
     const q = customerSearch.trim().toLowerCase();
-    if (!q) return all.slice(0, 20);
-    return all.filter((item) => item.name.toLowerCase().includes(q)).slice(0, 25);
+    if (!q) return all.slice(0, 25);
+    return all
+      .filter((item) => item.name.toLowerCase().includes(q) || item.phone.toLowerCase().includes(q))
+      .slice(0, 30);
   }, [invoices, potentialCustomers, customerSearch]);
 
   // Auto-sync two-word Arabic caption
@@ -273,7 +343,7 @@ export default function CustomerPhotoStudio({
       try {
         const res = await detectPortraitFace({
           image: srcDataUrl,
-          preferredProvider: suitProvider,
+          preferredProvider: "openai",
         });
         setDetectedGeometry(res.geometry || DEFAULT_GEOMETRY);
         if (res.geometry?.hasHijab && suitStyle === "mens_suit_tie") {
@@ -285,7 +355,7 @@ export default function CustomerPhotoStudio({
         setIsDetectingFace(false);
       }
     },
-    [suitProvider, suitStyle]
+    [suitStyle]
   );
 
   // Stage 1: Pre-frame original to exact 2:3 official passport proportions BEFORE AI call
@@ -332,6 +402,8 @@ export default function CustomerPhotoStudio({
         detailClarity,
         exposure,
         contrast,
+        saturation,
+        naturalColorMatch,
         faceBlendEnabled: faceBlendStrength > 0,
         faceBlendStrength: faceBlendStrength / 100,
         maskScale,
@@ -361,6 +433,8 @@ export default function CustomerPhotoStudio({
     detailClarity,
     exposure,
     contrast,
+    saturation,
+    naturalColorMatch,
     faceBlendStrength,
     maskScale,
     compositeOffsetX,
@@ -445,6 +519,8 @@ export default function CustomerPhotoStudio({
     async (optimized: string, notice?: string) => {
       setOriginalImage(optimized);
       setAiRawImage(null);
+      setPreArtguruImage(null);
+      setArtguruPolished(false);
       setFinishedPortrait(null);
       setComposedCardImage(null);
       setViewMode("side_by_side");
@@ -514,33 +590,25 @@ export default function CustomerPhotoStudio({
     return () => window.removeEventListener("paste", onPaste);
   }, [isProcessing, acceptNewSourceImage]);
 
-  // Execute Artguru-First Studio Pipeline:
-  // - Keep Original Clothing: 100% Artguru (Enhance + Remove BG -> Pure White #FFFFFF)
-  // - Formal Suit Needed: Step 1 Artguru Remove BG -> Step 2 OpenAI/Gemini Attire-Only Suit -> Step 3 Artguru Final HD Finish!
-  const handleProcessPhoto = async (overrideSuitProvider?: "openai" | "gemini") => {
-    if (!originalImage || isProcessing) return;
-    const activeSuitProvider = overrideSuitProvider || suitProvider;
-    if (overrideSuitProvider) {
-      handleSelectSuitProvider(overrideSuitProvider);
+  // Stage 1: OpenAI — Pure White Background + Optional Clothing Change (Suit or Custom Note) ONLY, ZERO Face Modification!
+  const handleProcessPhoto = async (overrideEngine?: PassportPhotoProvider) => {
+    if (!originalImage || isProcessing || isPolishingArtguru) return;
+    const activeEngine = overrideEngine || primaryEngine;
+    if (overrideEngine) {
+      handleSelectPrimaryEngine(overrideEngine);
     }
-
-    const needsSuitChange = suitStyle !== "keep_original";
 
     setIsProcessing(true);
     setErrorNotice(null);
     setInfoNotice(null);
 
     try {
-      setProcessingStageLabel(
-        needsSuitChange
-          ? "1/4 ضبط إطار 4.5×5.5 سم وتوسيط الوجه..."
-          : "1/3 ضبط إطار 4.5×5.5 سم وتوسيط الوجه..."
-      );
+      setProcessingStageLabel("1/2 ضبط إطار 4.5×5.5 سم وتثبيت أعلى الرأس...");
       let geo = detectedGeometry;
       if (!geo) {
         const det = await detectPortraitFace({
           image: originalImage,
-          preferredProvider: activeSuitProvider,
+          preferredProvider: "openai",
         });
         geo = det.geometry || DEFAULT_GEOMETRY;
         setDetectedGeometry(geo);
@@ -558,118 +626,62 @@ export default function CustomerPhotoStudio({
       setAlignedRegion(stage1.region);
 
       let finalRawImage = "";
-      let usedProvider: PassportPhotoProvider = "artguru";
+      let usedProvider: PassportPhotoProvider = activeEngine;
       let usedModelLabel = "";
       let extraNotice = "";
+      let isAlreadyArtguru = false;
 
-      if (!needsSuitChange) {
-        // 100% Artguru Pipeline (Zero OpenAI/Gemini cost, 100% original face)
+      if (activeEngine === "artguru") {
         const artResult = await enhancePassportPhotoWithArtguru({
           image: stage1.alignedHighResDataUrl,
-          artguruMode,
+          artguruMode: "enhance",
           artguruStage: "full",
           whiteBackground,
-          enhanceLighting,
-          skinRetouch,
-          detailSharpening,
-          progressPrefix: "2/3",
+          enhanceLighting: enhanceQuality,
+          skinRetouch: enhanceQuality,
+          detailSharpening: enhanceQuality,
+          progressPrefix: "2/2",
           onProgress: (label) => setProcessingStageLabel(label),
         });
         finalRawImage = artResult.image;
         usedProvider = "artguru";
         usedModelLabel = artResult.model;
+        isAlreadyArtguru = true;
       } else {
-        // Hybrid 3-Stage Studio Pipeline:
-        // Stage A: Artguru Background Removal -> spotless pure white #FFFFFF
-        let suitInputImage = stage1.alignedHighResDataUrl;
-        const pipelineSteps: string[] = [];
+        setProcessingStageLabel("2/2 جاري تنفيذ التعديل عبر OpenAI...");
 
-        if (whiteBackground) {
-          const bgCutout = await enhancePassportPhotoWithArtguru({
-            image: stage1.alignedHighResDataUrl,
-            artguruMode,
-            artguruStage: "remove_bg_only",
-            whiteBackground: true,
-            progressPrefix: "2/4",
-            onProgress: (label) => setProcessingStageLabel(label),
-          });
-          // Flatten Artguru's transparent cutout cleanly onto pure #FFFFFF studio white
-          suitInputImage = await compositePortraitOnPureWhite(
-            bgCutout.image,
-            activeSuitProvider === "openai" ? 1024 : 1620,
-            activeSuitProvider === "openai" ? 1252 : 1980,
-            activeSuitProvider === "openai"
-          );
-          pipelineSteps.push("Artguru BG");
-        } else if (activeSuitProvider === "openai") {
-          suitInputImage = await compositePortraitOnPureWhite(stage1.alignedHighResDataUrl, 1024, 1252, true);
-        }
-
-        // Stage B: OpenAI or Gemini — STRICTLY Attire-Only (clothes below neck/hijab only, zero touch to face/BG)
-        setProcessingStageLabel(
-          activeSuitProvider === "openai"
-            ? "3/4 تلبيس البدلة الرسمية فقط عبر OpenAI (بدون لمس الوجه أو الخلفية)..."
-            : `3/4 تلبيس البدلة الرسمية فقط عبر Gemini (${resolution}) (بدون لمس الوجه أو الخلفية)...`
-        );
-
-        const suitResult = await enhancePassportPhotoWithAI({
-          image: suitInputImage,
-          preferredProvider: activeSuitProvider,
-          openAiModel: "gpt-image-2.6-sunburst",
-          resolution,
-          whiteBackground: false,
-          enhanceLighting: false,
-          skinRetouch: false,
-          detailSharpening: false,
-          centerFraming: false,
+        const compactStage1Image = await ensureCompactUploadDataUrl(stage1.alignedHighResDataUrl);
+        const activeOpenAiModel = openAiModel.trim() || availableOpenAiModels[0] || "gpt-image-2.6-sunburst";
+        const aiResult = await enhancePassportPhotoWithAI({
+          image: compactStage1Image,
+          preferredProvider: "openai",
+          openAiModel: activeOpenAiModel,
+          whiteBackground,
+          enhanceQuality,
+          centerFraming,
           suitStyle,
-          allowFallback,
-          faceLockMode: true,
-          attireOnlyMode: true,
+          customOpenAiPrompt: customDetails.trim() || undefined,
+          allowFallback: false,
+          onProgress: (label) => setProcessingStageLabel(label),
         });
 
-        usedProvider = suitResult.provider;
-        pipelineSteps.push(suitResult.provider === "openai" ? "OpenAI Suit" : `Gemini Suit (${resolution})`);
-        if (suitResult.fallbackNotice) {
-          extraNotice = suitResult.fallbackNotice;
+        finalRawImage = aiResult.image;
+        usedProvider = aiResult.provider;
+        usedModelLabel = aiResult.model;
+        if (aiResult.fallbackNotice) {
+          extraNotice = aiResult.fallbackNotice;
         }
-
-        // Stage C: Artguru Final HD Enhancement (الفينيش النهائي للوجه والبدلة معاً)
-        const shouldRunFinalArtguruFinish = Boolean(enhanceLighting || skinRetouch || detailSharpening);
-        if (shouldRunFinalArtguruFinish) {
-          try {
-            const artFinish = await enhancePassportPhotoWithArtguru({
-              image: suitResult.image,
-              artguruMode,
-              artguruStage: "enhance_only",
-              whiteBackground: false,
-              enhanceLighting: true,
-              skinRetouch: true,
-              detailSharpening: true,
-              progressPrefix: "4/4",
-              onProgress: (label) => setProcessingStageLabel(label),
-            });
-            finalRawImage = artFinish.image;
-            pipelineSteps.push(`Artguru ${artguruMode}`);
-          } catch {
-            // Preserve the suited photo gracefully if final Artguru polish hits a transient blip
-            finalRawImage = suitResult.image;
-            extraNotice = extraNotice || "تم تلبيس البدلة بنجاح وتعذر الفينيش الأخير عبر Artguru مؤقتاً، تم حفظ النتيجة بدقة عالية.";
-          }
-        } else {
-          finalRawImage = suitResult.image;
-        }
-
-        usedModelLabel = pipelineSteps.join(" → ");
       }
 
+      setPreArtguruImage(isAlreadyArtguru ? null : finalRawImage);
+      setArtguruPolished(isAlreadyArtguru);
       setAiRawImage(finalRawImage);
       setLastUsedProvider(usedProvider);
       setLastUsedModel(usedModelLabel);
       setCompositeOffsetX(0);
       setCompositeOffsetY(0);
 
-      setProcessingStageLabel("تطبيق الصقل النهائي وتجهيز كارت 4.5×6.5 سم فائق الدقة...");
+      setProcessingStageLabel("تجهيز معاينة كارت 4.5×6.5 سم فائق الدقة...");
       const finished = await applyProStudioFinish(
         finalRawImage,
         stage1.alignedHighResDataUrl,
@@ -679,6 +691,8 @@ export default function CustomerPhotoStudio({
           detailClarity,
           exposure,
           contrast,
+          saturation,
+          naturalColorMatch,
           faceBlendEnabled: faceBlendStrength > 0,
           faceBlendStrength: faceBlendStrength / 100,
           maskScale,
@@ -697,11 +711,14 @@ export default function CustomerPhotoStudio({
         {
           id: `photo-${Date.now()}`,
           customerFullName: customerFullName.trim() || displayTwoWord,
+          customerPhone: customerPhone.trim() || undefined,
           twoWordName: displayTwoWord,
           originalImage,
           geometry: geo,
           alignedHighRes: stage1.alignedHighResDataUrl,
           aiRawImage: finalRawImage,
+          preArtguruImage: isAlreadyArtguru ? null : finalRawImage,
+          artguruPolished: isAlreadyArtguru,
           region: stage1.region,
           composedImage: finalCard,
           provider: usedProvider,
@@ -714,13 +731,11 @@ export default function CustomerPhotoStudio({
 
       if (extraNotice) {
         setInfoNotice(extraNotice);
-      } else if (!needsSuitChange) {
-        setInfoNotice(
-          "تم تجهيز الصورة بالكامل عبر Artguru (عزل الخلفية + تحسين الجودة HD بدون تغيير الملامح) بمقاس 4.5×6.5 سم."
-        );
+      } else if (isAlreadyArtguru) {
+        setInfoNotice("تم تجهيز الصورة عبر Artguru بنجاح — يمكنك الآن ضبط التفتيح والنضارة باليد أو الطباعة.");
       } else {
         setInfoNotice(
-          `تم تنفيذ المسار الهجين بنجاح (${usedModelLabel}) بمقاس 4.5×6.5 سم مع الحفاظ التام على ملامح الوجه الأصلية.`
+          "تمت إزالة الخلفية وتحسين الجودة عبر OpenAI — راجع النتيجة الآن، ويمكنك ضبط التفتيح والنضارة باليد أو إضافة تحسين Artguru أو الطباعة مباشرة."
         );
       }
     } catch (err: any) {
@@ -729,6 +744,100 @@ export default function CustomerPhotoStudio({
       setIsProcessing(false);
       setProcessingStageLabel("");
     }
+  };
+
+  // Stage 2: Dedicated Final HD Polish via Artguru AFTER user reviews & approves Stage 1 OpenAI result!
+  const handleFinalArtguruPolish = async () => {
+    const sourceToPolish = preArtguruImage || aiRawImage;
+    if (!sourceToPolish || isProcessing || isPolishingArtguru) return;
+
+    setIsPolishingArtguru(true);
+    setIsProcessing(true);
+    setErrorNotice(null);
+    setInfoNotice(null);
+
+    try {
+      const compactArtSource = await ensureCompactUploadDataUrl(sourceToPolish);
+      const artFinish = await enhancePassportPhotoWithArtguru({
+        image: compactArtSource,
+        artguruMode: "enhance",
+        artguruStage: "enhance_only",
+        whiteBackground: false,
+        enhanceLighting: true,
+        skinRetouch: true,
+        detailSharpening: true,
+        progressPrefix: "الفينيش النهائي",
+        onProgress: (label) => setProcessingStageLabel(label),
+      });
+
+      const baseModelName = lastUsedModel.includes("→ Artguru")
+        ? lastUsedModel.split("→ Artguru")[0].trim()
+        : lastUsedModel || "OpenAI";
+      const nextModelLabel = `${baseModelName} → Artguru (تحسين HD)`;
+
+      setPreArtguruImage(sourceToPolish);
+      setAiRawImage(artFinish.image);
+      setArtguruPolished(true);
+      setLastUsedModel(nextModelLabel);
+
+      const finished = await applyProStudioFinish(
+        artFinish.image,
+        alignedHighRes,
+        alignedRegion,
+        {
+          skinGlow,
+          detailClarity,
+          exposure,
+          contrast,
+          saturation,
+          naturalColorMatch,
+          faceBlendEnabled: faceBlendStrength > 0,
+          faceBlendStrength: faceBlendStrength / 100,
+          maskScale,
+          offsetX: compositeOffsetX,
+          offsetY: compositeOffsetY,
+          autoMatchLighting: true,
+        }
+      );
+
+      setFinishedPortrait(finished);
+      const finalCard = await composeHighResPassportCard(finished, twoWordCaption, showNameBelow);
+      setComposedCardImage(finalCard);
+
+      setSessionPhotos((prev) =>
+        prev.map((item, idx) =>
+          idx === 0
+            ? {
+                ...item,
+                aiRawImage: artFinish.image,
+                preArtguruImage: sourceToPolish,
+                artguruPolished: true,
+                composedImage: finalCard,
+                model: nextModelLabel,
+              }
+            : item
+        )
+      );
+
+      setInfoNotice(
+        "تم اعتماد الصورة وتطبيق التحسين النهائي عبر Artguru (تحسين HD) بنجاح — الصورة جاهزة للطباعة والقص الآن."
+      );
+    } catch (err: any) {
+      setErrorNotice(err?.message || "تعذر إتمام التحسين النهائي عبر Artguru حالياً، يمكنك إعادة المحاولة أو الطباعة مباشرة.");
+    } finally {
+      setIsPolishingArtguru(false);
+      setIsProcessing(false);
+      setProcessingStageLabel("");
+    }
+  };
+
+  // Instant 1-click revert to the approved OpenAI portrait before Artguru (zero extra API cost)
+  const handleRevertBeforeArtguru = () => {
+    if (!preArtguruImage || isProcessing) return;
+    setAiRawImage(preArtguruImage);
+    setArtguruPolished(false);
+    setLastUsedModel((prev) => (prev.includes("→ Artguru") ? prev.split("→ Artguru")[0].trim() : prev));
+    setInfoNotice("تم الرجوع إلى نسخة OpenAI قبل التحسين النهائي عبر Artguru.");
   };
 
   // Download Single 4.5x6.5 Ultra-HD PNG (1620x2340)
@@ -819,6 +928,10 @@ export default function CustomerPhotoStudio({
     setAlignedAiPng(null);
     setAlignedRegion(null);
     setAiRawImage(null);
+    setPreArtguruImage(null);
+    setArtguruPolished(false);
+    setSuitStyle("keep_original");
+    setCustomDetails("");
     setFinishedPortrait(null);
     setComposedCardImage(null);
     setLastUsedProvider(null);
@@ -831,13 +944,118 @@ export default function CustomerPhotoStudio({
     setViewMode("side_by_side");
     setErrorNotice(null);
     setInfoNotice(null);
+    setMojeebResult(null);
+  };
+
+  const handleSendPhotoViaMojeeb = async () => {
+    const rawSource =
+      mojeebPhotoVariant === "card"
+        ? composedCardImage || finishedPortrait
+        : finishedPortrait || composedCardImage;
+    if (!rawSource) {
+      setMojeebResult({ type: "error", text: "يرجى تجهيز ومعالجة الصورة أولاً قبل الإرسال عبر واتساب." });
+      return;
+    }
+
+    const cleanPhone = customerPhone.trim();
+    if (!cleanPhone) {
+      setMojeebResult({
+        type: "error",
+        text: "يرجى اختيار العميل من القائمة أو كتابة رقم واتساب العميل أولاً.",
+      });
+      return;
+    }
+
+    const cleanTplName = mojeebTemplateName.trim();
+    const cleanTplLang = mojeebTemplateLang.trim() || "ar";
+    if (!cleanTplName) {
+      setMojeebResult({
+        type: "error",
+        text: "يرجى كتابة اسم قالب واتساب المعتمد في مجيب (أو حفظه من الإعدادات ← ربط مجيب API).",
+      });
+      return;
+    }
+
+    try {
+      localStorage.setItem("mazaya_photo_mojeeb_tpl_name", cleanTplName);
+      localStorage.setItem("mazaya_photo_mojeeb_tpl_lang", cleanTplLang);
+      localStorage.setItem("mazaya_photo_mojeeb_include_name", String(mojeebIncludeNameParam));
+    } catch {}
+
+    setIsSendingMojeeb(true);
+    setMojeebResult(null);
+
+    try {
+      // Encode as crisp high-res JPEG (<5MB) for fast Meta/WhatsApp header delivery
+      const compactPhoto = await ensureCompactUploadDataUrl(rawSource);
+
+      const resolvedName =
+        customerFullName.trim() || twoWordCaption.trim() || "العميل الكريم";
+      const templateVars: Record<string, string> = {
+        "{الاسم}": resolvedName,
+        "{اسم_العميل}": resolvedName,
+        "{الاسم_الثنائي}": twoWordCaption.trim() || resolvedName,
+        "{اسم_المكتب}": settings?.headerText || "مكتب مزايا",
+        "{رقم_التواصل}": settings?.contactPhone || "",
+      };
+
+      const parameters: Record<string, string> = {};
+      const configuredParams = savedSettingsPhotoTpl?.parameters;
+      if (
+        savedSettingsPhotoTpl?.name?.trim() === cleanTplName &&
+        Array.isArray(configuredParams) &&
+        configuredParams.length > 0
+      ) {
+        for (const p of configuredParams) {
+          const k = String(p.key || "").trim();
+          if (!k) continue;
+          let val = String(p.value || "");
+          for (const [token, rep] of Object.entries(templateVars)) {
+            val = val.split(token).join(rep);
+          }
+          parameters[k] = val.trim() || "-";
+        }
+      } else if (mojeebIncludeNameParam) {
+        parameters["1"] = resolvedName;
+      }
+
+      const res = await sendCustomerPhotoViaMojeebTemplate({
+        image: compactPhoto,
+        to: cleanPhone,
+        templateName: cleanTplName,
+        templateLanguage: cleanTplLang,
+        parameters: Object.keys(parameters).length > 0 ? parameters : undefined,
+        idempotencyKey: `photo-${Date.now()}-${cleanPhone.replace(/\D/g, "").slice(-6)}`,
+      });
+
+      if (!res.success) {
+        setMojeebResult({
+          type: "error",
+          text: res.error || "تعذر إرسال الصورة عبر قالب واتساب مجيب.",
+        });
+      } else {
+        setMojeebResult({
+          type: "success",
+          text: res.message || `تم إرسال الصورة إلى ${cleanPhone} عبر قالب مجيب بنجاح ✅`,
+        });
+      }
+    } catch (err: any) {
+      setMojeebResult({
+        type: "error",
+        text: err?.message || "حدث خطأ غير متوقع أثناء إرسال الصورة عبر مجيب.",
+      });
+    } finally {
+      setIsSendingMojeeb(false);
+    }
   };
 
   const handleResetStudioFinish = () => {
-    setSkinGlow(22);
-    setDetailClarity(40);
-    setExposure(2);
-    setContrast(6);
+    setSkinGlow(0);
+    setDetailClarity(0);
+    setExposure(0);
+    setContrast(0);
+    setSaturation(0);
+    setNaturalColorMatch(false);
     setFaceBlendStrength(0);
     setMaskScale(1.0);
     setCompositeOffsetX(0);
@@ -853,93 +1071,73 @@ export default function CustomerPhotoStudio({
             استوديو الصور الشخصية للعملاء (4.5×6.5 سم · صافي الشخص 4.5×5.5 سم)
           </h2>
           <p className="text-xs text-slate-300 mt-0.5">
-            الأساس دائماً Artguru (عزل الخلفية + تحسين الجودة النهائي) — ويُستخدم OpenAI أو Gemini فقط عند اختيار بدلة رسمية
+            1. إزالة الخلفية البيضاء وتحسين الجودة عبر OpenAI ← 2. تحسين إضافي عبر Artguru (اختياري) ← 3. تفتيح ونضارة البشرة باليد ← طباعة
           </p>
         </div>
 
-        {/* Artguru Quality Mode (Always Active Core) + Suit Engine Selector (Used Only When Suit Selected) */}
+        {/* Stage 1 Engine Selector (OpenAI Default) + Stage 2 Artguru Final Finish Mode */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-1">
-            <span className="px-2 text-[11px] font-black text-teal-300">Artguru:</span>
-            {(
-              [
-                { id: "enhance", label: "تحسين HD" },
-                { id: "unblur", label: "إزالة ضبابية" },
-                { id: "upscale", label: "تكبير 4K" },
-              ] as { id: ArtguruEnhanceMode; label: string }[]
-            ).map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                disabled={isProcessing}
-                onClick={() => handleSelectArtguruMode(m.id)}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
-                  artguruMode === m.id
-                    ? "bg-teal-400 text-slate-950"
-                    : "text-slate-300 hover:text-white"
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-1">
-            <span className="px-2 text-[11px] font-bold text-slate-400">محرك البدلة:</span>
+            <span className="px-2 text-[11px] font-bold text-slate-400">مرحلة 1:</span>
             <button
               type="button"
               disabled={isProcessing}
-              onClick={() => handleSelectSuitProvider("openai")}
+              onClick={() => handleSelectPrimaryEngine("openai")}
               className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
-                suitProvider === "openai"
+                primaryEngine === "openai"
                   ? "bg-emerald-500 text-slate-950 shadow-xs"
                   : "text-slate-300 hover:text-white"
               }`}
             >
-              OpenAI (2.6)
+              OpenAI
             </button>
             <button
               type="button"
               disabled={isProcessing}
-              onClick={() => handleSelectSuitProvider("gemini")}
+              onClick={() => handleSelectPrimaryEngine("artguru")}
               className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer disabled:opacity-60 ${
-                suitProvider === "gemini"
-                  ? "bg-blue-500 text-white shadow-xs"
+                primaryEngine === "artguru"
+                  ? "bg-teal-400 text-slate-950 shadow-xs"
                   : "text-slate-300 hover:text-white"
               }`}
             >
-              Gemini ({resolution})
+              Artguru مباشر
             </button>
           </div>
 
-          {suitProvider === "gemini" && (
-            <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-1">
-              <button
-                type="button"
-                disabled={isProcessing}
-                onClick={() => handleSelectResolution("2K")}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black font-mono transition-colors cursor-pointer disabled:opacity-60 ${
-                  resolution === "2K"
-                    ? "bg-amber-400 text-slate-950"
-                    : "text-slate-300 hover:text-white"
-                }`}
-              >
-                2K
-              </button>
-              <button
-                type="button"
-                disabled={isProcessing}
-                onClick={() => handleSelectResolution("4K")}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black font-mono transition-colors cursor-pointer disabled:opacity-60 ${
-                  resolution === "4K"
-                    ? "bg-amber-400 text-slate-950"
-                    : "text-slate-300 hover:text-white"
-                }`}
-              >
-                4K
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-1.5 bg-slate-800 border border-emerald-500/40 rounded-xl px-2.5 py-1">
+            <label
+              htmlFor="openai-model-input"
+              className="text-[11px] font-bold text-emerald-300 whitespace-nowrap"
+            >
+              موديل OpenAI:
+            </label>
+            <input
+              id="openai-model-input"
+              type="text"
+              dir="ltr"
+              list="openai-image-model-suggestions"
+              disabled={isProcessing}
+              value={openAiModel}
+              onChange={(e) => handleChangeOpenAiModel(e.target.value)}
+              placeholder="gpt-image-2.6-sunburst"
+              className="w-44 sm:w-52 bg-slate-900 border border-slate-700 focus:border-emerald-400 rounded-lg px-2 py-1 text-[11px] font-mono text-white placeholder-slate-500 outline-none disabled:opacity-60"
+            />
+            <datalist id="openai-image-model-suggestions">
+              {Array.from(
+                new Set([
+                  ...availableOpenAiModels,
+                  "gpt-image-2.6-sunburst",
+                  "gpt-image-2.6-flare",
+                  "gpt-image-2.5-sunburst",
+                  "gpt-image-1.5",
+                  "chatgpt-image-latest",
+                ])
+              ).map((modelId) => (
+                <option key={modelId} value={modelId} />
+              ))}
+            </datalist>
+          </div>
         </div>
       </div>
 
@@ -950,15 +1148,17 @@ export default function CustomerPhotoStudio({
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>{errorNotice}</span>
           </div>
-          {originalImage && !isProcessing && suitStyle !== "keep_original" && (
+          {originalImage && !isProcessing && (
             <button
               type="button"
-              onClick={() => void handleProcessPhoto(suitProvider === "openai" ? "gemini" : "openai")}
+              onClick={() =>
+                void handleProcessPhoto(primaryEngine === "openai" ? "artguru" : "openai")
+              }
               className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-extrabold whitespace-nowrap cursor-pointer self-end sm:self-center"
             >
-              {suitProvider === "openai"
-                ? `إعادة تجربة البدلة عبر Gemini (${resolution})`
-                : "إعادة تجربة البدلة عبر OpenAI (2.6)"}
+              {primaryEngine === "openai"
+                ? "التجربة عبر Artguru مباشر"
+                : "إعادة المحاولة عبر OpenAI"}
             </button>
           )}
         </div>
@@ -996,11 +1196,11 @@ export default function CustomerPhotoStudio({
                     type="text"
                     value={customerSearch}
                     onChange={(e) => setCustomerSearch(e.target.value)}
-                    placeholder="ابحث باسم العميل من الفواتير أو المحتملين..."
+                    placeholder="ابحث باسم العميل أو رقم الهاتف من الفواتير أو المحتملين..."
                     className="w-full bg-white border border-slate-300 rounded-lg pr-9 pl-3 py-2 text-xs font-bold text-black focus:outline-hidden focus:border-indigo-500"
                   />
                 </div>
-                <div className="max-h-36 overflow-y-auto divide-y divide-slate-200 bg-white rounded-lg border border-slate-200">
+                <div className="max-h-40 overflow-y-auto divide-y divide-slate-200 bg-white rounded-lg border border-slate-200">
                   {customerSuggestions.length === 0 ? (
                     <div className="p-3 text-center text-xs text-slate-500">لا توجد نتائج مطابقة</div>
                   ) : (
@@ -1010,13 +1210,22 @@ export default function CustomerPhotoStudio({
                         type="button"
                         onClick={() => {
                           setCustomerFullName(c.name);
+                          if (c.phone) setCustomerPhone(c.phone);
                           setCaptionManuallyEdited(false);
                           setTwoWordCaption(extractTwoWordArabicName(c.name));
+                          setMojeebResult(null);
                           setShowCustomerPicker(false);
                         }}
                         className="w-full px-3 py-2 text-right hover:bg-indigo-50 flex items-center justify-between gap-2 text-xs cursor-pointer transition-colors"
                       >
-                        <span className="font-bold text-slate-900 truncate">{c.name}</span>
+                        <div className="min-w-0">
+                          <span className="font-bold text-slate-900 truncate block">{c.name}</span>
+                          {c.phone && (
+                            <span dir="ltr" className="text-[11px] font-mono font-bold text-emerald-700 block text-right">
+                              {c.phone}
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[11px] text-slate-500 shrink-0">{c.source}</span>
                       </button>
                     ))
@@ -1036,6 +1245,24 @@ export default function CustomerPhotoStudio({
                 }}
                 placeholder="مثال: أحمد محمد محمود علي"
                 className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-bold text-black focus:outline-hidden focus:border-slate-900"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                <span>رقم واتساب العميل (لإرسال الصورة عبر قالب مجيب)</span>
+              </label>
+              <input
+                type="tel"
+                dir="ltr"
+                value={customerPhone}
+                onChange={(e) => {
+                  setCustomerPhone(e.target.value);
+                  setMojeebResult(null);
+                }}
+                placeholder="010xxxxxxxx"
+                className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-sm font-mono font-bold text-black text-right focus:outline-hidden focus:border-emerald-600"
               />
             </div>
 
@@ -1068,124 +1295,121 @@ export default function CustomerPhotoStudio({
 
           <hr className="border-slate-200" />
 
-          {/* Studio Retouching & Enhancement Settings */}
+          {/* Stage 1 Settings: Unrestricted OpenAI Controls (White Background + Enhance Quality + Open Details Box) */}
           <div className="space-y-3.5">
-            <h3 className="text-sm font-black text-slate-900">2. إعدادات صقل البشرة والتفاصيل والملابس</h3>
-
-            <div className="grid grid-cols-1 gap-2">
-              <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-blue-200 bg-blue-50/50 hover:bg-blue-50 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={skinRetouch}
-                  onChange={(e) => setSkinRetouch(e.target.checked)}
-                  className="w-4 h-4 mt-0.5 accent-blue-700 rounded cursor-pointer"
-                />
-                <span className="text-xs leading-relaxed">
-                  <strong className="font-black text-slate-900 block">تعزيز البشرة والريتاتش الاستوديو الطبيعي</strong>
-                  <span className="text-[11px] text-slate-600">
-                    توحيد اللون وإزالة اللمعان وظلال تحت العين مع بقاء مسام البشرة الحقيقية
-                  </span>
-                </span>
-              </label>
-
-              <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={detailSharpening}
-                  onChange={(e) => setDetailSharpening(e.target.checked)}
-                  className="w-4 h-4 mt-0.5 accent-slate-900 rounded cursor-pointer"
-                />
-                <span className="text-xs leading-relaxed">
-                  <strong className="font-black text-slate-900 block">صقل التفاصيل الدقيقة ووضوح الطباعة</strong>
-                  <span className="text-[11px] text-slate-600">
-                    إبراز حدة العيون والرموش والشعر ونسيج البدلة وإزالة التشويش
-                  </span>
-                </span>
-              </label>
-
-              <label className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={whiteBackground}
-                  onChange={(e) => setWhiteBackground(e.target.checked)}
-                  className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
-                />
-                <span className="text-xs font-bold text-slate-900">تغيير الخلفية إلى أبيض نقي قياسي للجوازات</span>
-              </label>
-
-              <label className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={enhanceLighting}
-                  onChange={(e) => setEnhanceLighting(e.target.checked)}
-                  className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
-                />
-                <span className="text-xs font-bold text-slate-900">توازن إضاءة الاستوديو الاحترافية (Dual Softbox)</span>
-              </label>
-
-              <label className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={centerFraming}
-                  onChange={(e) => setCenterFraming(e.target.checked)}
-                  className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
-                />
-                <span className="text-xs font-bold text-slate-900">تأطير وتوسيط 4×6 تلقائياً قبل المعالجة (لتثبيت الملامح)</span>
-              </label>
+            <div>
+              <h3 className="text-sm font-black text-slate-900">
+                2. خيارات المعالجة عبر {primaryEngine === "artguru" ? "Artguru" : "OpenAI"}
+              </h3>
+              <p className="text-[11px] font-semibold text-emerald-800 mt-0.5">
+                {primaryEngine === "artguru"
+                  ? "عزل الخلفية وتحسين الجودة مباشرة عبر Artguru."
+                  : "تعامل مباشر ومرن بدون أي قيود أو شروط إضافية — اختر المطلوب واكتب أي تفاصيل تريد تنفيذها في الصورة."}
+              </p>
             </div>
 
-            {/* Suit Style Selector + Live Pipeline Indicator */}
-            <div className="space-y-2 pt-1">
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <label className="text-xs font-bold text-slate-700 block">اختيار الملابس (تحديد مسار المعالجة):</label>
-                {suitStyle === "keep_original" ? (
-                  <span className="text-[10px] font-extrabold text-teal-900 bg-teal-50 border border-teal-200 rounded-md px-2 py-0.5">
-                    المسار: Artguru فقط (اقتصادي · بدون OpenAI)
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-extrabold text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-md px-2 py-0.5">
-                    1) عزل Artguru ← 2) بدلة {suitProvider === "openai" ? "OpenAI" : "Gemini"} ← 3) فينيش Artguru
-                  </span>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {SUIT_OPTIONS.map((opt) => {
-                  const active = suitStyle === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setSuitStyle(opt.value)}
-                      className={`p-2.5 rounded-xl border text-right transition-all cursor-pointer ${
-                        active
-                          ? "bg-slate-900 text-white border-slate-900 shadow-xs"
-                          : "bg-white text-slate-800 border-slate-200 hover:bg-slate-50"
-                      }`}
+            {/* Two Primary Interactive Toggle Buttons: White Background + Quality Enhancement */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => setWhiteBackground((v) => !v)}
+                className={`px-3 py-3 rounded-xl border-2 text-xs font-black transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5 ${
+                  whiteBackground
+                    ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                <CheckCircle2 className={`w-4 h-4 shrink-0 ${whiteBackground ? "text-white" : "text-slate-400"}`} />
+                <span>خلفية بيضاء</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => setEnhanceQuality((v) => !v)}
+                className={`px-3 py-3 rounded-xl border-2 text-xs font-black transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5 ${
+                  enhanceQuality
+                    ? "bg-slate-900 text-white border-slate-900 shadow-xs"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                <Sparkles className={`w-4 h-4 shrink-0 ${enhanceQuality ? "text-amber-400" : "text-slate-400"}`} />
+                <span>تحسين جودة الصورة</span>
+              </button>
+            </div>
+
+            {/* Always-Visible Free Details Input Box for OpenAI */}
+            {primaryEngine !== "artguru" && (
+              <>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="openai-free-details"
+                      className="block text-xs font-extrabold text-slate-800"
                     >
-                      <span className="block text-xs font-extrabold">{opt.label}</span>
-                      <span className={`block text-[10px] mt-0.5 ${active ? "text-slate-300" : "text-slate-500"}`}>
-                        {opt.hint}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                      تفاصيل إضافية مطلوبة في الصورة (اختياري):
+                    </label>
+                    {customDetails.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomDetails("")}
+                        className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        مسح
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    id="openai-free-details"
+                    rows={3}
+                    disabled={isProcessing}
+                    value={customDetails}
+                    onChange={(e) => setCustomDetails(e.target.value)}
+                    placeholder="اكتب هنا أي تفاصيل تريدها في الصورة بحرية (مثال: بدلة كحلي بكرافتة، تعديل الإضاءة، إزالة لمعة النظارة، قميص أبيض...)"
+                    className="w-full bg-slate-50 border border-slate-300 focus:border-slate-900 focus:bg-white rounded-xl px-3 py-2 text-xs font-bold text-slate-900 placeholder-slate-400 outline-none resize-y disabled:opacity-60"
+                  />
+                </div>
 
-            {suitStyle !== "keep_original" && (
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer select-none pt-1">
-                <input
-                  type="checkbox"
-                  checked={allowFallback}
-                  onChange={(e) => setAllowFallback(e.target.checked)}
-                  className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
-                />
-                <span>التبديل التلقائي بين OpenAI و Gemini لتلبيس البدلة في حال تعذر أحدهما</span>
-              </label>
+                {/* Quick Suit Presets (Optional) */}
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-bold text-slate-600">اختيار سريع للملابس (اختياري):</span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {SUIT_OPTIONS.map((opt) => {
+                      const selected = suitStyle === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => setSuitStyle(opt.value)}
+                          className={`px-2.5 py-2 rounded-xl border text-right transition-all cursor-pointer disabled:opacity-60 ${
+                            selected
+                              ? "bg-slate-900 text-white border-slate-900 shadow-xs"
+                              : "bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200"
+                          }`}
+                        >
+                          <span className="block text-[11px] font-black">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
             )}
+
+            <label className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={centerFraming}
+                onChange={(e) => setCenterFraming(e.target.checked)}
+                className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
+              />
+              <span className="text-xs font-bold text-slate-900">ضبط وتوسيط مقاس 4.5×5.5 سم تلقائياً (أعلى الرأس للأعلى)</span>
+            </label>
           </div>
 
-          {/* Primary Process Action */}
+          {/* Stage 1 Primary Process Action */}
           <button
             type="button"
             disabled={!originalImage || isProcessing || isDetectingFace}
@@ -1206,9 +1430,15 @@ export default function CustomerPhotoStudio({
               <>
                 <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
                 <span>
-                  {suitStyle === "keep_original"
-                    ? "معالجة كاملة عبر Artguru (عزل الخلفية + تحسين الجودة)"
-                    : `عزل Artguru + تلبيس البدلة (${suitProvider === "openai" ? "OpenAI" : "Gemini"}) + فينيش Artguru`}
+                  {primaryEngine === "artguru"
+                    ? "تجهيز الصورة عبر Artguru مباشر"
+                    : whiteBackground && enhanceQuality
+                      ? "إزالة الخلفية وتحسين الجودة عبر OpenAI"
+                      : whiteBackground
+                        ? "إزالة الخلفية البيضاء عبر OpenAI"
+                        : enhanceQuality
+                          ? "تحسين جودة الصورة عبر OpenAI"
+                          : "تنفيذ التعديل عبر OpenAI"}
                 </span>
               </>
             )}
@@ -1349,7 +1579,7 @@ export default function CustomerPhotoStudio({
                 </div>
                 <p className="text-[11px] text-slate-400 flex items-center justify-center gap-1">
                   <Clipboard className="w-3.5 h-3.5" />
-                  <span>دعم اللصق السريع (Ctrl + V) — يدعم دقة 2K / 4K وطباعة 600 DPI</span>
+                  <span>دعم اللصق السريع (Ctrl + V) — يدعم دقة 2K وطباعة 600 DPI</span>
                 </p>
               </div>
             ) : (
@@ -1385,13 +1615,7 @@ export default function CustomerPhotoStudio({
                     </div>
                     {lastUsedProvider && (
                       <span className="text-[11px] font-mono font-bold text-slate-600">
-                        {lastUsedModel ||
-                          (lastUsedProvider === "artguru"
-                            ? "Artguru"
-                            : lastUsedProvider === "gemini"
-                              ? "Gemini"
-                              : "OpenAI")}{" "}
-                        · 4.5×6.5 سم
+                        {lastUsedModel || (lastUsedProvider === "artguru" ? "Artguru" : "OpenAI")} · 4.5×6.5 سم
                       </span>
                     )}
                   </div>
@@ -1588,14 +1812,86 @@ export default function CustomerPhotoStudio({
                   </div>
                 )}
 
-                {/* LIVE INSTANT PRO STUDIO FINISHING BAR (No AI Wait / Zero Extra API Cost!) */}
+                {/* STAGE 2: ARTGURU QUALITY ENHANCEMENT (RIGHT AFTER STAGE 1!) */}
+                {composedCardImage && !isProcessing && (
+                  <div
+                    className={`rounded-2xl p-4 border-2 transition-all space-y-3 ${
+                      artguruPolished
+                        ? "bg-emerald-50/70 border-emerald-300"
+                        : "bg-teal-50/80 border-teal-400 shadow-xs"
+                    }`}
+                  >
+                    {!artguruPolished ? (
+                      <>
+                        <div>
+                          <h4 className="text-xs sm:text-sm font-black text-teal-950 flex items-center gap-1.5">
+                            <Sparkles className="w-4 h-4 text-teal-700 shrink-0" />
+                            <span>المرحلة 2: تحسين جودة الصورة عبر Artguru</span>
+                          </h4>
+                          <p className="text-[11px] font-semibold text-teal-900/80 mt-0.5">
+                            ارفع جودة ونقاء الصورة عبر Artguru الآن، وبعدها يمكنك عمل تفتيح ونضارة البشرة باليد في المرحلة 3 أدناه
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isProcessing || isPolishingArtguru}
+                            onClick={() => void handleFinalArtguruPolish()}
+                            className="flex-1 sm:flex-none px-5 py-3 bg-teal-700 hover:bg-teal-800 active:scale-[0.99] text-white rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-4 h-4 text-teal-200 shrink-0" />
+                            <span>المرحلة 2: تحسين الجودة عبر Artguru (HD)</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isProcessing}
+                            onClick={() => void handleProcessPhoto("openai")}
+                            className="px-3.5 py-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+                          >
+                            إعادة تنفيذ مرحلة 1 عبر OpenAI
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2 text-emerald-950">
+                          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                          <div>
+                            <span className="block text-xs sm:text-sm font-black">
+                              تم تحسين جودة الصورة عبر Artguru بنجاح
+                            </span>
+                            <span className="block text-[11px] font-semibold text-emerald-800">
+                              اضبط الآن تفتيح البشرة والنضارة باليد أدناه (إن أردت) ثم اطبع الكارت مباشرة
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {preArtguruImage && (
+                            <button
+                              type="button"
+                              onClick={handleRevertBeforeArtguru}
+                              className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg text-[11px] font-bold cursor-pointer"
+                            >
+                              الرجوع قبل Artguru
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* STAGE 3: MANUAL HAND FINISHING (SKIN BRIGHTNESS & FRESHNESS BY HAND!) */}
                 {aiRawImage && !isProcessing && (
                   <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <SlidersHorizontal className="w-4 h-4 text-slate-900" />
-                        <h4 className="text-xs font-black text-slate-900">
-                          صقل الاستوديو الفوري وتثبيت الملامح (تحديث لحظي بدون إعادة معالجة)
+                        <h4 className="text-xs sm:text-sm font-black text-slate-900">
+                          المرحلة 3: تفتيح البشرة والنضارة باليد (تحديث فوري لحظي)
                         </h4>
                       </div>
                       <button
@@ -1603,7 +1899,7 @@ export default function CustomerPhotoStudio({
                         onClick={handleResetStudioFinish}
                         className="text-[11px] font-bold text-indigo-700 hover:underline cursor-pointer"
                       >
-                        إعادة ضبط افتراضي
+                        تصفير التعديلات اليدوية
                       </button>
                     </div>
 
@@ -1626,6 +1922,22 @@ export default function CustomerPhotoStudio({
 
                       <div className="space-y-1">
                         <div className="flex justify-between text-[11px] font-bold text-slate-700">
+                          <span>تفتيح الإضاءة (Exposure)</span>
+                          <span className="font-mono">{exposure >= 0 ? `+${exposure}` : exposure}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-20}
+                          max={25}
+                          step={1}
+                          value={exposure}
+                          onChange={(e) => setExposure(Number(e.target.value))}
+                          className="w-full accent-slate-900"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px] font-bold text-slate-700">
                           <span>صقل التفاصيل والحدّة (Clarity & Sharpen)</span>
                           <span className="font-mono">{detailClarity}%</span>
                         </div>
@@ -1636,22 +1948,6 @@ export default function CustomerPhotoStudio({
                           step={2}
                           value={detailClarity}
                           onChange={(e) => setDetailClarity(Number(e.target.value))}
-                          className="w-full accent-slate-900"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <div className="flex justify-between text-[11px] font-bold text-slate-700">
-                          <span>إضاءة الاستوديو (Exposure)</span>
-                          <span className="font-mono">{exposure >= 0 ? `+${exposure}` : exposure}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={-20}
-                          max={25}
-                          step={1}
-                          value={exposure}
-                          onChange={(e) => setExposure(Number(e.target.value))}
                           className="w-full accent-slate-900"
                         />
                       </div>
@@ -1671,20 +1967,46 @@ export default function CustomerPhotoStudio({
                           className="w-full accent-slate-900"
                         />
                       </div>
+
+                      <div className="space-y-1 sm:col-span-2 pt-1 border-t border-slate-200/80">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-700">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-emerald-900 font-extrabold">
+                            <input
+                              type="checkbox"
+                              checked={naturalColorMatch}
+                              onChange={(e) => setNaturalColorMatch(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-emerald-700 rounded cursor-pointer"
+                            />
+                            <span>تثبيت الألوان الطبيعية من الصورة الأصلية تلقائياً (منع المبالغة في الألوان)</span>
+                          </label>
+                          <span className="font-mono text-slate-700">
+                            تشبّع الألوان: {saturation > 0 ? `+${saturation}%` : `${saturation}%`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-45}
+                          max={20}
+                          step={2}
+                          value={saturation}
+                          onChange={(e) => setSaturation(Number(e.target.value))}
+                          className="w-full accent-emerald-700"
+                        />
+                      </div>
                     </div>
 
-                    {/* Smooth Original Facial Likeness Anchor */}
+                    {/* Optional Smooth Original Facial Likeness Anchor */}
                     <div className="pt-2.5 border-t border-slate-200 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] font-black text-slate-800">
-                          دمج ملامح الوجه الأصلي (لتعزيز التطابق):{" "}
+                          دمج الوجه الأصلي يدوياً (اختياري):{" "}
                           <span className="font-mono text-emerald-700">{faceBlendStrength}%</span>
                         </span>
                         <div className="flex flex-wrap items-center gap-1.5">
                           {[
-                            { val: 0, label: "0% ريتاتش 2K/4K" },
-                            { val: 25, label: "25% توازن استوديو" },
-                            { val: 60, label: "60% تثبيت قوي" },
+                            { val: 0, label: "0% بدون دمج" },
+                            { val: 25, label: "25%" },
+                            { val: 60, label: "60%" },
                             { val: 100, label: "100% وجه أصلي" },
                           ].map((preset) => (
                             <button
@@ -1778,9 +2100,12 @@ export default function CustomerPhotoStudio({
                   </div>
                 )}
 
-                {/* Export & Print Action Strip */}
+                {/* STAGE 3: EXPORT & PRINT ACTION STRIP (Unchanged Printing Workflow) */}
                 {composedCardImage && !isProcessing && (
-                  <div className="border-t border-slate-200 pt-4 space-y-3">
+                  <div className="border-t border-slate-200 pt-4 space-y-2.5">
+                    <div className="text-xs font-black text-slate-800">
+                      المرحلة 3: الطباعة والتحميل (4.5×6.5 سم · صافي الشخص 4.5×5.5 سم)
+                    </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
@@ -1818,22 +2143,170 @@ export default function CustomerPhotoStudio({
                         <span>تحميل كارت 4 صور (بعلامات القص)</span>
                       </button>
 
-                      {suitStyle !== "keep_original" && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleProcessPhoto(
-                              suitProvider === "openai" ? "gemini" : "openai"
-                            )
-                          }
-                          className="px-3.5 py-2.5 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-800 rounded-xl text-xs font-bold cursor-pointer mr-auto"
-                        >
-                          {suitProvider === "openai"
-                            ? `تجربة البدلة عبر Gemini (${resolution}) + فينيش Artguru`
-                            : "تجربة البدلة عبر OpenAI + فينيش Artguru"}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMojeebPanel((v) => !v);
+                          setMojeebResult(null);
+                        }}
+                        className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors ${
+                          showMojeebPanel
+                            ? "bg-green-700 text-white"
+                            : "bg-green-600 hover:bg-green-700 text-white"
+                        }`}
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        <span>إرسال الصورة عبر قالب واتساب (مجيب)</span>
+                      </button>
                     </div>
+
+                    {/* Inline Mojeeb WhatsApp Image Template Dispatch Panel */}
+                    {showMojeebPanel && (
+                      <div className="mt-3 p-4 rounded-2xl border-2 border-green-300 bg-green-50/70 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-xs sm:text-sm font-black text-green-950 flex items-center gap-1.5">
+                            <Send className="w-4 h-4 text-green-700 shrink-0" />
+                            <span>إرسال الصورة الشخصية للعميل عبر قالب واتساب (مجيب API)</span>
+                          </h4>
+                          {customerFullName.trim() && (
+                            <span className="text-[11px] font-bold text-green-900 bg-white border border-green-200 rounded-lg px-2.5 py-0.5">
+                              العميل: {customerFullName.trim()}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-extrabold text-green-950">
+                              رقم واتساب العميل
+                            </label>
+                            <input
+                              type="tel"
+                              dir="ltr"
+                              value={customerPhone}
+                              onChange={(e) => {
+                                setCustomerPhone(e.target.value);
+                                setMojeebResult(null);
+                              }}
+                              placeholder="010xxxxxxxx"
+                              className="w-full bg-white border border-green-300 focus:border-green-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black text-right outline-none"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-extrabold text-green-950">
+                              اسم القالب المعتمد في مجيب
+                            </label>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              value={mojeebTemplateName}
+                              onChange={(e) => {
+                                setMojeebTemplateName(e.target.value);
+                                setMojeebResult(null);
+                              }}
+                              placeholder="customer_photo_ready"
+                              className="w-full bg-white border border-green-300 focus:border-green-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black outline-none"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-extrabold text-green-950">
+                              لغة القالب
+                            </label>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              value={mojeebTemplateLang}
+                              onChange={(e) => setMojeebTemplateLang(e.target.value)}
+                              placeholder="ar"
+                              className="w-full bg-white border border-green-300 focus:border-green-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex items-center bg-white border border-green-200 rounded-xl p-1">
+                              <button
+                                type="button"
+                                onClick={() => setMojeebPhotoVariant("portrait")}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                                  mojeebPhotoVariant === "portrait"
+                                    ? "bg-green-700 text-white"
+                                    : "text-green-900 hover:bg-green-50"
+                                }`}
+                              >
+                                الصورة صافية (بدون اسم)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setMojeebPhotoVariant("card")}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                                  mojeebPhotoVariant === "card"
+                                    ? "bg-green-700 text-white"
+                                    : "text-green-900 hover:bg-green-50"
+                                }`}
+                              >
+                                الكارت بالاسم (4.5×6.5)
+                              </button>
+                            </div>
+
+                            {!(
+                              savedSettingsPhotoTpl?.name?.trim() === mojeebTemplateName.trim() &&
+                              savedSettingsPhotoTpl?.parameters &&
+                              savedSettingsPhotoTpl.parameters.length > 0
+                            ) && (
+                              <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-green-950 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={mojeebIncludeNameParam}
+                                  onChange={(e) => setMojeebIncludeNameParam(e.target.checked)}
+                                  className="w-4 h-4 accent-green-700 rounded cursor-pointer"
+                                />
+                                <span>إرسال اسم العميل كمتغيّر {"{{1}}"}</span>
+                              </label>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isSendingMojeeb}
+                            onClick={() => void handleSendPhotoViaMojeeb()}
+                            className="px-5 py-2.5 bg-green-700 hover:bg-green-800 disabled:opacity-60 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-xs cursor-pointer"
+                          >
+                            {isSendingMojeeb ? (
+                              <>
+                                <RefreshCw className="w-4 h-4 animate-spin" />
+                                <span>جاري رفع وإرسال الصورة...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Send className="w-4 h-4" />
+                                <span>إرسال الصورة الآن عبر مجيب</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        {mojeebResult && (
+                          <div
+                            className={`p-3 rounded-xl text-xs font-bold flex items-start gap-2 ${
+                              mojeebResult.type === "success"
+                                ? "bg-emerald-100 border border-emerald-300 text-emerald-950"
+                                : "bg-rose-100 border border-rose-300 text-rose-950"
+                            }`}
+                          >
+                            {mojeebResult.type === "success" ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                            ) : (
+                              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                            )}
+                            <span>{mojeebResult.text}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1880,13 +2353,17 @@ export default function CustomerPhotoStudio({
                     type="button"
                     onClick={() => {
                       setCustomerFullName(item.customerFullName);
+                      if (item.customerPhone) setCustomerPhone(item.customerPhone);
                       setTwoWordCaption(item.twoWordName);
                       setCaptionManuallyEdited(true);
+                      setMojeebResult(null);
                       setOriginalImage(item.originalImage);
                       setDetectedGeometry(item.geometry);
                       setAlignedHighRes(item.alignedHighRes);
                       setAlignedRegion(item.region);
                       setAiRawImage(item.aiRawImage);
+                      setPreArtguruImage(item.preArtguruImage ?? null);
+                      setArtguruPolished(Boolean(item.artguruPolished));
                       setLastUsedProvider(item.provider);
                       setLastUsedModel(item.model);
                       setSuitStyle(item.suitStyle);
@@ -1904,11 +2381,13 @@ export default function CustomerPhotoStudio({
                       {item.twoWordName}
                     </span>
                     <span className="block text-[10px] text-slate-400">
-                      {item.suitStyle === "keep_original"
-                        ? "Artguru"
+                      {item.artguruPolished
+                        ? item.provider === "artguru"
+                          ? "Artguru"
+                          : "OpenAI+Art"
                         : item.provider === "openai"
-                          ? "Art+OpenAI"
-                          : "Art+Gemini"}{" "}
+                          ? "OpenAI"
+                          : "Artguru"}{" "}
                       · {item.createdAt}
                     </span>
                   </button>

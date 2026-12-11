@@ -811,7 +811,7 @@ export interface DetectedPortraitGeometry {
 
 export async function detectPortraitFace(params: {
   image: string;
-  preferredProvider?: "openai" | "gemini";
+  preferredProvider?: "openai";
 }): Promise<{ status: string; geometry: DetectedPortraitGeometry }> {
   const defaultGeometry: DetectedPortraitGeometry = {
     faceCenterX: 500,
@@ -848,10 +848,9 @@ export async function detectPortraitFace(params: {
   return { status: "fallback", geometry: defaultGeometry };
 }
 
-export type PassportPhotoProvider = "artguru" | "openai" | "gemini";
+export type PassportPhotoProvider = "artguru" | "openai";
 export type ArtguruEnhanceMode = "enhance" | "unblur" | "upscale";
 export type ArtguruStage = "full" | "remove_bg_only" | "enhance_only";
-export type PassportPhotoResolution = "2K" | "4K";
 
 export async function enhancePassportPhotoWithArtguru(params: {
   image: string;
@@ -1015,22 +1014,41 @@ export async function enhancePassportPhotoWithArtguru(params: {
   throw new Error("استغرقت معالجة الصورة عبر Artguru وقتاً أطول من المعتاد، يرجى إعادة المحاولة.");
 }
 
+export async function fetchAvailableOpenAiImageModels(): Promise<string[]> {
+  try {
+    const response = await fetch("/api/photo/openai-models", {
+      method: "GET",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) return [];
+    const data = await response.json().catch(() => ({}));
+    return Array.isArray(data?.models) ? data.models.filter((m: any) => typeof m === "string" && m.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function enhancePassportPhotoWithAI(params: {
   image: string;
   mask?: string;
   preferredProvider: PassportPhotoProvider;
   openAiModel?: string;
   artguruMode?: ArtguruEnhanceMode;
-  resolution?: PassportPhotoResolution;
   whiteBackground?: boolean;
+  enhanceQuality?: boolean;
   enhanceLighting?: boolean;
   skinRetouch?: boolean;
   detailSharpening?: boolean;
   centerFraming?: boolean;
   suitStyle?: PassportPhotoSuitStyle;
+  customClothingNote?: string;
+  customOpenAiPrompt?: string;
   allowFallback?: boolean;
   faceLockMode?: boolean;
   attireOnlyMode?: boolean;
+  onProgress?: (stageLabel: string) => void;
 }): Promise<{
   status: string;
   provider: PassportPhotoProvider;
@@ -1039,18 +1057,31 @@ export async function enhancePassportPhotoWithAI(params: {
   image: string;
   fallbackNotice?: string;
 }> {
-  const maxAttempts = 3;
+  const { onProgress, ...requestPayload } = params;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    // On retry after a truncated/empty 4K response, step down cleanly to 2K so transfer succeeds reliably
-    const requestPayload =
-      attempt > 1 && params.resolution === "4K"
-        ? { ...params, resolution: "2K" as PassportPhotoResolution }
-        : params;
+  const parseJsonResponse = async (response: Response) => {
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    const rawText = await response.text().catch(() => "");
+    const trimmed = rawText.trim();
+    const looksLikeHtml = trimmed.startsWith("<") || contentType.includes("text/html");
+    let parsed: any = null;
+    if (trimmed && !looksLikeHtml) {
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        parsed = null;
+      }
+    }
+    return { parsed, looksLikeHtml, trimmed };
+  };
 
+  // Step 1: Start background job (returns HTTP 202 + jobId in <100ms — never trips proxy timeouts!)
+  let jobId = "";
+  const maxStartAttempts = 3;
+  for (let attempt = 1; attempt <= maxStartAttempts; attempt++) {
     let response: Response;
     try {
-      response = await fetch("/api/photo/enhance-passport", {
+      response = await fetch("/api/photo/enhance-passport/start", {
         method: "POST",
         cache: "no-store",
         credentials: "same-origin",
@@ -1061,72 +1092,169 @@ export async function enhancePassportPhotoWithAI(params: {
         body: JSON.stringify(requestPayload),
       });
     } catch {
-      if (attempt < maxAttempts) {
+      if (attempt < maxStartAttempts) {
         await new Promise((r) => setTimeout(r, 1200));
         continue;
       }
       throw new Error("تعذر الاتصال بخادم معالجة الصور حالياً، يرجى التحقق من الاتصال وإعادة المحاولة.");
     }
 
-    const contentType = (response.headers.get("content-type") || "").toLowerCase();
-    const rawText = await response.text().catch(() => "");
-    const trimmed = rawText.trim();
-    const looksLikeHtml = trimmed.startsWith("<") || contentType.includes("text/html");
-
-    let parsed: any = null;
-    if (trimmed && !looksLikeHtml) {
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        parsed = null;
-      }
-    }
+    const { parsed, looksLikeHtml } = await parseJsonResponse(response);
 
     if (!response.ok) {
       if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
         throw new Error(parsed.error);
       }
-      const isTransientGateway = response.status === 502 || response.status === 503 || response.status === 504;
-      if ((isTransientGateway || looksLikeHtml) && attempt < maxAttempts) {
+      const isTransient = response.status === 502 || response.status === 503 || response.status === 504;
+      if ((isTransient || looksLikeHtml) && attempt < maxStartAttempts) {
         await new Promise((r) => setTimeout(r, 1400));
         continue;
       }
       if (looksLikeHtml) {
         throw new Error(
-          "أعاد الخادم صفحة ويب (HTML) بدلاً من استجابة معالجة الصور (قد يكون الخادم يعيد التشغيل أو انتهت جلسة المعاينة). يرجى تحديث الصفحة (F5) ثم إعادة المحاولة."
+          "أعاد الخادم صفحة ويب (HTML) أثناء بدء المعالجة — قد تكون جلسة المعاينة انتهت. يرجى تحديث الصفحة (F5) ثم إعادة المحاولة."
         );
       }
-      throw new Error(`فشلت معالجة الصورة الشخصية (رمز الحالة ${response.status})، يرجى إعادة المحاولة.`);
+      throw new Error(`فشل بدء معالجة الصورة (رمز الحالة ${response.status})، يرجى إعادة المحاولة.`);
     }
 
-    if (parsed && typeof parsed === "object" && typeof parsed.image === "string" && parsed.image.trim()) {
-      return parsed;
+    if (parsed && typeof parsed.jobId === "string" && parsed.jobId.trim()) {
+      jobId = parsed.jobId.trim();
+      if (typeof parsed.stage === "string" && parsed.stage.trim()) {
+        onProgress?.(parsed.stage.trim());
+      }
+      break;
     }
 
-    // HTTP 200 returned HTML, empty body, or truncated large JSON (e.g., 4K PNG over proxy or server wake-up)
-    if (attempt < maxAttempts) {
+    if (attempt < maxStartAttempts) {
       await new Promise((r) => setTimeout(r, 1400));
       continue;
     }
 
-    if (looksLikeHtml) {
-      throw new Error(
-        "أعاد الخادم صفحة ويب (HTML) بدلاً من الصورة المعالجة — يحدث ذلك عند استيقاظ الخادم أو انتهاء جلسة المعاينة. يرجى تحديث الصفحة (F5) ثم إعادة المحاولة."
-      );
-    }
-
-    if (!trimmed) {
-      throw new Error(
-        "أعاد الخادم استجابة فارغة أثناء معالجة الصورة (غالباً بسبب انتهاء مهلة البروكسي أو حجم الصورة الكبير). جرّب دقة 2K أو أعد المحاولة."
-      );
-    }
-
     throw new Error(
-      "وصلت بيانات الصورة من الخادم غير مكتملة (انقطع التحميل بسبب كبر حجم الملف). جرّب اختيار دقة 2K أو أعد المحاولة."
+      looksLikeHtml
+        ? "أعاد الخادم صفحة ويب (HTML) أثناء بدء المعالجة — يرجى تحديث الصفحة (F5) ثم إعادة المحاولة."
+        : "تعذر بدء جلسة معالجة الصورة على الخادم، يرجى إعادة المحاولة."
     );
   }
 
-  throw new Error("تعذر قراءة الصورة المعالجة من الخادم، يرجى إعادة المحاولة.");
+  if (!jobId) {
+    throw new Error("تعذر استلام رقم مهمة معالجة الصورة من الخادم.");
+  }
+
+  // Step 2: Poll ultra-lightweight status endpoint every 1.5s until ready (tolerates transient network/proxy hiccups)
+  const pollDeadline = Date.now() + 165_000;
+  let consecutivePollFailures = 0;
+  let readyMeta: {
+    provider: PassportPhotoProvider;
+    model: string;
+    usedMask?: boolean;
+    fallbackNotice?: string;
+  } | null = null;
+
+  while (Date.now() < pollDeadline) {
+    await new Promise((r) => setTimeout(r, 1500));
+
+    let pollResp: Response;
+    try {
+      pollResp = await fetch(`/api/photo/enhance-passport/status/${encodeURIComponent(jobId)}`, {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" },
+      });
+    } catch {
+      consecutivePollFailures++;
+      if (consecutivePollFailures >= 6) {
+        throw new Error("انقطع الاتصال بالخادم أثناء انتظار نتيجة المعالجة، يرجى إعادة المحاولة.");
+      }
+      continue;
+    }
+
+    const { parsed, looksLikeHtml } = await parseJsonResponse(pollResp);
+
+    if (looksLikeHtml || !parsed) {
+      consecutivePollFailures++;
+      if (consecutivePollFailures >= 5) {
+        throw new Error(
+          "أعاد الخادم صفحة ويب مؤقتة أثناء متابعة المعالجة — يرجى تحديث الصفحة (F5) ثم إعادة المحاولة."
+        );
+      }
+      continue;
+    }
+
+    consecutivePollFailures = 0;
+
+    if (parsed.status === "error" || !pollResp.ok) {
+      throw new Error(
+        (typeof parsed.error === "string" && parsed.error.trim()) ||
+          "تعذر إتمام معالجة الصورة حالياً، يرجى إعادة المحاولة."
+      );
+    }
+
+    if (parsed.status === "pending") {
+      if (typeof parsed.stage === "string" && parsed.stage.trim()) {
+        onProgress?.(parsed.stage.trim());
+      }
+      continue;
+    }
+
+    if (parsed.status === "ready") {
+      readyMeta = {
+        provider: (parsed.provider as PassportPhotoProvider) || params.preferredProvider,
+        model: String(parsed.model || "openai"),
+        usedMask: Boolean(parsed.usedMask),
+        fallbackNotice: typeof parsed.fallbackNotice === "string" ? parsed.fallbackNotice : undefined,
+      };
+      break;
+    }
+  }
+
+  if (!readyMeta) {
+    throw new Error("استغرقت معالجة الصورة وقتاً أطول من المعتاد، يرجى إعادة المحاولة.");
+  }
+
+  // Step 3: Download processed image directly as binary Blob (33% smaller than base64 JSON, zero truncation)
+  onProgress?.("جاري تنزيل الصورة المعالجة عالية الدقة...");
+  const blobToDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("تعذر قراءة بيانات الصورة الناتجة."));
+      reader.readAsDataURL(blob);
+    });
+
+  for (let dlAttempt = 1; dlAttempt <= 3; dlAttempt++) {
+    try {
+      const resImg = await fetch(`/api/photo/enhance-passport/result/${encodeURIComponent(jobId)}`, {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      const ct = (resImg.headers.get("content-type") || "").toLowerCase();
+      if (resImg.ok && ct.startsWith("image/")) {
+        const blob = await resImg.blob();
+        if (blob.size > 0) {
+          const dataUrl = await blobToDataUrl(blob);
+          return {
+            status: "success",
+            provider: readyMeta.provider,
+            model: readyMeta.model,
+            usedMask: readyMeta.usedMask,
+            image: dataUrl,
+            fallbackNotice: readyMeta.fallbackNotice,
+          };
+        }
+      }
+    } catch {
+      // retry cleanly below
+    }
+    if (dlAttempt < 3) {
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+
+  throw new Error("تعذر تنزيل الصورة المعالجة من الخادم، يرجى إعادة المحاولة.");
 }
 
 export interface VoiceExtractedCustomer {
@@ -1418,3 +1546,56 @@ export async function sendWhatsAppTemplateViaMojeeb(payload: MojeebTemplateSendP
     };
   }
 }
+
+export interface MojeebPhotoTemplateSendPayload {
+  image: string;
+  to: string;
+  templateName: string;
+  templateLanguage: string;
+  parameters?: Record<string, string>;
+  buttons?: MojeebTemplateButtonInput[];
+  idempotencyKey?: string;
+}
+
+export async function sendCustomerPhotoViaMojeebTemplate(
+  payload: MojeebPhotoTemplateSendPayload
+): Promise<MojeebSendResponse & { photoUrl?: string }> {
+  try {
+    const response = await fetch("/api/whatsapp/mojeeb/send-photo-template", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        success: false,
+        error: data.error || "فشل إرسال الصورة عبر قالب واتساب مجيب (Mojeeb API).",
+        code: data.code,
+        retryAfter: data.retryAfter,
+        availablePhones: data.availablePhones,
+        availableTemplates: data.availableTemplates,
+        availableLanguages: data.availableLanguages,
+        httpStatus: response.status,
+        correlationId: data.correlationId,
+        photoUrl: data.photoUrl,
+      };
+    }
+    return {
+      success: true,
+      status: data.status,
+      message: data.message,
+      data: data.data,
+      correlationId: data.correlationId,
+      httpStatus: response.status,
+      photoUrl: data.photoUrl,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || "تعذر الاتصال بخادم التطبيق لإرسال الصورة عبر مجيب.",
+      code: "network_error",
+    };
+  }
+}
+

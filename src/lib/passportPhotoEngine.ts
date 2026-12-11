@@ -30,23 +30,27 @@ export interface Stage1AlignmentOptions {
 }
 
 export interface Stage1AlignmentResult {
-  alignedHighResDataUrl: string; // 1600x2400 PNG (master for high-res studio finishing & Gemini 2K/4K input)
-  alignedAiPngDataUrl: string;   // 1024x1536 PNG (exact pixel match for OpenAI mask)
+  alignedHighResDataUrl: string;  // Full native un-downsized portrait (never shrunk below original crop pixels!)
+  alignedAiPngDataUrl: string;    // Same full native resolution (PNG when <= 24MB, else high-quality JPEG at exact native dims)
+  nativeWidth: number;            // Exact pixel width of alignedNative image (for 1:1 matching OpenAI mask)
+  nativeHeight: number;           // Exact pixel height of alignedNative image (for 1:1 matching OpenAI mask)
   region: AlignedFaceRegion;
 }
 
 export interface StudioFinishOptions {
-  // Pro Studio Photographic Finishing (applied across the 1600x2400 portrait while protecting pure white BG)
-  skinGlow: number;           // 0..100 (default 22 — lifts under-eye shadows & adds clean studio vitality)
-  detailClarity: number;      // 0..100 (default 40 — crisp 3x3 optical sharpening for eyes, hair & suit)
-  exposure: number;           // -20..25 (default 2)
-  contrast: number;           // -15..25 (default 6)
+  // Pro Studio Photographic Finishing (applied across the portrait while protecting pure white BG)
+  skinGlow: number;           // 0..100
+  detailClarity: number;      // 0..100
+  exposure: number;           // -20..25
+  contrast: number;           // -15..25
+  saturation?: number;        // -45..25 (0 = natural)
+  naturalColorMatch?: boolean; // Automatically pulls exaggerated AI saturation & tint back to original photo's true colors
   // Optional Feathered Original Face Blend (0..100%)
   faceBlendEnabled: boolean;
   faceBlendStrength: number;  // 0..1 (e.g. 0.0, 0.35, 1.0)
   maskScale: number;          // 0.80..1.22 (default 1.0)
-  offsetX: number;            // -50..50 px (in 1600w master space)
-  offsetY: number;            // -50..50 px (in 1600h master space)
+  offsetX: number;            // -50..50 px (in master space)
+  offsetY: number;            // -50..50 px (in master space)
   autoMatchLighting: boolean;
 }
 
@@ -94,60 +98,89 @@ export async function compositePortraitOnPureWhite(
 }
 
 /**
- * Preserves high-resolution camera detail (up to 2400px at 96% JPEG quality) so
- * pre-framing and 2K/4K AI studio retouching retain crisp real facial pixels.
+ * Preserves the ORIGINAL uploaded photo at 100% native pixel dimensions (ZERO downsizing!).
+ * Reads File directly as a DataURL without shrinking width/height or re-compressing.
  */
 export async function optimizePortraitForUpload(
-  fileOrDataUrl: File | string,
-  maxDim = 2400
+  fileOrDataUrl: File | string
 ): Promise<string> {
+  if (typeof fileOrDataUrl === "string") {
+    return fileOrDataUrl;
+  }
   return new Promise((resolve) => {
-    const processImage = (img: HTMLImageElement) => {
-      try {
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(typeof fileOrDataUrl === "string" ? fileOrDataUrl : "");
-          return;
-        }
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = "high";
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/jpeg", 0.96));
-      } catch {
-        resolve(typeof fileOrDataUrl === "string" ? fileOrDataUrl : "");
-      }
-    };
-
-    const img = new Image();
-    img.onload = () => processImage(img);
-    img.onerror = () => resolve(typeof fileOrDataUrl === "string" ? fileOrDataUrl : "");
-
-    if (typeof fileOrDataUrl === "string") {
-      img.src = fileOrDataUrl;
-    } else {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        img.src = (e.target?.result as string) || "";
-      };
-      reader.onerror = () => resolve("");
-      reader.readAsDataURL(fileOrDataUrl);
-    }
+    const reader = new FileReader();
+    reader.onload = (e) => resolve((e.target?.result as string) || "");
+    reader.onerror = () => resolve("");
+    reader.readAsDataURL(fileOrDataUrl);
   });
+}
+
+/**
+ * Keeps 100% native pixel dimensions (ZERO downsizing) while converting bulky multi-megabyte PNGs
+ * into crisp 0.95 JPEG (~300KB-1.2MB) so uploads never exceed proxy transfer thresholds.
+ */
+export async function ensureCompactUploadDataUrl(
+  sourceDataUrl: string,
+  maxBase64Chars = 2_400_000
+): Promise<string> {
+  if (!sourceDataUrl || sourceDataUrl.length <= maxBase64Chars) {
+    return sourceDataUrl;
+  }
+  try {
+    const img = await loadImageElement(sourceDataUrl);
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return sourceDataUrl;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return sourceDataUrl;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    let compact = canvas.toDataURL("image/jpeg", 0.95);
+    if (compact.length > 5_500_000) {
+      compact = canvas.toDataURL("image/jpeg", 0.90);
+    }
+    return compact;
+  } catch {
+    return sourceDataUrl;
+  }
+}
+
+/**
+ * Creates a lightweight preview copy ONLY for fast face-coordinate JSON detection (0..1000)
+ * so the actual original photo is NEVER downsized before editing.
+ */
+export async function createDetectionPreviewDataUrl(
+  sourceDataUrl: string,
+  maxDim = 1024
+): Promise<string> {
+  try {
+    const img = await loadImageElement(sourceDataUrl);
+    let width = img.naturalWidth || img.width;
+    let height = img.naturalHeight || img.height;
+    if (width <= maxDim && height <= maxDim) return sourceDataUrl;
+    if (width > height) {
+      height = Math.round((height * maxDim) / width);
+      width = maxDim;
+    } else {
+      width = Math.round((width * maxDim) / height);
+      height = maxDim;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return sourceDataUrl;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL("image/jpeg", 0.88);
+  } catch {
+    return sourceDataUrl;
+  }
 }
 
 function drawCropSafe(
@@ -217,14 +250,14 @@ export async function alignOriginalToPassportFrame(
 
     const headHeightPx = Math.max(srcH * 0.14, Math.min(srcH * 0.82, rawChin - rawHeadTop));
     // Natural Egyptian studio portrait proportions inside 4.5 x 5.5 cm net area:
-    // Full subject presence (~44% head height, ~12% clean white headroom, broad shoulders filling 4.5 cm width)
+    // Top of head starts right near the top of the frame (~4% tight top margin), full broad shoulders filling 4.5 cm width
     const desiredHeadFraction = Math.max(0.26, Math.min(0.65, 0.44 * options.zoomAdjust));
 
     cropH = headHeightPx / desiredHeadFraction;
     cropW = cropH * targetRatio;
 
     cropX = rawFaceCenterX - cropW * 0.5 - options.offsetX * cropW;
-    cropY = rawHeadTop - cropH * 0.12 - options.offsetY * cropH;
+    cropY = rawHeadTop - cropH * 0.04 - options.offsetY * cropH;
   } else {
     const srcRatio = srcW / srcH;
     if (srcRatio > targetRatio) {
@@ -235,24 +268,26 @@ export async function alignOriginalToPassportFrame(
       cropH = cropW / targetRatio;
     }
     cropX = (srcW - cropW) / 2 - options.offsetX * cropW;
-    cropY = (srcH - cropH) * 0.25 - options.offsetY * cropH;
+    cropY = (srcH - cropH) * 0.04 - options.offsetY * cropH;
   }
 
+  // Preserve FULL native resolution of the cropped original portrait — NEVER downsize!
+  const nativeWidth = Math.max(MASTER_W, Math.round(cropW));
+  const nativeHeight = Math.max(MASTER_H, Math.round(cropH));
+
   const masterCanvas = document.createElement("canvas");
-  masterCanvas.width = MASTER_W;
-  masterCanvas.height = MASTER_H;
+  masterCanvas.width = nativeWidth;
+  masterCanvas.height = nativeHeight;
   const masterCtx = masterCanvas.getContext("2d");
   if (!masterCtx) throw new Error("تعذر تهيئة لوحة المعالجة عالية الدقة.");
-  drawCropSafe(masterCtx, img, cropX, cropY, cropW, cropH, MASTER_W, MASTER_H);
+  drawCropSafe(masterCtx, img, cropX, cropY, cropW, cropH, nativeWidth, nativeHeight);
 
-  const aiCanvas = document.createElement("canvas");
-  aiCanvas.width = AI_WORK_W;
-  aiCanvas.height = AI_WORK_H;
-  const aiCtx = aiCanvas.getContext("2d");
-  if (!aiCtx) throw new Error("تعذر تهيئة نسخة المعالجة.");
-  aiCtx.imageSmoothingEnabled = true;
-  aiCtx.imageSmoothingQuality = "high";
-  aiCtx.drawImage(masterCanvas, 0, 0, AI_WORK_W, AI_WORK_H);
+  // Preserve FULL native pixel dimensions (NEVER downsize!) while encoding as high-quality JPEG
+  // so uploads stay compact (~400KB-1.5MB instead of 10-20MB uncompressed PNG) and never trip proxy size/timeout limits.
+  let nativeEditDataUrl = masterCanvas.toDataURL("image/jpeg", 0.95);
+  if (nativeEditDataUrl.length > 6_000_000) {
+    nativeEditDataUrl = masterCanvas.toDataURL("image/jpeg", 0.90);
+  }
 
   const mapX = (norm1000: number) => {
     const px = (norm1000 / 1000) * srcW;
@@ -273,8 +308,10 @@ export async function alignOriginalToPassportFrame(
   const neckBottomY = Math.max(chinY + 0.03, Math.min(0.95, mapY(geometry.neckBottomY)));
 
   return {
-    alignedHighResDataUrl: masterCanvas.toDataURL("image/jpeg", 0.96),
-    alignedAiPngDataUrl: aiCanvas.toDataURL("image/png"),
+    alignedHighResDataUrl: nativeEditDataUrl,
+    alignedAiPngDataUrl: nativeEditDataUrl,
+    nativeWidth,
+    nativeHeight,
     region: {
       faceCenterX,
       eyesY,
@@ -309,35 +346,37 @@ function computeProtectedEllipses(region: AlignedFaceRegion, w: number, h: numbe
 }
 
 /**
- * Generates an RGBA Edit Mask PNG (1024x1536) for OpenAI `/v1/images/edits`
- * (Transparent = editable background & suit, Opaque = protected face core).
+ * Generates an exact-dimension RGBA Face-Exclusion Mask PNG for OpenAI `/v1/images/edits`:
+ * - Transparent (alpha = 0): Editable background + clothing below the neck/collar
+ * - Opaque (alpha = 255): Protected face area strictly excluded from editing
  */
 export function generateOpenAiEditMaskPng(
   region: AlignedFaceRegion,
+  width = AI_WORK_W,
+  height = AI_WORK_H,
   maskScale = 1.0
 ): string {
   const canvas = document.createElement("canvas");
-  canvas.width = AI_WORK_W;
-  canvas.height = AI_WORK_H;
+  canvas.width = width;
+  canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) return "";
 
-  ctx.clearRect(0, 0, AI_WORK_W, AI_WORK_H);
+  // Entire canvas transparent (alpha = 0) -> Background & Clothing are editable
+  ctx.clearRect(0, 0, width, height);
 
-  const { cx, faceCy, faceRx, faceRy, neckCy, neckRx, neckRy } = computeProtectedEllipses(
+  const { cx, faceCy, faceRx, faceRy } = computeProtectedEllipses(
     region,
-    AI_WORK_W,
-    AI_WORK_H,
+    width,
+    height,
     maskScale
   );
 
+  // Opaque solid mask (alpha = 255) strictly excluding the entire face from modification
+  // (stays slightly inside outer hair/hijab edge so background cutout remains razor-clean)
   ctx.fillStyle = "rgba(0, 0, 0, 1)";
   ctx.beginPath();
-  ctx.ellipse(cx, faceCy, faceRx, faceRy, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.ellipse(cx, neckCy, neckRx, neckRy, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, faceCy, faceRx * 0.96, faceRy * 0.98, 0, 0, Math.PI * 2);
   ctx.fill();
 
   return canvas.toDataURL("image/png");
@@ -349,7 +388,7 @@ function sampleCoreFaceRgb(
   cy: number,
   rx: number,
   ry: number
-): { r: number; g: number; b: number; lum: number } {
+): { r: number; g: number; b: number; lum: number; chroma: number } {
   const x0 = Math.max(0, Math.round(cx - rx * 0.55));
   const y0 = Math.max(0, Math.round(cy - ry * 0.5));
   const sw = Math.max(8, Math.min(ctx.canvas.width - x0, Math.round(rx * 1.1)));
@@ -359,19 +398,135 @@ function sampleCoreFaceRgb(
   let rSum = 0;
   let gSum = 0;
   let bSum = 0;
+  let chromaSum = 0;
   let count = 0;
   for (let i = 0; i < data.length; i += 16) {
-    rSum += data[i];
-    gSum += data[i + 1];
-    bSum += data[i + 2];
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    if (r >= 245 && g >= 245 && b >= 245) continue;
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (lum < 25) continue;
+    rSum += r;
+    gSum += g;
+    bSum += b;
+    chromaSum += (Math.abs(r - lum) + Math.abs(g - lum) + Math.abs(b - lum)) / Math.max(40, lum);
     count += 1;
   }
-  if (!count) return { r: 128, g: 128, b: 128, lum: 128 };
+  if (!count) return { r: 128, g: 128, b: 128, lum: 128, chroma: 0.25 };
   const r = rSum / count;
   const g = gSum / count;
   const b = bSum / count;
   const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-  return { r, g, b, lum };
+  const chroma = chromaSum / count;
+  return { r, g, b, lum, chroma };
+}
+
+/**
+ * Calibrates AI portrait saturation & skin-tone chromaticity back to the original photo's authentic natural colors,
+ * plus applies any manual user saturation adjustment while locking pure white (#FFFFFF) background pixels untouched.
+ */
+function applyNaturalColorCalibration(
+  ctx: CanvasRenderingContext2D,
+  origCtx: CanvasRenderingContext2D | null,
+  region: AlignedFaceRegion | null,
+  enableAutoMatch: boolean,
+  manualSaturation: number
+) {
+  let autoSatFactor = 1.0;
+  let rTint = 1.0;
+  let gTint = 1.0;
+  let bTint = 1.0;
+
+  if (enableAutoMatch && origCtx) {
+    const w = ctx.canvas.width;
+    const h = ctx.canvas.height;
+    const cx = region ? region.faceCenterX * w : w * 0.5;
+    const cy = region ? ((region.faceTopY + region.chinY) * 0.5) * h : h * 0.36;
+    const rx = region ? Math.max(w * 0.14, ((region.faceRightX - region.faceLeftX) * 0.5) * w) : w * 0.18;
+    const ry = region ? Math.max(h * 0.12, ((region.chinY - region.faceTopY) * 0.5) * h) : h * 0.18;
+
+    const aiStats = sampleCoreFaceRgb(ctx, cx, cy, rx, ry);
+    const origStats = sampleCoreFaceRgb(origCtx, cx, cy, rx, ry);
+
+    // 1. Pull back AI over-saturation smoothly toward original natural chroma
+    if (aiStats.chroma > 0.05 && origStats.chroma > 0.03 && aiStats.chroma > origStats.chroma * 1.03) {
+      const targetRatio = Math.max(0.56, Math.min(1.0, origStats.chroma / aiStats.chroma));
+      autoSatFactor = 1 - (1 - targetRatio) * 0.85;
+    }
+
+    // 2. Neutralize AI warm/orange/reddish skin-tone cast back toward original photo chromaticity
+    if (aiStats.lum > 30 && origStats.lum > 30) {
+      const aiRN = aiStats.r / aiStats.lum;
+      const aiGN = aiStats.g / aiStats.lum;
+      const aiBN = aiStats.b / aiStats.lum;
+      const orRN = origStats.r / origStats.lum;
+      const orGN = origStats.g / origStats.lum;
+      const orBN = origStats.b / origStats.lum;
+
+      const clampGain = (raw: number) => Math.max(0.86, Math.min(1.14, 1 + (raw - 1) * 0.72));
+      rTint = aiRN > 0.1 ? clampGain(orRN / aiRN) : 1.0;
+      gTint = aiGN > 0.1 ? clampGain(orGN / aiGN) : 1.0;
+      bTint = aiBN > 0.1 ? clampGain(orBN / aiBN) : 1.0;
+
+      // Keep overall luminance neutral so tint correction never darkens/brightens exposure
+      const lumScale = 0.299 * rTint + 0.587 * gTint + 0.114 * bTint;
+      if (lumScale > 0.5) {
+        rTint /= lumScale;
+        gTint /= lumScale;
+        bTint /= lumScale;
+      }
+    }
+  }
+
+  const manualSatFactor = Math.max(0.45, Math.min(1.3, 1 + manualSaturation / 100));
+  const finalSat = autoSatFactor * manualSatFactor;
+
+  if (
+    Math.abs(finalSat - 1.0) < 0.015 &&
+    Math.abs(rTint - 1.0) < 0.008 &&
+    Math.abs(gTint - 1.0) < 0.008 &&
+    Math.abs(bTint - 1.0) < 0.008
+  ) {
+    return;
+  }
+
+  const { width: w, height: h } = ctx.canvas;
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const r0 = data[i];
+    const g0 = data[i + 1];
+    const b0 = data[i + 2];
+    // Lock pure studio white (#FFFFFF) background untouched
+    if (r0 >= 244 && g0 >= 244 && b0 >= 244) continue;
+
+    // Gentle roll-off near bright highlights (220..244) so edges stay halo-free
+    const maxCh = r0 > g0 ? (r0 > b0 ? r0 : b0) : g0 > b0 ? g0 : b0;
+    const minCh = r0 < g0 ? (r0 < b0 ? r0 : b0) : g0 < b0 ? g0 : b0;
+    const edgeWeight = minCh > 215 ? Math.max(0, (244 - minCh) / 29) : 1.0;
+
+    // Apply chromaticity white-balance anchor first
+    const rt = r0 * (1 + (rTint - 1) * edgeWeight);
+    const gt = g0 * (1 + (gTint - 1) * edgeWeight);
+    const bt = b0 * (1 + (bTint - 1) * edgeWeight);
+
+    // Apply natural saturation scaling around perceptual luminance Y
+    const y = 0.299 * rt + 0.587 * gt + 0.114 * bt;
+    // Extra subtle protection on very vivid clothing patches (e.g. neon reds) while preserving skin warmth
+    const satEff = 1 + (finalSat - 1) * (maxCh > 30 ? edgeWeight : 0.6);
+
+    const nr = y + (rt - y) * satEff;
+    const ng = y + (gt - y) * satEff;
+    const nb = y + (bt - y) * satEff;
+
+    data[i] = nr < 0 ? 0 : nr > 255 ? 255 : Math.round(nr);
+    data[i + 1] = ng < 0 ? 0 : ng > 255 ? 255 : Math.round(ng);
+    data[i + 2] = nb < 0 ? 0 : nb > 255 ? 255 : Math.round(nb);
+  }
+
+  ctx.putImageData(imgData, 0, 0);
 }
 
 function drawFeatheredEllipse(
@@ -504,7 +659,69 @@ function applyPhotographicStudioFinish(
 }
 
 /**
- * Full High-Resolution (1600x2400) Pro Studio Finishing + Optional Feathered Original Face Blend.
+ * Scans downward from the top edge of an AI portrait on a white background to find
+ * the exact fractional Y position (0..0.34) where the customer's head/hair/hijab begins.
+ */
+function detectTopOfSubjectFraction(img: HTMLImageElement): number {
+  try {
+    const probeW = 180;
+    const srcW = img.naturalWidth || img.width || 1;
+    const srcH = img.naturalHeight || img.height || 1;
+    const probeH = Math.max(120, Math.min(300, Math.round((probeW * srcH) / srcW)));
+
+    const c = document.createElement("canvas");
+    c.width = probeW;
+    c.height = probeH;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return 0;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, probeW, probeH);
+    ctx.drawImage(img, 0, 0, probeW, probeH);
+
+    const data = ctx.getImageData(0, 0, probeW, probeH).data;
+    const xStart = Math.floor(probeW * 0.14);
+    const xEnd = Math.ceil(probeW * 0.86);
+    const maxScanY = Math.floor(probeH * 0.42);
+    const minNonWhitePixels = Math.max(4, Math.round((xEnd - xStart) * 0.03));
+
+    let consecutiveHitRows = 0;
+    let firstHitRow = -1;
+
+    for (let y = 0; y < maxScanY; y++) {
+      let nonWhiteCount = 0;
+      const rowOffset = y * probeW * 4;
+      for (let x = xStart; x < xEnd; x++) {
+        const idx = rowOffset + x * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const a = data[idx + 3];
+        if (a > 128 && (r < 240 || g < 240 || b < 240)) {
+          nonWhiteCount++;
+          if (nonWhiteCount >= minNonWhitePixels) break;
+        }
+      }
+
+      if (nonWhiteCount >= minNonWhitePixels) {
+        if (consecutiveHitRows === 0) firstHitRow = y;
+        consecutiveHitRows++;
+        if (consecutiveHitRows >= 2) {
+          // Cap trim safely at 34% so bright white headwear is never over-cropped
+          return Math.max(0, Math.min(0.34, firstHitRow / probeH));
+        }
+      } else {
+        consecutiveHitRows = 0;
+        firstHitRow = -1;
+      }
+    }
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Full High-Resolution (1620x1980) Pro Studio Finishing + Smart Top-of-Head Alignment + Optional Feathered Face Blend.
  */
 export async function applyProStudioFinish(
   aiEditedDataUrl: string,
@@ -525,25 +742,50 @@ export async function applyProStudioFinish(
   baseCtx.fillStyle = "#ffffff";
   baseCtx.fillRect(0, 0, MASTER_W, MASTER_H);
 
-  // Preserve exact 1:1 facial aspect ratio (zero stretching if AI returned 2:3 while master is 9:11)
+  // Preserve exact 1:1 facial aspect ratio AND anchor the top of the customer's head right near
+  // the top edge of the 4.5 x 5.5 cm frame (~2% minimal breathing margin) without leaving any bottom gap
   const srcW = aiImg.naturalWidth || aiImg.width;
   const srcH = aiImg.naturalHeight || aiImg.height;
-  const srcRatio = srcW / srcH;
-  const dstRatio = MASTER_W / MASTER_H;
-  if (Math.abs(srcRatio - dstRatio) < 0.035) {
-    baseCtx.drawImage(aiImg, 0, 0, MASTER_W, MASTER_H);
-  } else if (srcRatio < dstRatio) {
-    // Source is taller (e.g. 2:3 from OpenAI/Gemini): cover width cleanly, biased slightly toward top to keep full headroom
-    const drawW = MASTER_W;
-    const drawH = Math.round(MASTER_W / srcRatio);
-    const dy = Math.round((MASTER_H - drawH) * 0.28);
-    baseCtx.drawImage(aiImg, 0, dy, drawW, drawH);
-  } else {
-    // Source is wider: cover height cleanly centered horizontally
-    const drawH = MASTER_H;
-    const drawW = Math.round(MASTER_H * srcRatio);
-    const dx = Math.round((MASTER_W - drawW) / 2);
-    baseCtx.drawImage(aiImg, dx, 0, drawW, drawH);
+  const detectedTopFrac = detectTopOfSubjectFraction(aiImg);
+  const targetTopPx = Math.round(MASTER_H * 0.02); // ~40px (~1.1 mm) clean top edge above head/hijab
+
+  const minScaleForWidth = MASTER_W / srcW;
+  const availableSubjectFrac = Math.max(0.62, 1 - detectedTopFrac);
+  const minScaleForHeight = (MASTER_H - targetTopPx) / (availableSubjectFrac * srcH);
+  const scale = Math.max(minScaleForWidth, minScaleForHeight);
+
+  const drawW = Math.round(srcW * scale);
+  const drawH = Math.round(srcH * scale);
+  const dx = Math.round((MASTER_W - drawW) / 2);
+  const desiredDy = Math.round(targetTopPx - detectedTopFrac * drawH);
+  // Clamp dy so the portrait never shows a white gap at the bottom and never pushes downward
+  const dy = Math.min(0, Math.max(MASTER_H - drawH, desiredDy));
+  baseCtx.drawImage(aiImg, dx, dy, drawW, drawH);
+
+  // Automatic True-Color Calibration (pulls exaggerated AI saturation & skin-tone shift back to original photo)
+  const shouldCalibrateColor = Boolean(options.naturalColorMatch !== false) || Math.abs(options.saturation || 0) >= 1;
+  if (shouldCalibrateColor) {
+    let origCtx: CanvasRenderingContext2D | null = null;
+    if (options.naturalColorMatch !== false && alignedOriginalHighRes) {
+      try {
+        const origImgForColor = await loadImageElement(alignedOriginalHighRes);
+        const origCanvas = document.createElement("canvas");
+        origCanvas.width = MASTER_W;
+        origCanvas.height = MASTER_H;
+        const c = origCanvas.getContext("2d");
+        if (c) {
+          c.drawImage(origImgForColor, 0, 0, MASTER_W, MASTER_H);
+          origCtx = c;
+        }
+      } catch {}
+    }
+    applyNaturalColorCalibration(
+      baseCtx,
+      origCtx,
+      region,
+      options.naturalColorMatch !== false,
+      options.saturation || 0
+    );
   }
 
   // Optional: Silky Feathered Original Face Restoration Blend (0% .. 100%)
@@ -643,7 +885,7 @@ export async function applyProStudioFinish(
     }
   }
 
-  // Apply Pro Studio Finishing (Skin Glow + Optical Detail Sharpening + Exposure/Contrast) across final 1600x2400 portrait
+  // Apply Pro Studio Finishing (Skin Glow + Optical Detail Sharpening + Exposure/Contrast) across final portrait
   applyPhotographicStudioFinish(baseCtx, {
     skinGlow: options.skinGlow,
     detailClarity: options.detailClarity,
@@ -698,12 +940,12 @@ export async function composeHighResPassportCard(
       const srcH = img.naturalHeight || img.height;
 
       if (cleanCaption) {
-        // Fill the entire 4.5 x 5.5 cm (1620 x 1980) subject area edge-to-edge without shrinking
+        // Anchor the top of the 4.5 x 5.5 cm portrait directly at y = 0 (top edge of the frame)
         const scale = Math.max(cardW / srcW, photoAreaH / srcH);
         const drawW = Math.round(srcW * scale);
         const drawH = Math.round(srcH * scale);
         const dx = Math.round((cardW - drawW) / 2);
-        const dy = Math.round((photoAreaH - drawH) * 0.35);
+        const dy = 0;
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, 0, cardW, photoAreaH);
@@ -711,12 +953,12 @@ export async function composeHighResPassportCard(
         ctx.drawImage(img, dx, dy, drawW, drawH);
         ctx.restore();
       } else {
-        // When caption is hidden, place the 4.5 x 5.5 cm portrait cleanly centered vertically inside the 4.5 x 6.5 cm frame
+        // When caption is hidden, anchor portrait directly at the top edge (y = 0) instead of pushing it downward
         const scale = Math.min(cardW / srcW, cardH / srcH);
         const drawW = Math.round(srcW * scale);
         const drawH = Math.round(srcH * scale);
         const dx = Math.round((cardW - drawW) / 2);
-        const dy = Math.round((cardH - drawH) / 2);
+        const dy = 0;
         ctx.drawImage(img, dx, dy, drawW, drawH);
       }
 

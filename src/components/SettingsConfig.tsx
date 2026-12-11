@@ -1289,6 +1289,7 @@ export default function SettingsConfig({
               { key: "delivered", label: "تم التسليم" },
               { key: "partialReady", label: "إشعار جزئي" },
               { key: "reminder", label: "تذكير موعد" },
+              { key: "customerPhoto", label: "إرسال الصورة الشخصية", badge: "استوديو الصور" },
             ];
             const currentTpl = getScenarioTemplate(activeMojeebScenario);
 
@@ -1648,6 +1649,44 @@ export default function SettingsConfig({
                       <div className="text-[10px] text-slate-600 bg-white/80 border border-amber-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
                         <strong className="text-amber-950">شرح المتغيّرات الـ 7:</strong>{" "}
                         <span>{"{{1}}"} = اسم العميل | {"{{2}}"} = الخدمات المستحقة | {"{{3}}"} = رقم الفاتورة | {"{{4}}"} = اسم المكتب | {"{{5}}"} = تاريخ الموعد | {"{{6}}"} = حالة الموعد | {"{{7}}"} = تعليمات الاستلام.</span>
+                      </div>
+                    </div>
+                  ) : activeMojeebScenario === "customerPhoto" ? (
+                    <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-extrabold text-emerald-950 block">
+                            📸 نموذج قالب «إرسال الصورة الشخصية للعميل» (برأس صورة Image Header على مجيب وميتا):
+                          </span>
+                          <span className="text-[10px] text-emerald-800 block mt-0.5">
+                            عند إنشاء القالب في لوحة مجيب/ميتا اختر نوع الرأس <strong>صورة (Image)</strong>، وسيقوم استوديو الصور تلقائياً بإرفاق صورة العميل المعالجة في رأس القالب (<code className="font-mono font-bold">header_media_url</code>) عند الإرسال!
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateScenarioTemplate("customerPhoto", {
+                              enabled: true,
+                              language: currentTpl.language || "ar",
+                              parameters: [{ key: "1", value: "{الاسم}" }],
+                            });
+                          }}
+                          className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs shrink-0"
+                        >
+                          <CheckCircle className="w-3.5 h-3.5" />
+                          <span>تطبيق متغيّر الاسم تلقائياً</span>
+                        </button>
+                      </div>
+
+                      <pre className="bg-white border border-emerald-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
+{`[رأس القالب: صورة (Image Header)]
+مرحباً أستاذ/ة {{1}} 🌷
+مرفق لحضرتك صورتك الشخصية الرسمية جاهزة من مكتب مزايا لخدمات الجوازات والمعاملات الحكومية.`}
+                      </pre>
+
+                      <div className="text-[10px] text-slate-600 bg-white/80 border border-emerald-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                        <strong className="text-emerald-950">ملاحظة:</strong>{" "}
+                        <span>إذا كان قالبك في مجيب بدون متغيّرات نصية اترك قائمة المتغيّرات فارغة؛ وإذا كان يحتوي على {"{{1}}"} لاسم العميل اضغط «تطبيق متغيّر الاسم تلقائياً». رابط الصورة يُنشأ ويُرسل تلقائياً من استوديو الصور.</span>
                       </div>
                     </div>
                   ) : (

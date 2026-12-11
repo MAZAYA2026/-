@@ -110,7 +110,7 @@ export interface HolidayItem {
   shifted?: boolean; // تم ترحيلها بقرار حكومي
 }
 
-export type MojeebTemplateScenario = "firstContact" | "welcome" | "welcomePassport" | "ready" | "readyPassport" | "delivered" | "partialReady" | "reminder";
+export type MojeebTemplateScenario = "firstContact" | "welcome" | "welcomePassport" | "ready" | "readyPassport" | "delivered" | "partialReady" | "reminder" | "customerPhoto";
 
 export interface MojeebTemplateParamMapping {
   key: string;
@@ -143,6 +143,7 @@ export interface MojeebTemplatesSettings {
   delivered?: MojeebTemplateConfig;
   partialReady?: MojeebTemplateConfig;
   reminder?: MojeebTemplateConfig;
+  customerPhoto?: MojeebTemplateConfig;
 }
 
 export interface AppSettings {
