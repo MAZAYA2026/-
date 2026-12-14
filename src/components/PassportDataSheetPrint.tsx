@@ -180,86 +180,57 @@ function PassportA5SheetCard({
         }
       >
         <div className="flex-1 min-h-0 border-[2.2px] border-black rounded-lg px-3.5 py-2.5 flex flex-col justify-between bg-white">
-          <div className="space-y-2">
-            {/* ROW 1: LARGE SUMMARY TITLE + SERVICE (# / ##) + INVOICE & DATE/TIME */}
-            <div className="border-b-2 border-black pb-1.5 space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-[17px] font-black text-black leading-tight">
-                  ملخص بيانات العميل المطلوبة لكتابتها بالاستمارة
-                </div>
-
-                <div className="text-left shrink-0 flex items-center gap-2">
-                  <div className="text-[10.5px] font-extrabold text-black font-mono leading-none" dir="ltr">
-                    {record.invoiceDate || printTimestamp.dateText} · {printTimestamp.timeText}
-                  </div>
-                  <div className="inline-flex items-center gap-1.5 bg-black text-white px-2.5 py-0.5 rounded text-[11px] font-black font-mono leading-none">
-                    <span>#{record.invoiceId}</span>
-                    <span className="opacity-70">|</span>
-                    <span>
-                      {pageNumber}/{totalPages}
-                    </span>
-                  </div>
-                </div>
+          {/* ROW 1: LARGE SUMMARY TITLE + SERVICE (# / ##) + INVOICE & DATE/TIME */}
+          <div className="border-b-2 border-black pb-1.5 space-y-1 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[17px] font-black text-black leading-tight">
+                ملخص بيانات العميل المطلوبة لكتابتها بالاستمارة
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 border-[1.8px] border-black bg-slate-100 rounded px-2 py-0.5 text-[13.5px] font-black text-black leading-tight">
-                  <span>{primaryServiceText || "خدمة جواز سفر"}</span>
-                  <span className="font-mono text-[10.5px] font-black">
-                    (
-                    {record.hasDoubleHash && record.hasSingleHash
-                      ? "# / ##"
-                      : record.hasDoubleHash
-                        ? "##"
-                        : "#"}
-                    )
+              <div className="text-left shrink-0 flex items-center gap-2">
+                <div className="text-[10.5px] font-extrabold text-black font-mono leading-none" dir="ltr">
+                  {record.invoiceDate || printTimestamp.dateText} · {printTimestamp.timeText}
+                </div>
+                <div className="inline-flex items-center gap-1.5 bg-black text-white px-2.5 py-0.5 rounded text-[11px] font-black font-mono leading-none">
+                  <span>#{record.invoiceId}</span>
+                  <span className="opacity-70">|</span>
+                  <span>
+                    {pageNumber}/{totalPages}
                   </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 border-[1.8px] border-black bg-slate-100 rounded px-2 py-0.5 text-[13.5px] font-black text-black leading-tight">
+                <span>{primaryServiceText || "خدمة جواز سفر"}</span>
+                <span className="font-mono text-[10.5px] font-black">
+                  (
+                  {record.hasDoubleHash && record.hasSingleHash
+                    ? "# / ##"
+                    : record.hasDoubleHash
+                      ? "##"
+                      : "#"}
+                  )
                 </span>
-                {record.applicantCapacity && (
-                  <span className="border border-black bg-white px-1.5 py-0.5 rounded text-[10px] font-black leading-none">
-                    صفة التقديم: {record.applicantCapacity}
-                  </span>
-                )}
-                {record.finesSummary && (
-                  <span className="text-[10.5px] font-extrabold text-black">
-                    ملاحظات / غرامات: {record.finesSummary}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* ROW 2: ARABIC FULL NAME (SINGLE LINE WITH "الاسم:" LABEL) */}
-            <div className="border-[1.8px] border-black rounded-md px-3 py-1.5 bg-white flex items-baseline gap-2 flex-nowrap">
-              <span className="text-[13px] font-black text-black shrink-0 whitespace-nowrap">
-                الاسم:
               </span>
-              <div
-                className={`${
-                  arabicNameLen > 42
-                    ? "text-[15.5px]"
-                    : arabicNameLen > 34
-                      ? "text-[18px]"
-                      : arabicNameLen > 26
-                        ? "text-[20px]"
-                        : "text-[22px]"
-                } font-black text-black leading-tight whitespace-nowrap overflow-hidden text-ellipsis flex-1 min-w-0`}
-              >
-                {record.arabicName || "—"}
-              </div>
+              {record.applicantCapacity && (
+                <span className="border border-black bg-white px-1.5 py-0.5 rounded text-[10px] font-black leading-none">
+                  صفة التقديم: {record.applicantCapacity}
+                </span>
+              )}
+              {record.finesSummary && (
+                <span className="text-[10.5px] font-extrabold text-black">
+                  ملاحظات / غرامات: {record.finesSummary}
+                </span>
+              )}
             </div>
+          </div>
 
-            {/* ROW 3: ENGLISH FULL NAME (NO LABEL, ALLOWS 2 LINES FOR LONG NAMES) */}
-            <div className="border-[1.8px] border-black rounded-md px-3 py-1.5 bg-white">
-              <div
-                dir="ltr"
-                className="text-[19px] font-black font-mono text-black uppercase tracking-[0.06em] leading-snug text-left break-words"
-              >
-                {record.englishName ? record.englishName.toUpperCase() : "—"}
-              </div>
-            </div>
-
-            {/* ROW 4: "قومي رقم:" + 14 DIGITS + "تاريخ الميلاد:" + AGE ALL ON ONE SINGLE LINE */}
-            <div className="border-[1.8px] border-black rounded-md px-2.5 py-1.5 bg-white flex items-center justify-between gap-1.5 flex-nowrap">
+          {/* MAIN BODY: Evenly distributed vertical rhythm filling the A5 sheet with crisp dividers */}
+          <div className="flex-1 min-h-0 flex flex-col justify-evenly py-1.5 gap-1.5">
+            {/* ROW 2 (FIRST): "قومي رقم:" + 14 DIGITS + "تاريخ الميلاد:" + AGE ALL ON ONE SINGLE LINE */}
+            <div className="border-[1.8px] border-black rounded-md px-2.5 py-1.5 bg-slate-50/70 flex items-center justify-between gap-1.5 flex-nowrap">
               <span className="text-[11px] font-black text-black shrink-0 whitespace-nowrap">
                 قومي رقم:
               </span>
@@ -267,7 +238,7 @@ function PassportA5SheetCard({
                 {paddedDigits.map((digit, idx) => (
                   <div
                     key={idx}
-                    className="border-[1.8px] border-black rounded-[3px] py-0.5 text-center font-mono font-black text-[16.5px] leading-none text-black bg-white"
+                    className="border-[1.8px] border-black rounded-[3px] py-0.5 text-center font-mono font-black text-[17px] leading-none text-black bg-white"
                   >
                     {digit || "·"}
                   </div>
@@ -277,7 +248,7 @@ function PassportA5SheetCard({
               {(resolvedBirthDate || citizenAge !== null) && (
                 <div className="flex items-center gap-1 shrink-0">
                   {resolvedBirthDate && (
-                    <span className="text-[10.5px] font-black text-black border border-black rounded px-1.5 py-1 leading-none whitespace-nowrap">
+                    <span className="text-[10.5px] font-black text-black border border-black bg-white rounded px-1.5 py-1 leading-none whitespace-nowrap">
                       تاريخ الميلاد:{" "}
                       <span dir="ltr" className="font-mono">
                         {normalizeToYMD(resolvedBirthDate)}
@@ -293,20 +264,63 @@ function PassportA5SheetCard({
               )}
             </div>
 
+            {/* ROW 3: "الاسم بالعربي" LABEL ABOVE + CLEAN FULL-WIDTH SINGLE-LINE RECTANGLE */}
+            <div className="space-y-1">
+              <div className="text-[12px] font-black text-black leading-none pr-0.5">
+                الاسم بالعربي
+              </div>
+              <div className="border-[2px] border-black rounded-md px-3 py-1.5 bg-white">
+                <div
+                  className={`${
+                    arabicNameLen > 42
+                      ? "text-[16.5px]"
+                      : arabicNameLen > 34
+                        ? "text-[19px]"
+                        : arabicNameLen > 26
+                          ? "text-[21.5px]"
+                          : "text-[24px]"
+                  } font-black text-black leading-tight whitespace-nowrap overflow-hidden text-ellipsis`}
+                >
+                  {record.arabicName || "—"}
+                </div>
+              </div>
+            </div>
+
+            {/* DIVIDER BETWEEN ARABIC NAME AND ENGLISH NAME */}
+            <div className="border-t-[1.5px] border-dashed border-black/35" />
+
+            {/* ROW 4: "الاسم بالإنجليزي" LABEL ABOVE + ENGLISH NAME RECTANGLE (ALLOWS 2 LINES) */}
+            <div className="space-y-1">
+              <div className="text-[12px] font-black text-black leading-none pr-0.5">
+                الاسم بالإنجليزي
+              </div>
+              <div className="border-[2px] border-black rounded-md px-3 py-1.5 bg-white">
+                <div
+                  dir="ltr"
+                  className="text-[20px] font-black font-mono text-black uppercase tracking-[0.06em] leading-snug text-left break-words"
+                >
+                  {record.englishName ? record.englishName.toUpperCase() : "—"}
+                </div>
+              </div>
+            </div>
+
+            {/* DIVIDER BETWEEN ENGLISH NAME AND PROFESSION */}
+            <div className="border-t-[1.5px] border-dashed border-black/35" />
+
             {/* ROW 5: "المهنة المطلوبة:" + PROFESSION (SINGLE LINE) -> COUNTER LINE -> 2x16 CHAR GRID */}
-            <div className="border-[2.2px] border-black rounded-md px-3 py-1.5 bg-white space-y-1.5">
+            <div className="border-[2.2px] border-black rounded-md px-3 py-2 bg-white space-y-1.5">
               {/* Line 1: "المهنة المطلوبة:" + Profession on a single full-width line */}
               <div className="flex items-baseline gap-2 flex-nowrap">
-                <span className="text-[12px] font-black text-black shrink-0 whitespace-nowrap">
+                <span className="text-[12.5px] font-black text-black shrink-0 whitespace-nowrap">
                   المهنة المطلوبة:
                 </span>
                 <div
                   className={`${
                     charCount > 30
-                      ? "text-[16px]"
+                      ? "text-[16.5px]"
                       : charCount > 24
-                        ? "text-[18px]"
-                        : "text-[20.5px]"
+                        ? "text-[18.5px]"
+                        : "text-[21px]"
                   } font-black text-black leading-tight whitespace-nowrap overflow-hidden text-ellipsis flex-1 min-w-0`}
                 >
                   {record.profession || "— غير مسجلة —"}
@@ -337,7 +351,7 @@ function PassportA5SheetCard({
               </div>
 
               {showCharGrid && (
-                <div className="space-y-0.5">
+                <div className="space-y-1">
                   {[0, 16].map((rowOffset) => (
                     <div
                       key={rowOffset}
@@ -358,10 +372,10 @@ function PassportA5SheetCard({
                                 : "border border-dashed border-slate-400 bg-slate-50/40"
                             }`}
                           >
-                            <span className="text-[6.5px] font-mono font-bold text-slate-600 leading-none">
+                            <span className="text-[7px] font-mono font-bold text-slate-600 leading-none">
                               {pos + 1}
                             </span>
-                            <span className="text-[11px] font-black text-black leading-none h-[13px] flex items-center justify-center">
+                            <span className="text-[12px] font-black text-black leading-none h-[15px] flex items-center justify-center">
                               {isFilled ? (isSpace ? "␣" : ch) : ""}
                             </span>
                           </div>
@@ -375,7 +389,7 @@ function PassportA5SheetCard({
           </div>
 
           {/* FOOTER */}
-          <div className="border-t-[1.8px] border-black pt-1 mt-1 flex items-center justify-between gap-2 text-[9.5px] font-extrabold text-black leading-none">
+          <div className="border-t-[1.8px] border-black pt-1 mt-1 shrink-0 flex items-center justify-between gap-2 text-[9.5px] font-extrabold text-black leading-none">
             <span>الموظف: {record.employeeName || "—"}</span>
             {record.phone && (
               <span className="font-mono" dir="ltr">
