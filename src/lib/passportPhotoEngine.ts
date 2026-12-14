@@ -45,6 +45,10 @@ export interface StudioFinishOptions {
   contrast: number;           // -15..25
   saturation?: number;        // -45..25 (0 = natural)
   naturalColorMatch?: boolean; // Automatically pulls exaggerated AI saturation & tint back to original photo's true colors
+  // Egyptian Passport Proportions Fine-Tune (Stage 3 instant live controls)
+  topMarginPct?: number;      // 1..28% white headroom above hair/hijab (default 9.1% = 0.5 cm => 5.0 cm net from bottom to top of head)
+  portraitScale?: number;     // 0.70..1.50 instant head/portrait scale (default 1.0)
+  portraitOffsetX?: number;   // -180..180 px horizontal fine-tune in master space (default 0)
   // Optional Feathered Original Face Blend (0..100%)
   faceBlendEnabled: boolean;
   faceBlendStrength: number;  // 0..1 (e.g. 0.0, 0.35, 1.0)
@@ -249,15 +253,33 @@ export async function alignOriginalToPassportFrame(
     const rawFaceCenterX = (geometry.faceCenterX / 1000) * srcW;
 
     const headHeightPx = Math.max(srcH * 0.14, Math.min(srcH * 0.82, rawChin - rawHeadTop));
-    // Natural Egyptian studio portrait proportions inside 4.5 x 5.5 cm net area:
-    // Top of head starts right near the top of the frame (~4% tight top margin), full broad shoulders filling 4.5 cm width
-    const desiredHeadFraction = Math.max(0.26, Math.min(0.65, 0.44 * options.zoomAdjust));
+    // Calibrated directly to 5.0 cm net from bottom of photo to top of head inside 4.5 x 5.5 cm (45 x 55 mm) net area:
+    // - Bottom of photo to top of head = EXACTLY 5.0 cm (50 mm = 90.9% of 55 mm), leaving 0.5 cm (9.09%) clean white headroom above head.
+    // - Head height (top of hair/hijab to chin) = ~3.1 cm (31 mm = 56.5% of 55 mm) + ~1.9 cm neck/shoulders = 5.0 cm net!
+    const desiredHeadFraction = Math.max(0.24, Math.min(0.82, 0.565 * options.zoomAdjust));
 
     cropH = headHeightPx / desiredHeadFraction;
     cropW = cropH * targetRatio;
 
     cropX = rawFaceCenterX - cropW * 0.5 - options.offsetX * cropW;
-    cropY = rawHeadTop - cropH * 0.04 - options.offsetY * cropH;
+    cropY = rawHeadTop - cropH * 0.0909 - options.offsetY * cropH;
+
+    // Bottom-edge safety guard: if the original photo ends before cropY + cropH, gently reclaim up to 4%
+    // top headroom and shrink cropH cleanly so the torso never floats above a white strip at the bottom.
+    if (Math.abs(options.offsetY) < 0.001 && cropY + cropH > srcH) {
+      const overflow = cropY + cropH - srcH;
+      const maxSafeShiftUp = Math.max(0, cropH * 0.04);
+      cropY -= Math.min(overflow, maxSafeShiftUp);
+      if (cropY + cropH > srcH) {
+        const availableH = srcH - cropY;
+        const minAllowedCropH = headHeightPx / 0.82;
+        if (availableH >= minAllowedCropH) {
+          cropH = availableH;
+          cropW = cropH * targetRatio;
+          cropX = rawFaceCenterX - cropW * 0.5 - options.offsetX * cropW;
+        }
+      }
+    }
   } else {
     const srcRatio = srcW / srcH;
     if (srcRatio > targetRatio) {
@@ -268,7 +290,7 @@ export async function alignOriginalToPassportFrame(
       cropH = cropW / targetRatio;
     }
     cropX = (srcW - cropW) / 2 - options.offsetX * cropW;
-    cropY = (srcH - cropH) * 0.04 - options.offsetY * cropH;
+    cropY = (srcH - cropH) * 0.0909 - options.offsetY * cropH;
   }
 
   // Preserve FULL native resolution of the cropped original portrait — NEVER downsize!
@@ -742,24 +764,56 @@ export async function applyProStudioFinish(
   baseCtx.fillStyle = "#ffffff";
   baseCtx.fillRect(0, 0, MASTER_W, MASTER_H);
 
-  // Preserve exact 1:1 facial aspect ratio AND anchor the top of the customer's head right near
-  // the top edge of the 4.5 x 5.5 cm frame (~2% minimal breathing margin) without leaving any bottom gap
+  // Preserve exact 1:1 facial aspect ratio calibrated to 5.0 cm net from bottom edge to top of head
+  // (0.5 cm = 9.1% top white headroom inside 5.5 cm net area), plus live Stage 3 controls.
   const srcW = aiImg.naturalWidth || aiImg.width;
   const srcH = aiImg.naturalHeight || aiImg.height;
   const detectedTopFrac = detectTopOfSubjectFraction(aiImg);
-  const targetTopPx = Math.round(MASTER_H * 0.02); // ~40px (~1.1 mm) clean top edge above head/hijab
+  const topMarginFrac = Math.max(0.01, Math.min(0.28, (options.topMarginPct ?? 9.1) / 100));
+  const targetTopPx = Math.round(MASTER_H * topMarginFrac);
 
   const minScaleForWidth = MASTER_W / srcW;
-  const availableSubjectFrac = Math.max(0.62, 1 - detectedTopFrac);
+  const availableSubjectFrac = Math.max(0.65, 1 - detectedTopFrac);
   const minScaleForHeight = (MASTER_H - targetTopPx) / (availableSubjectFrac * srcH);
-  const scale = Math.max(minScaleForWidth, minScaleForHeight);
+  const baseScale = Math.max(minScaleForWidth, minScaleForHeight);
+
+  const userPortraitScale = Math.max(0.70, Math.min(1.50, options.portraitScale ?? 1.0));
+  const scale = baseScale * userPortraitScale;
 
   const drawW = Math.round(srcW * scale);
   const drawH = Math.round(srcH * scale);
-  const dx = Math.round((MASTER_W - drawW) / 2);
+  const userOffsetX = Math.max(-180, Math.min(180, Math.round(options.portraitOffsetX ?? 0)));
+  const dx = Math.round((MASTER_W - drawW) / 2) + userOffsetX;
   const desiredDy = Math.round(targetTopPx - detectedTopFrac * drawH);
-  // Clamp dy so the portrait never shows a white gap at the bottom and never pushes downward
-  const dy = Math.min(0, Math.max(MASTER_H - drawH, desiredDy));
+
+  // Keep bottom anchored flush with zero white gap underneath shoulders; allow shifting down cleanly
+  // into pure white top headroom up to targetTopPx when the source head sits too close to the top edge.
+  let dy: number;
+  if (drawH <= MASTER_H) {
+    dy = MASTER_H - drawH;
+  } else {
+    dy = Math.min(targetTopPx, Math.max(MASTER_H - drawH, desiredDy));
+  }
+
+  // If user scaled portrait smaller than MASTER_W or nudged horizontally, seamlessly extend the outermost
+  // side strip (pure white above shoulders + outer suit/shirt edge at bottom) so shoulders reach borders cleanly.
+  const edgeSamplePx = Math.max(2, Math.min(6, Math.round(srcW * 0.004)));
+  if (dx > 0) {
+    baseCtx.drawImage(aiImg, 0, 0, edgeSamplePx, srcH, 0, dy, dx + 2, drawH);
+  }
+  if (dx + drawW < MASTER_W) {
+    baseCtx.drawImage(
+      aiImg,
+      srcW - edgeSamplePx,
+      0,
+      edgeSamplePx,
+      srcH,
+      dx + drawW - 2,
+      dy,
+      MASTER_W - (dx + drawW) + 2,
+      drawH
+    );
+  }
   baseCtx.drawImage(aiImg, dx, dy, drawW, drawH);
 
   // Automatic True-Color Calibration (pulls exaggerated AI saturation & skin-tone shift back to original photo)
@@ -896,21 +950,44 @@ export async function applyProStudioFinish(
   return baseCanvas.toDataURL("image/png");
 }
 
+export const MAZAYA_CARD_LOGO_URL = "/assets/aistudio/____________________________2027__1__14e408c9.png";
+
+let cachedMazayaLogoPromise: Promise<HTMLImageElement | null> | null = null;
+
+function loadMazayaCardLogo(): Promise<HTMLImageElement | null> {
+  if (!cachedMazayaLogoPromise) {
+    cachedMazayaLogoPromise = new Promise((resolve) => {
+      const logoImg = new Image();
+      logoImg.crossOrigin = "anonymous";
+      logoImg.onload = () => resolve(logoImg);
+      logoImg.onerror = () => {
+        cachedMazayaLogoPromise = null;
+        resolve(null);
+      };
+      logoImg.src = MAZAYA_CARD_LOGO_URL;
+    });
+  }
+  return cachedMazayaLogoPromise;
+}
+
 /**
  * Composes an ultra-high-resolution 4.5 x 6.5 cm (1620 x 2340 px at 360 px/cm) passport card PNG:
- * - Net subject photo area: exact 4.5 x 5.5 cm (1620 x 1980 px)
- * - Bottom Arabic name strip: exact 4.5 x 1.0 cm (1620 x 360 px)
+ * - Net subject photo area: exact 4.5 x 5.5 cm (1620 x 1980 px) — 100% pure, untouched portrait
+ * - Bottom 1.0 cm strip (1620 x 360 px): customer two-word Arabic name + Mazaya Office logo badge
  */
 export async function composeHighResPassportCard(
   sourceDataUrl: string,
   captionText: string,
-  showCaption: boolean
+  showCaption: boolean,
+  showLogo = true
 ): Promise<string> {
   if (document.fonts?.ready) {
     try {
       await document.fonts.ready;
     } catch {}
   }
+
+  const logoImg = showLogo ? await loadMazayaCardLogo() : null;
 
   return new Promise((resolve) => {
     const img = new Image();
@@ -932,14 +1009,17 @@ export async function composeHighResPassportCard(
       ctx.fillRect(0, 0, cardW, cardH);
 
       const cleanCaption = showCaption ? captionText.trim() : "";
+      const hasLogo = Boolean(showLogo && logoImg && (logoImg.naturalWidth || logoImg.width) > 0);
+      const hasBottomStrip = Boolean(cleanCaption || hasLogo);
+
       // Exact 5.5 cm photo height (1980 px) + 1.0 cm bottom strip (360 px) = 6.5 cm outer frame (2340 px)
-      const captionStripH = cleanCaption ? cardH - MASTER_H : 0;
+      const captionStripH = hasBottomStrip ? cardH - MASTER_H : 0;
       const photoAreaH = cardH - captionStripH;
 
       const srcW = img.naturalWidth || img.width;
       const srcH = img.naturalHeight || img.height;
 
-      if (cleanCaption) {
+      if (hasBottomStrip) {
         // Anchor the top of the 4.5 x 5.5 cm portrait directly at y = 0 (top edge of the frame)
         const scale = Math.max(cardW / srcW, photoAreaH / srcH);
         const drawW = Math.round(srcW * scale);
@@ -953,7 +1033,7 @@ export async function composeHighResPassportCard(
         ctx.drawImage(img, dx, dy, drawW, drawH);
         ctx.restore();
       } else {
-        // When caption is hidden, anchor portrait directly at the top edge (y = 0) instead of pushing it downward
+        // When both name & logo are hidden, anchor portrait directly at the top edge (y = 0)
         const scale = Math.min(cardW / srcW, cardH / srcH);
         const drawW = Math.round(srcW * scale);
         const drawH = Math.round(srcH * scale);
@@ -962,32 +1042,77 @@ export async function composeHighResPassportCard(
         ctx.drawImage(img, dx, dy, drawW, drawH);
       }
 
-      if (cleanCaption) {
+      if (hasBottomStrip) {
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, photoAreaH, cardW, captionStripH);
 
-        // Subtle separator line between 4.5x5.5 cm photo and 1.0 cm name strip
+        // Subtle separator line between 4.5x5.5 cm pure photo and 1.0 cm bottom info/logo strip
         ctx.strokeStyle = "#cbd5e1";
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(48, photoAreaH + 2);
-        ctx.lineTo(cardW - 48, photoAreaH + 2);
+        ctx.moveTo(42, photoAreaH + 2);
+        ctx.lineTo(cardW - 42, photoAreaH + 2);
         ctx.stroke();
 
-        ctx.fillStyle = "#000000";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        (ctx as any).direction = "rtl";
+        const drawLogoInBox = (boxX: number, boxY: number, boxW: number, boxH: number) => {
+          if (!logoImg) return;
+          const lw = logoImg.naturalWidth || logoImg.width;
+          const lh = logoImg.naturalHeight || logoImg.height;
+          if (!lw || !lh) return;
+          const lScale = Math.min(boxW / lw, boxH / lh);
+          const dw = Math.round(lw * lScale);
+          const dh = Math.round(lh * lScale);
+          const lx = Math.round(boxX + (boxW - dw) / 2);
+          const ly = Math.round(boxY + (boxH - dh) / 2);
+          ctx.drawImage(logoImg, lx, ly, dw, dh);
+        };
 
-        let fontSize = 122;
-        const maxWidth = cardW - 104;
-        while (fontSize > 52) {
-          ctx.font = `800 ${fontSize}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
-          if (ctx.measureText(cleanCaption).width <= maxWidth) break;
-          fontSize -= 4;
+        if (cleanCaption && hasLogo) {
+          // Balanced RTL split inside 1.0 cm strip:
+          // Left side: Mazaya Office Logo badge | Subtle vertical divider | Right side: Customer Two-Word Name
+          drawLogoInBox(34, photoAreaH + 42, 728, captionStripH - 80);
+
+          ctx.strokeStyle = "#cbd5e1";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(790, photoAreaH + 68);
+          ctx.lineTo(790, photoAreaH + captionStripH - 60);
+          ctx.stroke();
+
+          ctx.fillStyle = "#000000";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          (ctx as any).direction = "rtl";
+
+          let fontSize = 114;
+          const maxWidth = cardW - 842; // Right half box width (~778 px)
+          while (fontSize > 48) {
+            ctx.font = `800 ${fontSize}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
+            if (ctx.measureText(cleanCaption).width <= maxWidth) break;
+            fontSize -= 4;
+          }
+
+          ctx.fillText(cleanCaption, 790 + (cardW - 790) / 2 - 6, photoAreaH + captionStripH / 2 + 8);
+        } else if (hasLogo) {
+          // Logo-only centered cleanly in the 1.0 cm bottom strip
+          drawLogoInBox(160, photoAreaH + 38, cardW - 320, captionStripH - 72);
+        } else if (cleanCaption) {
+          // Name-only centered cleanly in the 1.0 cm bottom strip
+          ctx.fillStyle = "#000000";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          (ctx as any).direction = "rtl";
+
+          let fontSize = 122;
+          const maxWidth = cardW - 104;
+          while (fontSize > 52) {
+            ctx.font = `800 ${fontSize}px "Cairo", "Segoe UI", Tahoma, sans-serif`;
+            if (ctx.measureText(cleanCaption).width <= maxWidth) break;
+            fontSize -= 4;
+          }
+
+          ctx.fillText(cleanCaption, cardW / 2, photoAreaH + captionStripH / 2 + 6);
         }
-
-        ctx.fillText(cleanCaption, cardW / 2, photoAreaH + captionStripH / 2 + 6);
       }
 
       resolve(canvas.toDataURL("image/png"));

@@ -12,6 +12,7 @@ import ServicesConfig from "./components/ServicesConfig";
 import SettingsConfig from "./components/SettingsConfig";
 import PotentialCustomersPanel from "./components/PotentialCustomersPanel";
 import CustomerPhotoStudio from "./components/CustomerPhotoStudio";
+import PassportDataSheetPrint from "./components/PassportDataSheetPrint";
 import FirstContactWhatsAppModal, { FirstContactPreset } from "./components/FirstContactWhatsAppModal";
 import { 
   PlusCircle, 
@@ -29,7 +30,8 @@ import {
   HelpCircle,
   Users,
   MessageCircle,
-  Camera
+  Camera,
+  FileText
 } from "lucide-react";
 
 export default function App() {
@@ -52,7 +54,7 @@ export default function App() {
   const [isFirstContactOpen, setIsFirstContactOpen] = useState(false);
   const [firstContactPreset, setFirstContactPreset] = useState<FirstContactPreset | null>(null);
   
-  const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "reminders" | "collection" | "services" | "settings" | "prospects" | "photos">("create");
+  const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "passport_sheets" | "reminders" | "collection" | "services" | "settings" | "prospects" | "photos">("create");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -382,6 +384,20 @@ export default function App() {
           </button>
 
           <button
+            onClick={() => setActiveTab("passport_sheets")}
+            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
+              activeTab === "passport_sheets" 
+                ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
+                : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
+            }`}
+          >
+            <span className="flex items-center gap-1.5">
+              <FileText className="w-4 h-4 text-amber-600" />
+              بيانات الجوازات (A5)
+            </span>
+          </button>
+
+          <button
             onClick={() => setActiveTab("reminders")}
             className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
               activeTab === "reminders" 
@@ -508,6 +524,14 @@ export default function App() {
               onInvoiceCreated={handleInvoiceCreated}
               governmentFines={governmentFines}
               onSettingsUpdated={handleSettingsUpdated}
+            />
+          )}
+
+          {activeTab === "passport_sheets" && (
+            <PassportDataSheetPrint
+              invoices={invoices}
+              services={services}
+              settings={settings || undefined}
             />
           )}
 

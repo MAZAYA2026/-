@@ -21,6 +21,9 @@ import {
   Send,
   Phone,
   MessageCircle,
+  ScanFace,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { AppSettings, Invoice, PotentialCustomer } from "../types";
 import {
@@ -40,6 +43,7 @@ import {
   composeHighResPassportCard,
   composeHighResPrintSheetPng,
   ensureCompactUploadDataUrl,
+  MAZAYA_CARD_LOGO_URL,
   optimizePortraitForUpload,
 } from "../lib/passportPhotoEngine";
 
@@ -113,6 +117,157 @@ const SUIT_OPTIONS: { value: PassportPhotoSuitStyle; label: string; hint: string
   { value: "womens_blazer", label: "بليزر حريمي رسمي", hint: "بليزر داكن مع الحفاظ التام على الحجاب والوجه" },
 ];
 
+// Exact net height inside 4.5 x 5.5 cm (55 mm) photo:
+// 0.5 cm (5 mm = 9.1%) clean white headroom above head => EXACTLY 5.0 cm (50 mm) net from bottom to top of head!
+const DEFAULT_TOP_MARGIN_PCT = 9.1;
+
+/**
+ * Transparent Egyptian Passport (4.5 x 5.5 cm net) Head & Shoulders Alignment Guide Overlay.
+ * Calibrated to exact 5.0 cm net from bottom of portrait to top of head (~3.1 cm head height + ~1.9 cm shoulders).
+ * Purely visual (pointer-events-none) — NEVER included in printed or exported images.
+ * Coordinate system: viewBox 90 x 110 (exact 45 mm x 55 mm at 2 units = 1 mm).
+ */
+function PassportHeadGuideOverlay({ hasBottomNameStrip = false }: { hasBottomNameStrip?: boolean }) {
+  return (
+    <div
+      dir="rtl"
+      className="absolute inset-0 pointer-events-none select-none z-10 overflow-hidden"
+      aria-hidden="true"
+    >
+      {/* Active 4.5 x 5.5 cm Net Portrait Area (84.615% of 4.5 x 6.5 cm card when name strip is shown) */}
+      <div
+        className="absolute top-0 inset-x-0"
+        style={{ height: hasBottomNameStrip ? "84.615%" : "100%" }}
+      >
+        <svg
+          viewBox="0 0 90 110"
+          preserveAspectRatio="none"
+          className="w-full h-full block"
+        >
+          {/* Top 0.5 cm (5 mm = y 0..10) white headroom band => leaves exact 5.0 cm (50 mm = y 10..110) net person height */}
+          <rect x="0" y="0" width="90" height="10" fill="rgba(16, 185, 129, 0.09)" />
+
+          {/* Vertical 5.0 cm Net Ruler Bracket on Right Edge (y=10 to y=109) */}
+          <line x1="85.5" y1="10" x2="85.5" y2="109" stroke="rgba(255,255,255,0.85)" strokeWidth="1.5" />
+          <line x1="85.5" y1="10" x2="85.5" y2="109" stroke="#059669" strokeWidth="0.8" />
+          <line x1="83" y1="10" x2="88" y2="10" stroke="#059669" strokeWidth="0.9" />
+          <line x1="83" y1="109" x2="88" y2="109" stroke="#059669" strokeWidth="0.9" />
+
+          {/* Vertical Center Symmetry Line */}
+          <line
+            x1="45"
+            y1="3"
+            x2="45"
+            y2="108"
+            stroke="rgba(255,255,255,0.65)"
+            strokeWidth="1.1"
+            strokeDasharray="2 2.5"
+          />
+          <line
+            x1="45"
+            y1="3"
+            x2="45"
+            y2="108"
+            stroke="rgba(5, 150, 105, 0.55)"
+            strokeWidth="0.6"
+            strokeDasharray="2 2.5"
+          />
+
+          {/* Top-of-Head Horizontal Guide (y=10 => exactly 5.0 cm from bottom edge) */}
+          <line x1="4" y1="10" x2="86" y2="10" stroke="rgba(255,255,255,0.85)" strokeWidth="1.5" strokeDasharray="2.5 2" />
+          <line x1="4" y1="10" x2="86" y2="10" stroke="#059669" strokeWidth="0.85" strokeDasharray="2.5 2" />
+
+          {/* Outer Soft Tolerance Oval (Up to ~3.4 cm head height for fuller hair / hijab) */}
+          <ellipse
+            cx="45"
+            cy="42"
+            rx="25"
+            ry="34"
+            fill="none"
+            stroke="rgba(13, 148, 136, 0.42)"
+            strokeWidth="0.65"
+            strokeDasharray="1.8 2.2"
+          />
+
+          {/* Primary Ideal Egyptian Passport Head Oval (y=10..72 => 3.1 cm head height + 1.9 cm shoulders = 5.0 cm net) */}
+          <ellipse
+            cx="45"
+            cy="41"
+            rx="22.5"
+            ry="31"
+            fill="rgba(16, 185, 129, 0.04)"
+            stroke="rgba(255,255,255,0.85)"
+            strokeWidth="1.8"
+            strokeDasharray="3.2 2"
+          />
+          <ellipse
+            cx="45"
+            cy="41"
+            rx="22.5"
+            ry="31"
+            fill="none"
+            stroke="#059669"
+            strokeWidth="1"
+            strokeDasharray="3.2 2"
+          />
+
+          {/* Eye-Level Horizontal Guide (y=41 => ~3.45 cm from bottom) */}
+          <line x1="16" y1="41" x2="74" y2="41" stroke="rgba(255,255,255,0.8)" strokeWidth="1.3" strokeDasharray="2 2" />
+          <line x1="16" y1="41" x2="74" y2="41" stroke="#0284c7" strokeWidth="0.7" strokeDasharray="2 2" />
+
+          {/* Chin Horizontal Guide (y=72 => 1.9 cm above bottom edge) */}
+          <line x1="26" y1="72" x2="64" y2="72" stroke="rgba(255,255,255,0.85)" strokeWidth="1.4" />
+          <line x1="26" y1="72" x2="64" y2="72" stroke="#059669" strokeWidth="0.8" />
+
+          {/* Shoulders / Collar Contour Guide (bottom 1.9 cm) */}
+          <path
+            d="M 2 109 Q 13 83 30 78 M 88 109 Q 77 83 60 78"
+            fill="none"
+            stroke="rgba(255,255,255,0.75)"
+            strokeWidth="1.5"
+            strokeDasharray="3 2.5"
+          />
+          <path
+            d="M 2 109 Q 13 83 30 78 M 88 109 Q 77 83 60 78"
+            fill="none"
+            stroke="rgba(5, 150, 105, 0.72)"
+            strokeWidth="0.85"
+            strokeDasharray="3 2.5"
+          />
+        </svg>
+
+        {/* Crisp miniature Arabic reference labels positioned outside the face */}
+        <span
+          className="absolute right-1.5 text-[9px] font-extrabold text-emerald-900 bg-white/85 px-1 py-0.5 rounded shadow-2xs leading-none"
+          style={{ top: "2%" }}
+        >
+          أعلى الرأس · صافي 5.0 سم
+        </span>
+        <span
+          className="absolute left-1.5 text-[9px] font-extrabold text-sky-900 bg-white/85 px-1 py-0.5 rounded shadow-2xs leading-none -translate-y-1/2"
+          style={{ top: "37.3%" }}
+        >
+          العين
+        </span>
+        <span
+          className="absolute left-1.5 text-[9px] font-extrabold text-emerald-900 bg-white/85 px-1 py-0.5 rounded shadow-2xs leading-none -translate-y-1/2"
+          style={{ top: "65.5%" }}
+        >
+          الذقن
+        </span>
+      </div>
+
+      {/* Subtle boundary marker above the 1.0 cm bottom Arabic name strip */}
+      {hasBottomNameStrip && (
+        <div
+          className="absolute inset-x-0 border-t border-dashed border-emerald-600/60"
+          style={{ top: "84.615%" }}
+        />
+      )}
+    </div>
+  );
+}
+
 export default function CustomerPhotoStudio({
   invoices,
   potentialCustomers,
@@ -179,6 +334,14 @@ export default function CustomerPhotoStudio({
   const [twoWordCaption, setTwoWordCaption] = useState<string>("");
   const [captionManuallyEdited, setCaptionManuallyEdited] = useState<boolean>(false);
   const [showNameBelow, setShowNameBelow] = useState<boolean>(true);
+  const [showLogoBelow, setShowLogoBelow] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("mazaya_photo_show_logo");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
   const [customerSearch, setCustomerSearch] = useState<string>("");
   const [showCustomerPicker, setShowCustomerPicker] = useState<boolean>(false);
 
@@ -239,7 +402,7 @@ export default function CustomerPhotoStudio({
   const [alignZoom, setAlignZoom] = useState<number>(1.0);
   const [alignOffsetX, setAlignOffsetX] = useState<number>(0);
   const [alignOffsetY, setAlignOffsetY] = useState<number>(0);
-  const [showAlignControls, setShowAlignControls] = useState<boolean>(false);
+  const [showAlignControls, setShowAlignControls] = useState<boolean>(true);
 
   const [alignedHighRes, setAlignedHighRes] = useState<string | null>(null);
   const [alignedAiPng, setAlignedAiPng] = useState<string | null>(null);
@@ -260,15 +423,19 @@ export default function CustomerPhotoStudio({
   const [contrast, setContrast] = useState<number>(0);               // -15..25
   const [saturation, setSaturation] = useState<number>(0);           // -45..20
   const [naturalColorMatch, setNaturalColorMatch] = useState<boolean>(false);
+  const [portraitScale, setPortraitScale] = useState<number>(1.0);   // 0.70..1.50 instant head size fine-tune
+  const [topMarginPct, setTopMarginPct] = useState<number>(DEFAULT_TOP_MARGIN_PCT); // 18.2% = 1.0 cm top margin => 4.5 cm net from bottom to top of head
+  const [portraitOffsetX, setPortraitOffsetX] = useState<number>(0); // -180..180 px instant horizontal shift
   const [faceBlendStrength, setFaceBlendStrength] = useState<number>(0); // 0% default (prevents double-face ghosting)
   const [maskScale, setMaskScale] = useState<number>(1.0);
   const [compositeOffsetX, setCompositeOffsetX] = useState<number>(0);
   const [compositeOffsetY, setCompositeOffsetY] = useState<number>(0);
   const [showAdvancedAlign, setShowAdvancedAlign] = useState<boolean>(false);
 
-  // Preview Comparison Mode ("side_by_side" | "slider")
+  // Preview Comparison Mode ("side_by_side" | "slider") + Transparent Head Guide Overlay
   const [viewMode, setViewMode] = useState<"side_by_side" | "slider">("side_by_side");
   const [compareSplit, setCompareSplit] = useState<number>(50); // 0..100%
+  const [showHeadGuide, setShowHeadGuide] = useState<boolean>(true);
 
   // Finished Portrait (without text strip, for exact before/after slider) & Final 4.5x6.5 Card (with caption)
   const [finishedPortrait, setFinishedPortrait] = useState<string | null>(null);
@@ -338,6 +505,9 @@ export default function CustomerPhotoStudio({
       setAlignZoom(1.0);
       setAlignOffsetX(0);
       setAlignOffsetY(0);
+      setPortraitScale(1.0);
+      setTopMarginPct(DEFAULT_TOP_MARGIN_PCT);
+      setPortraitOffsetX(0);
       setCompositeOffsetX(0);
       setCompositeOffsetY(0);
       try {
@@ -404,6 +574,9 @@ export default function CustomerPhotoStudio({
         contrast,
         saturation,
         naturalColorMatch,
+        topMarginPct,
+        portraitScale,
+        portraitOffsetX,
         faceBlendEnabled: faceBlendStrength > 0,
         faceBlendStrength: faceBlendStrength / 100,
         maskScale,
@@ -435,6 +608,9 @@ export default function CustomerPhotoStudio({
     contrast,
     saturation,
     naturalColorMatch,
+    topMarginPct,
+    portraitScale,
+    portraitOffsetX,
     faceBlendStrength,
     maskScale,
     compositeOffsetX,
@@ -448,7 +624,7 @@ export default function CustomerPhotoStudio({
       setComposedCardImage(null);
       return;
     }
-    composeHighResPassportCard(finishedPortrait, twoWordCaption, showNameBelow).then((composed) => {
+    composeHighResPassportCard(finishedPortrait, twoWordCaption, showNameBelow, showLogoBelow).then((composed) => {
       if (!cancelled) {
         setComposedCardImage(composed);
       }
@@ -456,7 +632,7 @@ export default function CustomerPhotoStudio({
     return () => {
       cancelled = true;
     };
-  }, [finishedPortrait, twoWordCaption, showNameBelow]);
+  }, [finishedPortrait, twoWordCaption, showNameBelow, showLogoBelow]);
 
   // Camera controls
   const stopCamera = useCallback(() => {
@@ -693,6 +869,9 @@ export default function CustomerPhotoStudio({
           contrast,
           saturation,
           naturalColorMatch,
+          topMarginPct,
+          portraitScale,
+          portraitOffsetX,
           faceBlendEnabled: faceBlendStrength > 0,
           faceBlendStrength: faceBlendStrength / 100,
           maskScale,
@@ -703,7 +882,7 @@ export default function CustomerPhotoStudio({
       );
 
       setFinishedPortrait(finished);
-      const finalCard = await composeHighResPassportCard(finished, twoWordCaption, showNameBelow);
+      const finalCard = await composeHighResPassportCard(finished, twoWordCaption, showNameBelow, showLogoBelow);
       setComposedCardImage(finalCard);
 
       const displayTwoWord = twoWordCaption.trim() || extractTwoWordArabicName(customerFullName) || "عميل";
@@ -791,6 +970,9 @@ export default function CustomerPhotoStudio({
           contrast,
           saturation,
           naturalColorMatch,
+          topMarginPct,
+          portraitScale,
+          portraitOffsetX,
           faceBlendEnabled: faceBlendStrength > 0,
           faceBlendStrength: faceBlendStrength / 100,
           maskScale,
@@ -801,7 +983,7 @@ export default function CustomerPhotoStudio({
       );
 
       setFinishedPortrait(finished);
-      const finalCard = await composeHighResPassportCard(finished, twoWordCaption, showNameBelow);
+      const finalCard = await composeHighResPassportCard(finished, twoWordCaption, showNameBelow, showLogoBelow);
       setComposedCardImage(finalCard);
 
       setSessionPhotos((prev) =>
@@ -939,6 +1121,9 @@ export default function CustomerPhotoStudio({
     setAlignZoom(1.0);
     setAlignOffsetX(0);
     setAlignOffsetY(0);
+    setPortraitScale(1.0);
+    setTopMarginPct(DEFAULT_TOP_MARGIN_PCT);
+    setPortraitOffsetX(0);
     setCompositeOffsetX(0);
     setCompositeOffsetY(0);
     setViewMode("side_by_side");
@@ -1056,6 +1241,9 @@ export default function CustomerPhotoStudio({
     setContrast(0);
     setSaturation(0);
     setNaturalColorMatch(false);
+    setPortraitScale(1.0);
+    setTopMarginPct(DEFAULT_TOP_MARGIN_PCT);
+    setPortraitOffsetX(0);
     setFaceBlendStrength(0);
     setMaskScale(1.0);
     setCompositeOffsetX(0);
@@ -1291,6 +1479,29 @@ export default function CustomerPhotoStudio({
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-black text-black disabled:opacity-50 focus:outline-hidden focus:bg-white focus:border-slate-900"
               />
             </div>
+
+            <label className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100/80 cursor-pointer select-none transition-colors">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={showLogoBelow}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setShowLogoBelow(checked);
+                    try {
+                      localStorage.setItem("mazaya_photo_show_logo", String(checked));
+                    } catch {}
+                  }}
+                  className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
+                />
+                <span className="text-xs font-bold text-slate-900">إظهار لوجو مكتب مزايا أسفل الصورة</span>
+              </div>
+              <img
+                src={MAZAYA_CARD_LOGO_URL}
+                alt="لوجو مكتب مزايا"
+                className="h-6 w-auto object-contain rounded bg-white px-1 border border-slate-200"
+              />
+            </label>
           </div>
 
           <hr className="border-slate-200" />
@@ -1405,7 +1616,9 @@ export default function CustomerPhotoStudio({
                 onChange={(e) => setCenterFraming(e.target.checked)}
                 className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
               />
-              <span className="text-xs font-bold text-slate-900">ضبط وتوسيط مقاس 4.5×5.5 سم تلقائياً (أعلى الرأس للأعلى)</span>
+              <span className="text-xs font-bold text-slate-900">
+                ضبط مقاس وحجم الرأس لجواز السفر المصري تلقائياً (4.5×5.5 سم)
+              </span>
             </label>
           </div>
 
@@ -1526,11 +1739,11 @@ export default function CustomerPhotoStudio({
             {/* Viewport: Live Camera OR Empty Upload Prompt OR Comparison Workspace */}
             {useCamera ? (
               <div className="flex flex-col items-center space-y-3">
-                <div className="relative w-full max-w-sm aspect-[2/3] rounded-2xl overflow-hidden bg-black border-2 border-slate-900 shadow-lg">
+                <div className="relative w-full max-w-sm aspect-[9/11] rounded-2xl overflow-hidden bg-black border-2 border-slate-900 shadow-lg">
                   <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
                   <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
-                    <div className="w-[54%] h-[44%] -mt-12 rounded-full border-2 border-dashed border-emerald-400/90" />
-                    <div className="w-[82%] h-[18%] mt-3 rounded-t-full border-t-2 border-x-2 border-dashed border-white/60" />
+                    <div className="w-[50%] h-[56%] -mt-2 rounded-full border-2 border-dashed border-emerald-400/90" />
+                    <div className="w-[90%] h-[20%] mt-2 rounded-t-full border-t-2 border-x-2 border-dashed border-white/60" />
                   </div>
                   <div className="absolute bottom-3 inset-x-3 text-center pointer-events-none">
                     <span className="inline-block bg-slate-950/80 text-white text-xs font-bold px-3 py-1 rounded-lg">
@@ -1584,42 +1797,62 @@ export default function CustomerPhotoStudio({
               </div>
             ) : (
               <div className="space-y-4">
-                {/* View Mode Toggle once processed */}
-                {finishedPortrait && !isProcessing && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setViewMode("side_by_side")}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                          viewMode === "side_by_side"
-                            ? "bg-slate-900 text-white"
-                            : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
-                        }`}
-                      >
-                        <Columns2 className="w-3.5 h-3.5" />
-                        <span>قبل وبعد جنباً إلى جنب</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setViewMode("slider")}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                          viewMode === "slider"
-                            ? "bg-slate-900 text-white"
-                            : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
-                        }`}
-                      >
-                        <SplitSquareHorizontal className="w-3.5 h-3.5" />
-                        <span>مقارنة تفاعلية بالسلايدر</span>
-                      </button>
-                    </div>
-                    {lastUsedProvider && (
-                      <span className="text-[11px] font-mono font-bold text-slate-600">
-                        {lastUsedModel || (lastUsedProvider === "artguru" ? "Artguru" : "OpenAI")} · 4.5×6.5 سم
-                      </span>
+                {/* View Mode + Transparent Head Guide Toggle Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {finishedPortrait && !isProcessing && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode("side_by_side")}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            viewMode === "side_by_side"
+                              ? "bg-slate-900 text-white"
+                              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          <Columns2 className="w-3.5 h-3.5" />
+                          <span>قبل وبعد جنباً إلى جنب</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode("slider")}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            viewMode === "slider"
+                              ? "bg-slate-900 text-white"
+                              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          <SplitSquareHorizontal className="w-3.5 h-3.5" />
+                          <span>مقارنة تفاعلية بالسلايدر</span>
+                        </button>
+                      </>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowHeadGuide((v) => !v)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors border ${
+                        showHeadGuide
+                          ? "bg-emerald-600 text-white border-emerald-600 shadow-2xs"
+                          : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                      }`}
+                    >
+                      <ScanFace className="w-3.5 h-3.5" />
+                      <span>{showHeadGuide ? "الإطار الإرشادي: ظاهر" : "إظهار الإطار الإرشادي"}</span>
+                    </button>
                   </div>
-                )}
+
+                  {lastUsedProvider ? (
+                    <span className="text-[11px] font-mono font-bold text-slate-600">
+                      {lastUsedModel || (lastUsedProvider === "artguru" ? "Artguru" : "OpenAI")} · 4.5×6.5 سم
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-bold text-emerald-800">
+                      دليل مقاس الرأس لجواز السفر المصري (للمعاينة فقط — لا يُطبع)
+                    </span>
+                  )}
+                </div>
 
                 {viewMode === "slider" && finishedPortrait && alignedHighRes && !isProcessing ? (
                   /* INTERACTIVE BEFORE / AFTER COMPARISON SLIDER */
@@ -1645,9 +1878,11 @@ export default function CustomerPhotoStudio({
                           className="w-full h-full object-cover"
                         />
                       </div>
+                      {/* Transparent Egyptian Passport Head Placement Guide */}
+                      {showHeadGuide && <PassportHeadGuideOverlay />}
                       {/* Divider Line */}
                       <div
-                        className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(0,0,0,0.65)] pointer-events-none"
+                        className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(0,0,0,0.65)] pointer-events-none z-20"
                         style={{ left: `${compareSplit}%` }}
                       >
                         <div className="w-8 h-8 -ml-4 top-1/2 -translate-y-1/2 absolute rounded-full bg-slate-950 text-white border-2 border-white flex items-center justify-center shadow-md">
@@ -1655,10 +1890,10 @@ export default function CustomerPhotoStudio({
                         </div>
                       </div>
                       {/* Labels */}
-                      <span className="absolute top-2.5 left-2.5 bg-slate-950/75 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg pointer-events-none">
+                      <span className="absolute top-2.5 left-2.5 bg-slate-950/75 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg pointer-events-none z-20">
                         الأصل (قبل)
                       </span>
-                      <span className="absolute top-2.5 right-2.5 bg-emerald-600/90 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg pointer-events-none">
+                      <span className="absolute top-2.5 right-2.5 bg-emerald-600/90 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg pointer-events-none z-20">
                         النتيجة (بعد)
                       </span>
                       {/* Full-Overlay Range Input for silky mouse + touch scrubbing */}
@@ -1669,7 +1904,7 @@ export default function CustomerPhotoStudio({
                         value={compareSplit}
                         onChange={(e) => setCompareSplit(Number(e.target.value))}
                         aria-label="شريط المقارنة قبل وبعد"
-                        className="absolute inset-0 w-full h-full opacity-0 cursor-ew-resize"
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-ew-resize z-30"
                       />
                     </div>
                     <p className="text-[11px] text-center text-slate-500 font-bold">
@@ -1699,8 +1934,9 @@ export default function CustomerPhotoStudio({
                           alt="الصورة الأصلية"
                           className="w-full h-full object-contain bg-white"
                         />
+                        {showHeadGuide && !isDetectingFace && <PassportHeadGuideOverlay />}
                         {isDetectingFace && (
-                          <div className="absolute inset-0 bg-slate-950/45 flex flex-col items-center justify-center text-white gap-2">
+                          <div className="absolute inset-0 bg-slate-950/45 flex flex-col items-center justify-center text-white gap-2 z-20">
                             <RefreshCw className="w-7 h-7 animate-spin" />
                             <span className="text-xs font-bold">جاري توسيط الوجه تلقائياً...</span>
                           </div>
@@ -1710,7 +1946,7 @@ export default function CustomerPhotoStudio({
                       {showAlignControls && (
                         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
                           <div className="flex items-center justify-between">
-                            <span className="font-black text-slate-800">ضبط إطار 4.5×5.5 سم قبل المعالجة</span>
+                            <span className="font-black text-slate-800">ضبط حجم ومكان الرأس (قبل المعالجة)</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -1723,51 +1959,110 @@ export default function CustomerPhotoStudio({
                               إعادة ضبط
                             </button>
                           </div>
+
+                          {/* Head Size / Zoom Stepper (50% .. 150%) */}
                           <div className="space-y-1">
-                            <div className="flex justify-between text-[11px] font-bold text-slate-600">
-                              <span>تكبير / تصغير</span>
-                              <span className="font-mono">{Math.round(alignZoom * 100)}%</span>
+                            <div className="flex justify-between text-[11px] font-bold text-slate-700">
+                              <span>حجم الرأس (حتى 150%)</span>
+                              <span className="font-mono text-slate-900">{Math.round(alignZoom * 100)}%</span>
                             </div>
-                            <input
-                              type="range"
-                              min={0.78}
-                              max={1.32}
-                              step={0.02}
-                              value={alignZoom}
-                              onChange={(e) => setAlignZoom(Number(e.target.value))}
-                              className="w-full accent-slate-900"
-                            />
+                            <div dir="ltr" className="grid grid-cols-3 gap-1.5 items-center">
+                              <button
+                                type="button"
+                                disabled={alignZoom <= 0.5}
+                                onClick={() => setAlignZoom((v) => Math.max(0.5, Number((v - 0.03).toFixed(2))))}
+                                className="py-2 px-2 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[11px] font-black text-slate-900 flex items-center justify-center gap-1 cursor-pointer transition-all"
+                                title="تصغير حجم الرأس"
+                              >
+                                <ChevronLeft className="w-4 h-4 shrink-0" />
+                                <span>تصغير</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setAlignZoom(1.0)}
+                                title="اضغط للرجوع إلى 100%"
+                                className="py-2 px-2 bg-slate-900 text-white rounded-lg text-xs font-mono font-black text-center cursor-pointer hover:bg-slate-800"
+                              >
+                                {Math.round(alignZoom * 100)}%
+                              </button>
+                              <button
+                                type="button"
+                                disabled={alignZoom >= 1.5}
+                                onClick={() => setAlignZoom((v) => Math.min(1.5, Number((v + 0.03).toFixed(2))))}
+                                className="py-2 px-2 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[11px] font-black text-slate-900 flex items-center justify-center gap-1 cursor-pointer transition-all"
+                                title="تكبير حجم الرأس"
+                              >
+                                <span>تكبير</span>
+                                <ChevronRight className="w-4 h-4 shrink-0" />
+                              </button>
+                            </div>
                           </div>
+
                           <div className="grid grid-cols-2 gap-2">
+                            {/* Horizontal Shift Left/Right Arrows */}
                             <div className="space-y-1">
                               <div className="flex justify-between text-[11px] font-bold text-slate-600">
-                                <span>يمين / يسار</span>
+                                <span>تحريك يمين / يسار</span>
                                 <span className="font-mono">{Math.round(alignOffsetX * 100)}</span>
                               </div>
-                              <input
-                                type="range"
-                                min={-0.2}
-                                max={0.2}
-                                step={0.01}
-                                value={alignOffsetX}
-                                onChange={(e) => setAlignOffsetX(Number(e.target.value))}
-                                className="w-full accent-slate-900"
-                              />
+                              <div dir="ltr" className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={alignOffsetX <= -0.25}
+                                  onClick={() => setAlignOffsetX((v) => Math.max(-0.25, Number((v - 0.02).toFixed(2))))}
+                                  className="flex-1 py-1.5 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-slate-900 flex items-center justify-center cursor-pointer"
+                                  title="تحريك لليسار"
+                                >
+                                  <ChevronLeft className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setAlignOffsetX(0)}
+                                  className="px-2 py-1.5 bg-slate-200 hover:bg-slate-300 rounded-lg text-[10px] font-mono font-bold text-slate-800 cursor-pointer"
+                                  title="توسيط"
+                                >
+                                  0
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={alignOffsetX >= 0.25}
+                                  onClick={() => setAlignOffsetX((v) => Math.min(0.25, Number((v + 0.02).toFixed(2))))}
+                                  className="flex-1 py-1.5 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-slate-900 flex items-center justify-center cursor-pointer"
+                                  title="تحريك لليمين"
+                                >
+                                  <ChevronRight className="w-4 h-4" />
+                                </button>
+                              </div>
                             </div>
+
+                            {/* Vertical Shift Up/Down Arrows */}
                             <div className="space-y-1">
                               <div className="flex justify-between text-[11px] font-bold text-slate-600">
                                 <span>أعلى / أسفل</span>
                                 <span className="font-mono">{Math.round(alignOffsetY * 100)}</span>
                               </div>
-                              <input
-                                type="range"
-                                min={-0.2}
-                                max={0.2}
-                                step={0.01}
-                                value={alignOffsetY}
-                                onChange={(e) => setAlignOffsetY(Number(e.target.value))}
-                                className="w-full accent-slate-900"
-                              />
+                              <div dir="ltr" className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={alignOffsetY <= -0.25}
+                                  onClick={() => setAlignOffsetY((v) => Math.max(-0.25, Number((v - 0.02).toFixed(2))))}
+                                  className="flex-1 py-1.5 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[10px] font-bold text-slate-900 flex items-center justify-center gap-0.5 cursor-pointer"
+                                  title="رفع الرأس للأعلى"
+                                >
+                                  <ChevronLeft className="w-3.5 h-3.5" />
+                                  <span>أعلى</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={alignOffsetY >= 0.25}
+                                  onClick={() => setAlignOffsetY((v) => Math.min(0.25, Number((v + 0.02).toFixed(2))))}
+                                  className="flex-1 py-1.5 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[10px] font-bold text-slate-900 flex items-center justify-center gap-0.5 cursor-pointer"
+                                  title="إنزال الرأس للأسفل"
+                                >
+                                  <span>أسفل</span>
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1794,11 +2089,18 @@ export default function CustomerPhotoStudio({
                             </p>
                           </div>
                         ) : composedCardImage ? (
-                          <img
-                            src={composedCardImage}
-                            alt="الصورة الشخصية الجاهزة فائقة الدقة"
-                            className="w-full h-full object-contain bg-white"
-                          />
+                          <>
+                            <img
+                              src={composedCardImage}
+                              alt="الصورة الشخصية الجاهزة فائقة الدقة"
+                              className="w-full h-full object-contain bg-white"
+                            />
+                            {showHeadGuide && (
+                              <PassportHeadGuideOverlay
+                                hasBottomNameStrip={Boolean((showNameBelow && twoWordCaption.trim()) || showLogoBelow)}
+                              />
+                            )}
+                          </>
                         ) : (
                           <div className="p-6 text-center space-y-2 text-slate-500">
                             <Sparkles className="w-8 h-8 mx-auto text-slate-400" />
@@ -1904,6 +2206,123 @@ export default function CustomerPhotoStudio({
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                      {/* Instant Egyptian Passport Head Size (up to 150%), Top Headroom & Left/Right Arrow Steppers */}
+                      <div className="sm:col-span-2 bg-white border border-emerald-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        {/* Head Size in Final Result (70% .. 150%) */}
+                        <div className="space-y-1.5">
+                          <div className="flex justify-between text-[11px] font-extrabold text-emerald-950">
+                            <span>حجم الرأس (حتى 150%)</span>
+                            <span className="font-mono">{Math.round(portraitScale * 100)}%</span>
+                          </div>
+                          <div dir="ltr" className="grid grid-cols-3 gap-1 items-center">
+                            <button
+                              type="button"
+                              disabled={portraitScale <= 0.70}
+                              onClick={() => setPortraitScale((v) => Math.max(0.70, Number((v - 0.02).toFixed(2))))}
+                              className="py-2 px-1.5 bg-emerald-50 hover:bg-emerald-100 active:scale-95 disabled:opacity-40 border border-emerald-300 rounded-lg text-[11px] font-black text-emerald-950 flex items-center justify-center gap-0.5 cursor-pointer transition-all"
+                              title="تصغير حجم الرأس"
+                            >
+                              <ChevronLeft className="w-4 h-4 shrink-0" />
+                              <span>تصغير</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPortraitScale(1.0)}
+                              title="اضغط للرجوع إلى 100%"
+                              className="py-2 px-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-mono font-black text-center cursor-pointer"
+                            >
+                              {Math.round(portraitScale * 100)}%
+                            </button>
+                            <button
+                              type="button"
+                              disabled={portraitScale >= 1.50}
+                              onClick={() => setPortraitScale((v) => Math.min(1.50, Number((v + 0.02).toFixed(2))))}
+                              className="py-2 px-1.5 bg-emerald-50 hover:bg-emerald-100 active:scale-95 disabled:opacity-40 border border-emerald-300 rounded-lg text-[11px] font-black text-emerald-950 flex items-center justify-center gap-0.5 cursor-pointer transition-all"
+                              title="تكبير حجم الرأس"
+                            >
+                              <span>تكبير</span>
+                              <ChevronRight className="w-4 h-4 shrink-0" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Top White Headroom / Net Person Height Stepper (Default: 4.5 cm net from bottom to top of head) */}
+                        <div className="space-y-1.5">
+                          <div className="flex justify-between text-[11px] font-extrabold text-emerald-950">
+                            <span>صافي من الأسفل لأعلى الرأس</span>
+                            <span className="font-mono">{(((100 - topMarginPct) / 100) * 5.5).toFixed(1)} سم</span>
+                          </div>
+                          <div dir="ltr" className="grid grid-cols-3 gap-1 items-center">
+                            <button
+                              type="button"
+                              disabled={topMarginPct <= 1}
+                              onClick={() => setTopMarginPct((v) => Math.max(1, Number((v - 0.9).toFixed(1))))}
+                              className="py-2 px-1.5 bg-emerald-50 hover:bg-emerald-100 active:scale-95 disabled:opacity-40 border border-emerald-300 rounded-lg text-[11px] font-black text-emerald-950 flex items-center justify-center gap-0.5 cursor-pointer transition-all"
+                              title="رفع الرأس للأعلى (زيادة الارتفاع الصافي)"
+                            >
+                              <ChevronLeft className="w-4 h-4 shrink-0" />
+                              <span>أعلى</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setTopMarginPct(DEFAULT_TOP_MARGIN_PCT)}
+                              title="اضغط للرجوع إلى صافي 5.0 سم القياسي"
+                              className="py-2 px-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-mono font-black text-center cursor-pointer"
+                            >
+                              {(((100 - topMarginPct) / 100) * 5.5).toFixed(1)}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={topMarginPct >= 28}
+                              onClick={() => setTopMarginPct((v) => Math.min(28, Number((v + 0.9).toFixed(1))))}
+                              className="py-2 px-1.5 bg-emerald-50 hover:bg-emerald-100 active:scale-95 disabled:opacity-40 border border-emerald-300 rounded-lg text-[11px] font-black text-emerald-950 flex items-center justify-center gap-0.5 cursor-pointer transition-all"
+                              title="إنزال الرأس للأسفل (تقليل الارتفاع الصافي)"
+                            >
+                              <span>أسفل</span>
+                              <ChevronRight className="w-4 h-4 shrink-0" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Horizontal Shift Left/Right Stepper */}
+                        <div className="space-y-1.5">
+                          <div className="flex justify-between text-[11px] font-extrabold text-emerald-950">
+                            <span>تحريك يمين / يسار</span>
+                            <span className="font-mono">{portraitOffsetX > 0 ? `+${portraitOffsetX}` : portraitOffsetX}</span>
+                          </div>
+                          <div dir="ltr" className="grid grid-cols-3 gap-1 items-center">
+                            <button
+                              type="button"
+                              disabled={portraitOffsetX <= -180}
+                              onClick={() => setPortraitOffsetX((v) => Math.max(-180, v - 18))}
+                              className="py-2 px-1.5 bg-emerald-50 hover:bg-emerald-100 active:scale-95 disabled:opacity-40 border border-emerald-300 rounded-lg text-[11px] font-black text-emerald-950 flex items-center justify-center gap-0.5 cursor-pointer transition-all"
+                              title="تحريك لليسار"
+                            >
+                              <ChevronLeft className="w-4 h-4 shrink-0" />
+                              <span>يسار</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPortraitOffsetX(0)}
+                              title="اضغط للتوسيط"
+                              className="py-2 px-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-mono font-black text-center cursor-pointer"
+                            >
+                              {portraitOffsetX === 0 ? "وسط" : portraitOffsetX}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={portraitOffsetX >= 180}
+                              onClick={() => setPortraitOffsetX((v) => Math.min(180, v + 18))}
+                              className="py-2 px-1.5 bg-emerald-50 hover:bg-emerald-100 active:scale-95 disabled:opacity-40 border border-emerald-300 rounded-lg text-[11px] font-black text-emerald-950 flex items-center justify-center gap-0.5 cursor-pointer transition-all"
+                              title="تحريك لليمين"
+                            >
+                              <span>يمين</span>
+                              <ChevronRight className="w-4 h-4 shrink-0" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
                       <div className="space-y-1">
                         <div className="flex justify-between text-[11px] font-bold text-slate-700">
                           <span>نضارة وتفتيح البشرة (Skin Glow)</span>

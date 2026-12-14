@@ -4161,7 +4161,7 @@ async function runPassportEnhanceCore(
           formData.append("model", modelName);
           formData.append("prompt", editPrompt);
           if (opts.includeSize) {
-            formData.append("size", "1024x1536");
+            formData.append("size", "auto");
           }
           if (opts.includeQuality) {
             formData.append("quality", "high");
