@@ -402,6 +402,71 @@ export default function InvoiceCreator({
     return `${year}/${mm}/${dd}`; // YYYY/MM/DD
   };
 
+  // Calculate citizen age from Birth Date or National ID (for # / ## passport services)
+  const calculateCustomerAgeInfo = (
+    birthDate?: string,
+    nationalId?: string
+  ): { years: number; label: string; isMinor: boolean } | null => {
+    const raw = (birthDate || "").trim() || calculateBirthDateFromNationalId(nationalId || "");
+    if (!raw) return null;
+
+    let year = 0;
+    let month = 0;
+    let day = 0;
+
+    const ymdMatch = raw.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+    const dmyMatch = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (ymdMatch) {
+      year = parseInt(ymdMatch[1], 10);
+      month = parseInt(ymdMatch[2], 10);
+      day = parseInt(ymdMatch[3], 10);
+    } else if (dmyMatch) {
+      day = parseInt(dmyMatch[1], 10);
+      month = parseInt(dmyMatch[2], 10);
+      year = parseInt(dmyMatch[3], 10);
+    } else {
+      return null;
+    }
+
+    if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+    const now = new Date();
+    let years = now.getFullYear() - year;
+    const currentMonth = now.getMonth() + 1;
+    const currentDay = now.getDate();
+    if (currentMonth < month || (currentMonth === month && currentDay < day)) {
+      years -= 1;
+    }
+    if (years < 0 || years > 130) return null;
+
+    let label: string;
+    if (years === 0) {
+      let months = (now.getFullYear() - year) * 12 + (currentMonth - month);
+      if (currentDay < day) months -= 1;
+      months = Math.max(0, months);
+      label =
+        months === 0
+          ? "أقل من شهر"
+          : months === 1
+            ? "شهر واحد"
+            : months === 2
+              ? "شهران"
+              : months <= 10
+                ? `${months} شهور`
+                : `${months} شهراً`;
+    } else if (years === 1) {
+      label = "سنة واحدة";
+    } else if (years === 2) {
+      label = "سنتان";
+    } else if (years <= 10) {
+      label = `${years} سنوات`;
+    } else {
+      label = `${years} سنة`;
+    }
+
+    return { years, label, isMinor: years < 16 };
+  };
+
   // Detect language mismatch across any active customer input fields
   const activeLanguageMismatch = React.useMemo(() => {
     for (let idx = 0; idx < customers.length; idx++) {
@@ -1398,6 +1463,9 @@ export default function InvoiceCreator({
         <div className="space-y-3">
           {customers.map((customer, cIdx) => {
             const isPass = isPassportRelated(customer);
+            const customerAgeInfo = isPass
+              ? calculateCustomerAgeInfo(customer.birthDate, customer.nationalId)
+              : null;
             const hasSelectedService = customer.services.some(
               (s) => Boolean(s.serviceId) && services.some((srv) => srv.id === s.serviceId || srv.name === s.serviceId)
             );
@@ -1444,6 +1512,21 @@ export default function InvoiceCreator({
                           <span className="text-xs font-bold text-blue-700 whitespace-nowrap">
                             جوازات (#)
                           </span>
+                          {customerAgeInfo && (
+                            <>
+                              <span className="text-slate-400" aria-hidden="true">·</span>
+                              <span
+                                className={`text-xs font-black px-2 py-0.5 rounded-md border whitespace-nowrap ${
+                                  customerAgeInfo.isMinor
+                                    ? "bg-amber-100 text-amber-900 border-amber-300"
+                                    : "bg-blue-100 text-blue-900 border-blue-300"
+                                }`}
+                              >
+                                السن: {customerAgeInfo.label}
+                                {customerAgeInfo.isMinor ? " (قاصر)" : ""}
+                              </span>
+                            </>
+                          )}
                         </>
                       )}
                     </div>
@@ -1684,24 +1767,51 @@ export default function InvoiceCreator({
                               )}
                             </div>
 
-                            {/* Birth Date */}
+                            {/* Birth Date & Auto-Calculated Age */}
                             <div className="space-y-1.5">
-                              <label className="text-xs sm:text-sm font-extrabold text-black flex items-center justify-between">
-                                <span>تاريخ الميلاد</span>
-                                <span className="text-xs text-slate-500 font-normal">تلقائي</span>
+                              <label className="text-xs sm:text-sm font-extrabold text-black flex items-center justify-between gap-2">
+                                <span>تاريخ الميلاد والسن</span>
+                                {customerAgeInfo ? (
+                                  <span
+                                    className={`text-xs font-black px-2 py-0.5 rounded-md border whitespace-nowrap ${
+                                      customerAgeInfo.isMinor
+                                        ? "bg-amber-100 text-amber-900 border-amber-300"
+                                        : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                    }`}
+                                  >
+                                    السن: {customerAgeInfo.label}
+                                    {customerAgeInfo.isMinor ? " (قاصر)" : ""}
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-slate-500 font-normal">تلقائي</span>
+                                )}
                               </label>
-                              <input
-                                type="text"
-                                value={customer.birthDate}
-                                onChange={(e) => {
-                                  const updated = [...customers];
-                                  updated[cIdx].birthDate = e.target.value;
-                                  setCustomers(updated);
-                                }}
-                                placeholder="YYYY/MM/DD"
-                                dir="ltr"
-                                className="w-full bg-white border border-slate-300 text-black placeholder:text-slate-400 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-right focus:outline-hidden focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-                              />
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={customer.birthDate}
+                                  onChange={(e) => {
+                                    const updated = [...customers];
+                                    updated[cIdx].birthDate = e.target.value;
+                                    setCustomers(updated);
+                                  }}
+                                  placeholder="YYYY/MM/DD"
+                                  dir="ltr"
+                                  className="flex-1 min-w-0 bg-white border border-slate-300 text-black placeholder:text-slate-400 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-right focus:outline-hidden focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+                                />
+                                {customerAgeInfo && (
+                                  <div
+                                    className={`shrink-0 px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-black whitespace-nowrap ${
+                                      customerAgeInfo.isMinor
+                                        ? "bg-amber-100 text-amber-950 border-amber-300"
+                                        : "bg-slate-900 text-white border-slate-900"
+                                    }`}
+                                    title="سن العميل محسوب تلقائياً من تاريخ الميلاد / الرقم القومي"
+                                  >
+                                    {customerAgeInfo.label}
+                                  </div>
+                                )}
+                              </div>
                             </div>
 
                             {/* Profession */}
