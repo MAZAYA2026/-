@@ -388,12 +388,31 @@ export default function CustomerPhotoStudio({
     }
   }, [savedSettingsPhotoTpl?.name, savedSettingsPhotoTpl?.language]);
 
-  // Stage 1 Options: Clean, Unrestricted Controls (White Background + Enhance Quality + Free Details Box + Optional Suit)
+  // Stage 1 Options: Clean, Unrestricted Controls (White Background + Enhance Quality + Optional Auto Artguru + Free Details Box + Optional Suit)
   const [whiteBackground, setWhiteBackground] = useState<boolean>(true);
   const [enhanceQuality, setEnhanceQuality] = useState<boolean>(true);
+  const [autoArtguruAfterOpenAi, setAutoArtguruAfterOpenAi] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("mazaya_photo_auto_artguru_after_openai") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [centerFraming, setCenterFraming] = useState<boolean>(true);
   const [suitStyle, setSuitStyle] = useState<PassportPhotoSuitStyle>("keep_original");
   const [customDetails, setCustomDetails] = useState<string>("");
+
+  const handleToggleAutoArtguruAfterOpenAi = () => {
+    setAutoArtguruAfterOpenAi((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("mazaya_photo_auto_artguru_after_openai", String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   // Stage 1: Original + Pre-Framing Geometry
   const [originalImage, setOriginalImage] = useState<string | null>(null);
@@ -449,6 +468,39 @@ export default function CustomerPhotoStudio({
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const customerNameInputRef = useRef<HTMLInputElement | null>(null);
+  const photoNameInputRef = useRef<HTMLInputElement | null>(null);
+  const hasExistingPhotoRef = useRef<boolean>(false);
+  hasExistingPhotoRef.current = Boolean(originalImage || composedCardImage);
+  const [nameRequiredError, setNameRequiredError] = useState<boolean>(false);
+
+  const isPhotoNameMissing = showNameBelow && !twoWordCaption.trim();
+
+  useEffect(() => {
+    if (!isPhotoNameMissing && nameRequiredError) {
+      setNameRequiredError(false);
+    }
+  }, [isPhotoNameMissing, nameRequiredError]);
+
+  const ensurePhotoNameIfRequired = useCallback((): boolean => {
+    if (!showNameBelow) return true;
+    if (twoWordCaption.trim()) {
+      setNameRequiredError(false);
+      return true;
+    }
+    setNameRequiredError(true);
+    setErrorNotice(
+      "مطلوب كتابة اسم العميل على الصورة أولاً طالما علامة «إظهار الاسم» نشطة (أو قم بإلغاء تفعيل «إظهار الاسم»)."
+    );
+    const targetInput = !customerFullName.trim()
+      ? customerNameInputRef.current
+      : photoNameInputRef.current;
+    if (targetInput) {
+      targetInput.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => targetInput.focus(), 180);
+    }
+    return false;
+  }, [showNameBelow, twoWordCaption, customerFullName]);
 
   // Processing & Notices
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
@@ -664,6 +716,26 @@ export default function CustomerPhotoStudio({
           stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         }
         streamRef.current = stream;
+        if (!useCamera && hasExistingPhotoRef.current) {
+          setCustomerFullName("");
+          setTwoWordCaption("");
+          setCaptionManuallyEdited(false);
+          setNameRequiredError(false);
+          setCustomerPhone("");
+          setCustomerSearch("");
+          setMojeebResult(null);
+          setOriginalImage(null);
+          setDetectedGeometry(null);
+          setAlignedHighRes(null);
+          setAlignedAiPng(null);
+          setAlignedRegion(null);
+          setAiRawImage(null);
+          setPreArtguruImage(null);
+          setArtguruPolished(false);
+          setFinishedPortrait(null);
+          setComposedCardImage(null);
+          setInfoNotice("تم مسح اسم العميل السابق تلقائياً للاستعداد لتصوير عميل جديد.");
+        }
         setFacingMode(mode);
         setUseCamera(true);
         setTimeout(() => {
@@ -677,7 +749,7 @@ export default function CustomerPhotoStudio({
         setUseCamera(false);
       }
     },
-    [facingMode]
+    [facingMode, useCamera]
   );
 
   useEffect(() => {
@@ -693,6 +765,16 @@ export default function CustomerPhotoStudio({
 
   const acceptNewSourceImage = useCallback(
     async (optimized: string, notice?: string) => {
+      const hadExistingPhoto = hasExistingPhotoRef.current;
+      if (hadExistingPhoto) {
+        setCustomerFullName("");
+        setTwoWordCaption("");
+        setCaptionManuallyEdited(false);
+        setNameRequiredError(false);
+        setCustomerPhone("");
+        setCustomerSearch("");
+        setMojeebResult(null);
+      }
       setOriginalImage(optimized);
       setAiRawImage(null);
       setPreArtguruImage(null);
@@ -701,7 +783,12 @@ export default function CustomerPhotoStudio({
       setComposedCardImage(null);
       setViewMode("side_by_side");
       setErrorNotice(null);
-      setInfoNotice(notice || null);
+      setInfoNotice(
+        notice ||
+          (hadExistingPhoto
+            ? "تم مسح اسم العميل السابق تلقائياً — يرجى اختيار أو كتابة اسم العميل الجديد للصورة."
+            : null)
+      );
       stopCamera();
       void runFaceDetectionForSource(optimized);
     },
@@ -769,6 +856,7 @@ export default function CustomerPhotoStudio({
   // Stage 1: OpenAI — Pure White Background + Optional Clothing Change (Suit or Custom Note) ONLY, ZERO Face Modification!
   const handleProcessPhoto = async (overrideEngine?: PassportPhotoProvider) => {
     if (!originalImage || isProcessing || isPolishingArtguru) return;
+    if (!ensurePhotoNameIfRequired()) return;
     const activeEngine = overrideEngine || primaryEngine;
     if (overrideEngine) {
       handleSelectPrimaryEngine(overrideEngine);
@@ -802,10 +890,12 @@ export default function CustomerPhotoStudio({
       setAlignedRegion(stage1.region);
 
       let finalRawImage = "";
+      let preArtguruRaw: string | null = null;
       let usedProvider: PassportPhotoProvider = activeEngine;
       let usedModelLabel = "";
       let extraNotice = "";
       let isAlreadyArtguru = false;
+      let didChainArtguru = false;
 
       if (activeEngine === "artguru") {
         const artResult = await enhancePassportPhotoWithArtguru({
@@ -824,7 +914,8 @@ export default function CustomerPhotoStudio({
         usedModelLabel = artResult.model;
         isAlreadyArtguru = true;
       } else {
-        setProcessingStageLabel("2/2 جاري تنفيذ التعديل عبر OpenAI...");
+        const totalStepsLabel = autoArtguruAfterOpenAi ? "2/3" : "2/2";
+        setProcessingStageLabel(`${totalStepsLabel} جاري تنفيذ التعديل عبر OpenAI...`);
 
         const compactStage1Image = await ensureCompactUploadDataUrl(stage1.alignedHighResDataUrl);
         const activeOpenAiModel = openAiModel.trim() || availableOpenAiModels[0] || "gpt-image-2.6-sunburst";
@@ -842,14 +933,42 @@ export default function CustomerPhotoStudio({
         });
 
         finalRawImage = aiResult.image;
+        preArtguruRaw = aiResult.image;
         usedProvider = aiResult.provider;
         usedModelLabel = aiResult.model;
         if (aiResult.fallbackNotice) {
           extraNotice = aiResult.fallbackNotice;
         }
+
+        if (autoArtguruAfterOpenAi) {
+          setProcessingStageLabel("3/3 جاري تحسين الجودة عبر Artguru (HD)...");
+          try {
+            const compactArtSource = await ensureCompactUploadDataUrl(aiResult.image);
+            const artFinish = await enhancePassportPhotoWithArtguru({
+              image: compactArtSource,
+              artguruMode: "enhance",
+              artguruStage: "enhance_only",
+              whiteBackground: false,
+              enhanceLighting: true,
+              skinRetouch: true,
+              detailSharpening: true,
+              progressPrefix: "3/3",
+              onProgress: (label) => setProcessingStageLabel(label),
+            });
+            finalRawImage = artFinish.image;
+            usedModelLabel = `${aiResult.model} → Artguru (تحسين HD)`;
+            isAlreadyArtguru = true;
+            didChainArtguru = true;
+          } catch (artErr: any) {
+            extraNotice =
+              artErr?.message
+                ? `تم تنفيذ تعديل OpenAI بنجاح، لكن تعذر إتمام تحسين Artguru تلقائياً (${artErr.message}). يمكنك إعادة محاولة تحسين Artguru يدوياً أو الطباعة مباشرة.`
+                : "تم تنفيذ تعديل OpenAI بنجاح، لكن تعذر إتمام تحسين Artguru تلقائياً — يمكنك المحاولة يدوياً أو الطباعة مباشرة.";
+          }
+        }
       }
 
-      setPreArtguruImage(isAlreadyArtguru ? null : finalRawImage);
+      setPreArtguruImage(preArtguruRaw);
       setArtguruPolished(isAlreadyArtguru);
       setAiRawImage(finalRawImage);
       setLastUsedProvider(usedProvider);
@@ -896,7 +1015,7 @@ export default function CustomerPhotoStudio({
           geometry: geo,
           alignedHighRes: stage1.alignedHighResDataUrl,
           aiRawImage: finalRawImage,
-          preArtguruImage: isAlreadyArtguru ? null : finalRawImage,
+          preArtguruImage: preArtguruRaw,
           artguruPolished: isAlreadyArtguru,
           region: stage1.region,
           composedImage: finalCard,
@@ -910,6 +1029,10 @@ export default function CustomerPhotoStudio({
 
       if (extraNotice) {
         setInfoNotice(extraNotice);
+      } else if (didChainArtguru) {
+        setInfoNotice(
+          "تمت المعالجة عبر OpenAI ثم تحسين الجودة تلقائياً عبر Artguru (HD) بنجاح — يمكنك المقارنة أو الرجوع قبل Artguru أو الطباعة مباشرة."
+        );
       } else if (isAlreadyArtguru) {
         setInfoNotice("تم تجهيز الصورة عبر Artguru بنجاح — يمكنك الآن ضبط التفتيح والنضارة باليد أو الطباعة.");
       } else {
@@ -1025,6 +1148,7 @@ export default function CustomerPhotoStudio({
   // Download Single 4.5x6.5 Ultra-HD PNG (1620x2340)
   const handleDownloadSingle = () => {
     if (!composedCardImage) return;
+    if (!ensurePhotoNameIfRequired()) return;
     const safeName = (twoWordCaption.trim() || "عميل").replace(/[^\u0600-\u06FFa-zA-Z0-9\s_-]/g, "").replace(/\s+/g, "_");
     const link = document.createElement("a");
     link.href = composedCardImage;
@@ -1037,6 +1161,7 @@ export default function CustomerPhotoStudio({
   // Download Printable Sheet PNG (600 DPI 10x15 with 4 cards + crop guides or 300 DPI A4 with 8 cards)
   const handleDownloadSheet = async (layout: "10x15_4" | "a4_8") => {
     if (!composedCardImage) return;
+    if (!ensurePhotoNameIfRequired()) return;
     const sheetUrl = await composeHighResPrintSheetPng(composedCardImage, layout);
     const safeName = (twoWordCaption.trim() || "عميل").replace(/[^\u0600-\u06FFa-zA-Z0-9\s_-]/g, "").replace(/\s+/g, "_");
     const suffix = layout === "10x15_4" ? "10x15_4صور_4.5x6.5_بعلامات_قص" : "A4_8صور_4.5x6.5";
@@ -1051,6 +1176,7 @@ export default function CustomerPhotoStudio({
   // Direct Native Browser Print
   const handlePrintSheet = async (layout: "10x15_4" | "a4_8") => {
     if (!composedCardImage) return;
+    if (!ensurePhotoNameIfRequired()) return;
     const sheetUrl = await composeHighResPrintSheetPng(composedCardImage, layout);
     const is10x15 = layout === "10x15_4";
 
@@ -1104,6 +1230,12 @@ export default function CustomerPhotoStudio({
 
   const handleResetAll = () => {
     stopCamera();
+    setCustomerFullName("");
+    setTwoWordCaption("");
+    setCaptionManuallyEdited(false);
+    setNameRequiredError(false);
+    setCustomerPhone("");
+    setCustomerSearch("");
     setOriginalImage(null);
     setDetectedGeometry(null);
     setAlignedHighRes(null);
@@ -1133,6 +1265,13 @@ export default function CustomerPhotoStudio({
   };
 
   const handleSendPhotoViaMojeeb = async () => {
+    if (!ensurePhotoNameIfRequired()) {
+      setMojeebResult({
+        type: "error",
+        text: "يرجى كتابة اسم العميل على الصورة أولاً (أو إلغاء تفعيل علامة «إظهار الاسم») قبل الإرسال.",
+      });
+      return;
+    }
     const rawSource =
       mojeebPhotoVariant === "card"
         ? composedCardImage || finishedPortrait
@@ -1423,16 +1562,29 @@ export default function CustomerPhotoStudio({
             )}
 
             <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-700 block">اسم العميل الكامل</label>
+              <label className="text-xs font-bold text-slate-700 flex items-center justify-between gap-2">
+                <span>
+                  اسم العميل الكامل {showNameBelow && <span className="text-rose-600 font-black">*</span>}
+                </span>
+                {showNameBelow && !twoWordCaption.trim() && (
+                  <span className="text-[11px] font-extrabold text-rose-600">مطلوب للطباعة</span>
+                )}
+              </label>
               <input
+                ref={customerNameInputRef}
                 type="text"
                 value={customerFullName}
                 onChange={(e) => {
                   setCustomerFullName(e.target.value);
                   setCaptionManuallyEdited(false);
+                  if (nameRequiredError) setNameRequiredError(false);
                 }}
                 placeholder="مثال: أحمد محمد محمود علي"
-                className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-bold text-black focus:outline-hidden focus:border-slate-900"
+                className={`w-full rounded-xl px-3.5 py-2.5 text-sm font-bold text-black focus:outline-hidden transition-all ${
+                  nameRequiredError && isPhotoNameMissing
+                    ? "bg-rose-50/50 border-2 border-rose-500 ring-2 ring-rose-200"
+                    : "bg-white border border-slate-300 focus:border-slate-900"
+                }`}
               />
             </div>
 
@@ -1456,28 +1608,51 @@ export default function CustomerPhotoStudio({
 
             <div className="space-y-1.5 pt-1">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-bold text-slate-700">الاسم الثنائي أسفل الصورة</label>
+                <label className="text-xs font-bold text-slate-700">
+                  الاسم الثنائي أسفل الصورة{" "}
+                  {showNameBelow && <span className="text-rose-600 font-black">*</span>}
+                </label>
                 <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={showNameBelow}
-                    onChange={(e) => setShowNameBelow(e.target.checked)}
+                    onChange={(e) => {
+                      setShowNameBelow(e.target.checked);
+                      if (!e.target.checked) {
+                        setNameRequiredError(false);
+                        setErrorNotice(null);
+                      }
+                    }}
                     className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
                   />
                   <span>إظهار الاسم</span>
                 </label>
               </div>
               <input
+                ref={photoNameInputRef}
                 type="text"
                 value={twoWordCaption}
                 disabled={!showNameBelow}
                 onChange={(e) => {
                   setTwoWordCaption(e.target.value);
                   setCaptionManuallyEdited(true);
+                  if (nameRequiredError && e.target.value.trim()) {
+                    setNameRequiredError(false);
+                  }
                 }}
                 placeholder="يُستخرج تلقائياً (مثال: أحمد محمد)"
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-black text-black disabled:opacity-50 focus:outline-hidden focus:bg-white focus:border-slate-900"
+                className={`w-full rounded-xl px-3.5 py-2.5 text-sm font-black text-black disabled:opacity-50 focus:outline-hidden transition-all ${
+                  nameRequiredError && isPhotoNameMissing
+                    ? "bg-rose-50/50 border-2 border-rose-500 ring-2 ring-rose-200"
+                    : "bg-slate-50 border border-slate-300 focus:bg-white focus:border-slate-900"
+                }`}
               />
+              {nameRequiredError && isPhotoNameMissing && (
+                <p className="text-xs font-extrabold text-rose-700 flex items-center gap-1">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>يجب كتابة اسم العميل على الصورة أولاً أو إلغاء تفعيل علامة «إظهار الاسم».</span>
+                </p>
+              )}
             </div>
 
             <label className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100/80 cursor-pointer select-none transition-colors">
@@ -1519,7 +1694,7 @@ export default function CustomerPhotoStudio({
               </p>
             </div>
 
-            {/* Two Primary Interactive Toggle Buttons: White Background + Quality Enhancement */}
+            {/* Primary Interactive Toggle Buttons: White Background + Quality Enhancement + (3rd: Artguru HD when OpenAI is selected) */}
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -1548,6 +1723,37 @@ export default function CustomerPhotoStudio({
                 <Sparkles className={`w-4 h-4 shrink-0 ${enhanceQuality ? "text-amber-400" : "text-slate-400"}`} />
                 <span>تحسين جودة الصورة</span>
               </button>
+
+              {primaryEngine !== "artguru" && (
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={handleToggleAutoArtguruAfterOpenAi}
+                  className={`col-span-2 px-3.5 py-2.5 rounded-xl border-2 text-xs font-black transition-all cursor-pointer disabled:opacity-60 flex items-center justify-between gap-2 ${
+                    autoArtguruAfterOpenAi
+                      ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Sparkles
+                      className={`w-4 h-4 shrink-0 ${
+                        autoArtguruAfterOpenAi ? "text-amber-300" : "text-slate-400"
+                      }`}
+                    />
+                    <span>تحسين الجودة عبر Artguru بعد OpenAI</span>
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                      autoArtguruAfterOpenAi
+                        ? "bg-white/20 text-white"
+                        : "bg-slate-200 text-slate-600"
+                    }`}
+                  >
+                    {autoArtguruAfterOpenAi ? "نشط ✓" : "غير نشط"}
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Always-Visible Free Details Input Box for OpenAI */}
@@ -1622,6 +1828,16 @@ export default function CustomerPhotoStudio({
             </label>
           </div>
 
+          {/* Mandatory Name Reminder when "إظهار الاسم" is checked and name is empty */}
+          {originalImage && isPhotoNameMissing && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs font-extrabold text-amber-950 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                خيار «إظهار الاسم» نشط — يرجى كتابة اسم العميل بالأعلى قبل معالجة أو طباعة الصورة.
+              </span>
+            </div>
+          )}
+
           {/* Stage 1 Primary Process Action */}
           <button
             type="button"
@@ -1645,13 +1861,15 @@ export default function CustomerPhotoStudio({
                 <span>
                   {primaryEngine === "artguru"
                     ? "تجهيز الصورة عبر Artguru مباشر"
-                    : whiteBackground && enhanceQuality
-                      ? "إزالة الخلفية وتحسين الجودة عبر OpenAI"
-                      : whiteBackground
-                        ? "إزالة الخلفية البيضاء عبر OpenAI"
-                        : enhanceQuality
-                          ? "تحسين جودة الصورة عبر OpenAI"
-                          : "تنفيذ التعديل عبر OpenAI"}
+                    : `${
+                        whiteBackground && enhanceQuality
+                          ? "إزالة الخلفية وتحسين الجودة عبر OpenAI"
+                          : whiteBackground
+                            ? "إزالة الخلفية البيضاء عبر OpenAI"
+                            : enhanceQuality
+                              ? "تحسين جودة الصورة عبر OpenAI"
+                              : "تنفيذ التعديل عبر OpenAI"
+                      }${autoArtguruAfterOpenAi ? " + تحسين Artguru" : ""}`}
                 </span>
               </>
             )}

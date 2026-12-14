@@ -181,65 +181,68 @@ function PassportA5SheetCard({
       >
         <div className="flex-1 min-h-0 border-[2.2px] border-black rounded-lg px-3.5 py-2.5 flex flex-col justify-between bg-white">
           <div className="space-y-2">
-            {/* ROW 1: OFFICE + SERVICE (# / ##) + INVOICE & DATE/TIME */}
-            <div className="border-b-2 border-black pb-1.5 flex items-center justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[14px] font-black text-black leading-tight">
-                    {officeName}
-                  </span>
-                  <span className="text-black/40">|</span>
-                  <span className="inline-flex items-center gap-1.5 border-[1.8px] border-black bg-slate-100 rounded px-2 py-0.5 text-[15px] font-black text-black leading-tight">
-                    <span>{primaryServiceText || "خدمة جواز سفر"}</span>
-                    <span className="font-mono text-[11px] font-black">
-                      (
-                      {record.hasDoubleHash && record.hasSingleHash
-                        ? "# / ##"
-                        : record.hasDoubleHash
-                          ? "##"
-                          : "#"}
-                      )
-                    </span>
-                  </span>
-                  {record.applicantCapacity && (
-                    <span className="border border-black bg-white px-1.5 py-0.5 rounded text-[10px] font-black leading-none">
-                      صفة التقديم: {record.applicantCapacity}
-                    </span>
-                  )}
+            {/* ROW 1: LARGE SUMMARY TITLE + SERVICE (# / ##) + INVOICE & DATE/TIME */}
+            <div className="border-b-2 border-black pb-1.5 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[17px] font-black text-black leading-tight">
+                  ملخص بيانات العميل المطلوبة لكتابتها بالاستمارة
                 </div>
-                {record.finesSummary && (
-                  <div className="text-[10.5px] font-extrabold text-black mt-0.5">
-                    ملاحظات / غرامات: {record.finesSummary}
+
+                <div className="text-left shrink-0 flex items-center gap-2">
+                  <div className="text-[10.5px] font-extrabold text-black font-mono leading-none" dir="ltr">
+                    {record.invoiceDate || printTimestamp.dateText} · {printTimestamp.timeText}
                   </div>
-                )}
+                  <div className="inline-flex items-center gap-1.5 bg-black text-white px-2.5 py-0.5 rounded text-[11px] font-black font-mono leading-none">
+                    <span>#{record.invoiceId}</span>
+                    <span className="opacity-70">|</span>
+                    <span>
+                      {pageNumber}/{totalPages}
+                    </span>
+                  </div>
+                </div>
               </div>
 
-              <div className="text-left shrink-0 space-y-0.5">
-                <div className="inline-flex items-center gap-1.5 bg-black text-white px-2.5 py-0.5 rounded text-[11px] font-black font-mono leading-none">
-                  <span>#{record.invoiceId}</span>
-                  <span className="opacity-70">|</span>
-                  <span>
-                    {pageNumber}/{totalPages}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 border-[1.8px] border-black bg-slate-100 rounded px-2 py-0.5 text-[13.5px] font-black text-black leading-tight">
+                  <span>{primaryServiceText || "خدمة جواز سفر"}</span>
+                  <span className="font-mono text-[10.5px] font-black">
+                    (
+                    {record.hasDoubleHash && record.hasSingleHash
+                      ? "# / ##"
+                      : record.hasDoubleHash
+                        ? "##"
+                        : "#"}
+                    )
                   </span>
-                </div>
-                <div className="text-[10.5px] font-extrabold text-black font-mono leading-none" dir="ltr">
-                  {record.invoiceDate || printTimestamp.dateText} · {printTimestamp.timeText}
-                </div>
+                </span>
+                {record.applicantCapacity && (
+                  <span className="border border-black bg-white px-1.5 py-0.5 rounded text-[10px] font-black leading-none">
+                    صفة التقديم: {record.applicantCapacity}
+                  </span>
+                )}
+                {record.finesSummary && (
+                  <span className="text-[10.5px] font-extrabold text-black">
+                    ملاحظات / غرامات: {record.finesSummary}
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* ROW 2: ARABIC FULL NAME (SINGLE LINE ONLY, NO LABEL) */}
-            <div className="border-[1.8px] border-black rounded-md px-3 py-1.5 bg-white">
+            {/* ROW 2: ARABIC FULL NAME (SINGLE LINE WITH "الاسم:" LABEL) */}
+            <div className="border-[1.8px] border-black rounded-md px-3 py-1.5 bg-white flex items-baseline gap-2 flex-nowrap">
+              <span className="text-[13px] font-black text-black shrink-0 whitespace-nowrap">
+                الاسم:
+              </span>
               <div
                 className={`${
                   arabicNameLen > 42
-                    ? "text-[16.5px]"
+                    ? "text-[15.5px]"
                     : arabicNameLen > 34
-                      ? "text-[19px]"
+                      ? "text-[18px]"
                       : arabicNameLen > 26
-                        ? "text-[21px]"
-                        : "text-[23px]"
-                } font-black text-black leading-tight whitespace-nowrap overflow-hidden text-ellipsis`}
+                        ? "text-[20px]"
+                        : "text-[22px]"
+                } font-black text-black leading-tight whitespace-nowrap overflow-hidden text-ellipsis flex-1 min-w-0`}
               >
                 {record.arabicName || "—"}
               </div>
@@ -255,13 +258,16 @@ function PassportA5SheetCard({
               </div>
             </div>
 
-            {/* ROW 4: NATIONAL ID + BIRTH DATE + CITIZEN AGE ALL ON ONE SINGLE LINE */}
-            <div className="border-[1.8px] border-black rounded-md px-2.5 py-1.5 bg-white flex items-center justify-between gap-2 flex-nowrap">
-              <div dir="ltr" className="grid grid-cols-[repeat(14,minmax(0,1fr))] gap-0.5 flex-1 min-w-0">
+            {/* ROW 4: "قومي رقم:" + 14 DIGITS + "تاريخ الميلاد:" + AGE ALL ON ONE SINGLE LINE */}
+            <div className="border-[1.8px] border-black rounded-md px-2.5 py-1.5 bg-white flex items-center justify-between gap-1.5 flex-nowrap">
+              <span className="text-[11px] font-black text-black shrink-0 whitespace-nowrap">
+                قومي رقم:
+              </span>
+              <div dir="ltr" className="grid grid-cols-[repeat(14,minmax(0,1fr))] gap-[2px] flex-1 min-w-0">
                 {paddedDigits.map((digit, idx) => (
                   <div
                     key={idx}
-                    className="border-[1.8px] border-black rounded-[3px] py-0.5 text-center font-mono font-black text-[17.5px] leading-none text-black bg-white"
+                    className="border-[1.8px] border-black rounded-[3px] py-0.5 text-center font-mono font-black text-[16.5px] leading-none text-black bg-white"
                   >
                     {digit || "·"}
                   </div>
@@ -269,17 +275,17 @@ function PassportA5SheetCard({
               </div>
 
               {(resolvedBirthDate || citizenAge !== null) && (
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   {resolvedBirthDate && (
-                    <span
-                      dir="ltr"
-                      className="text-[11px] font-mono font-black text-black border border-black rounded px-1.5 py-1 leading-none whitespace-nowrap"
-                    >
-                      {normalizeToYMD(resolvedBirthDate)}
+                    <span className="text-[10.5px] font-black text-black border border-black rounded px-1.5 py-1 leading-none whitespace-nowrap">
+                      تاريخ الميلاد:{" "}
+                      <span dir="ltr" className="font-mono">
+                        {normalizeToYMD(resolvedBirthDate)}
+                      </span>
                     </span>
                   )}
                   {citizenAge !== null && (
-                    <span className="bg-black text-white rounded px-2 py-1 text-[11.5px] font-black leading-none whitespace-nowrap">
+                    <span className="bg-black text-white rounded px-2 py-1 text-[11px] font-black leading-none whitespace-nowrap">
                       {citizenAge === 0 ? "السن: أقل من سنة" : `السن: ${citizenAge} سنة`}
                     </span>
                   )}
@@ -287,19 +293,24 @@ function PassportA5SheetCard({
               )}
             </div>
 
-            {/* ROW 5: PROFESSION (SINGLE LINE, NO LABEL) -> COUNTER LINE -> 2x16 CHAR GRID */}
+            {/* ROW 5: "المهنة المطلوبة:" + PROFESSION (SINGLE LINE) -> COUNTER LINE -> 2x16 CHAR GRID */}
             <div className="border-[2.2px] border-black rounded-md px-3 py-1.5 bg-white space-y-1.5">
-              {/* Line 1: Profession alone on a single full-width line */}
-              <div
-                className={`${
-                  charCount > 30
-                    ? "text-[18px]"
-                    : charCount > 24
-                      ? "text-[20px]"
-                      : "text-[22px]"
-                } font-black text-black leading-tight whitespace-nowrap overflow-hidden text-ellipsis`}
-              >
-                {record.profession || "— غير مسجلة —"}
+              {/* Line 1: "المهنة المطلوبة:" + Profession on a single full-width line */}
+              <div className="flex items-baseline gap-2 flex-nowrap">
+                <span className="text-[12px] font-black text-black shrink-0 whitespace-nowrap">
+                  المهنة المطلوبة:
+                </span>
+                <div
+                  className={`${
+                    charCount > 30
+                      ? "text-[16px]"
+                      : charCount > 24
+                        ? "text-[18px]"
+                        : "text-[20.5px]"
+                  } font-black text-black leading-tight whitespace-nowrap overflow-hidden text-ellipsis flex-1 min-w-0`}
+                >
+                  {record.profession || "— غير مسجلة —"}
+                </div>
               </div>
 
               {/* Line 2: Character Counter */}
