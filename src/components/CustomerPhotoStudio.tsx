@@ -348,7 +348,6 @@ export default function CustomerPhotoStudio({
   // Mojeeb WhatsApp Photo Template Dispatch State
   const savedSettingsPhotoTpl = settings?.mojeebTemplates?.customerPhoto;
   const [showMojeebPanel, setShowMojeebPanel] = useState<boolean>(false);
-  const [mojeebPhotoVariant, setMojeebPhotoVariant] = useState<"portrait" | "card">("portrait");
   const [mojeebTemplateName, setMojeebTemplateName] = useState<string>(() => {
     const fromSettings = (savedSettingsPhotoTpl?.name || "").trim();
     if (fromSettings) return fromSettings;
@@ -1265,18 +1264,24 @@ export default function CustomerPhotoStudio({
   };
 
   const handleSendPhotoViaMojeeb = async () => {
-    if (!ensurePhotoNameIfRequired()) {
+    const captionForCard = twoWordCaption.trim() || extractTwoWordArabicName(customerFullName);
+    if (!captionForCard) {
+      setNameRequiredError(true);
       setMojeebResult({
         type: "error",
-        text: "يرجى كتابة اسم العميل على الصورة أولاً (أو إلغاء تفعيل علامة «إظهار الاسم») قبل الإرسال.",
+        text: "يرجى كتابة اسم العميل أولاً ليتم إرساله مكتوباً على الصورة عبر واتساب.",
       });
+      const targetInput = !customerFullName.trim()
+        ? customerNameInputRef.current
+        : photoNameInputRef.current;
+      if (targetInput) {
+        targetInput.scrollIntoView({ behavior: "smooth", block: "center" });
+        setTimeout(() => targetInput.focus(), 180);
+      }
       return;
     }
-    const rawSource =
-      mojeebPhotoVariant === "card"
-        ? composedCardImage || finishedPortrait
-        : finishedPortrait || composedCardImage;
-    if (!rawSource) {
+
+    if (!composedCardImage && !finishedPortrait) {
       setMojeebResult({ type: "error", text: "يرجى تجهيز ومعالجة الصورة أولاً قبل الإرسال عبر واتساب." });
       return;
     }
@@ -1310,15 +1315,39 @@ export default function CustomerPhotoStudio({
     setMojeebResult(null);
 
     try {
+      // Always guarantee the sent photo & auto-downloaded 4-split sheet include the customer's name
+      const cardWithName =
+        showNameBelow && composedCardImage
+          ? composedCardImage
+          : finishedPortrait
+            ? await composeHighResPassportCard(finishedPortrait, captionForCard, true, showLogoBelow)
+            : composedCardImage!;
+
+      // Automatically download the 4-split print sheet (10x15 · 4 cards with crop guides) upon sending
+      try {
+        const sheetUrl = await composeHighResPrintSheetPng(cardWithName, "10x15_4");
+        const safeName = captionForCard
+          .replace(/[^\u0600-\u06FFa-zA-Z0-9\s_-]/g, "")
+          .replace(/\s+/g, "_");
+        const link = document.createElement("a");
+        link.href = sheetUrl;
+        link.download = `طباعة_${safeName}_10x15_4صور_4.5x6.5_بعلامات_قص.png`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } catch {
+        // Do not block WhatsApp delivery if browser download encounters an error
+      }
+
       // Encode as crisp high-res JPEG (<5MB) for fast Meta/WhatsApp header delivery
-      const compactPhoto = await ensureCompactUploadDataUrl(rawSource);
+      const compactPhoto = await ensureCompactUploadDataUrl(cardWithName);
 
       const resolvedName =
-        customerFullName.trim() || twoWordCaption.trim() || "العميل الكريم";
+        customerFullName.trim() || captionForCard || "العميل الكريم";
       const templateVars: Record<string, string> = {
         "{الاسم}": resolvedName,
         "{اسم_العميل}": resolvedName,
-        "{الاسم_الثنائي}": twoWordCaption.trim() || resolvedName,
+        "{الاسم_الثنائي}": captionForCard || resolvedName,
         "{اسم_المكتب}": settings?.headerText || "مكتب مزايا",
         "{رقم_التواصل}": settings?.contactPhone || "",
       };
@@ -1360,7 +1389,10 @@ export default function CustomerPhotoStudio({
       } else {
         setMojeebResult({
           type: "success",
-          text: res.message || `تم إرسال الصورة إلى ${cleanPhone} عبر قالب مجيب بنجاح ✅`,
+          text:
+            res.message
+              ? `${res.message} — وتم تحميل كارت التقسيم (4 صور) تلقائياً ✅`
+              : `تم إرسال الصورة بالاسم إلى ${cleanPhone} عبر مجيب وتحميل كارت التقسيم (4 صور) تلقائياً ✅`,
         });
       }
     } catch (err: any) {
@@ -2864,29 +2896,9 @@ export default function CustomerPhotoStudio({
 
                         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
                           <div className="flex flex-wrap items-center gap-2">
-                            <div className="flex items-center bg-white border border-green-200 rounded-xl p-1">
-                              <button
-                                type="button"
-                                onClick={() => setMojeebPhotoVariant("portrait")}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
-                                  mojeebPhotoVariant === "portrait"
-                                    ? "bg-green-700 text-white"
-                                    : "text-green-900 hover:bg-green-50"
-                                }`}
-                              >
-                                الصورة صافية (بدون اسم)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setMojeebPhotoVariant("card")}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
-                                  mojeebPhotoVariant === "card"
-                                    ? "bg-green-700 text-white"
-                                    : "text-green-900 hover:bg-green-50"
-                                }`}
-                              >
-                                الكارت بالاسم (4.5×6.5)
-                              </button>
+                            <div className="inline-flex items-center gap-1.5 bg-white border border-green-300 text-green-900 rounded-xl px-3 py-1.5 text-[11px] font-extrabold">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-green-700 shrink-0" />
+                              <span>إرسال الكارت بالاسم (4.5×6.5) + تحميل كارت التقسيم 4 تلقائياً</span>
                             </div>
 
                             {!(

@@ -26,7 +26,7 @@ export interface GovernmentFine {
 export interface CustomerInput {
   arabicName: string; // الاسم العربي (Mandatory)
   englishName: string; // الاسم الإنجليزي (Optional, mandatory if service starts with # or ##)
-  englishNameOption: "dictionary" | "previous" | "gemini"; // Translation choice (dictionary-based or previous passport)
+  englishNameOption: "dictionary" | "previous" | "gemini" | "different_from_previous" | "client_authorization"; // Translation choice (dictionary, previous passport, different from previous, or client authorization)
   nationalId: string; // الرقم القومى (Visible/mandatory if service starts with # or ##)
   birthDate: string; // تاريخ الميلاد (Automatically calculated from National ID)
   phone: string; // رقم الهاتف (Mandatory, validates as Egyptian (11 digits starting with 01) or general)

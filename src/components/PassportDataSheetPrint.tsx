@@ -14,7 +14,7 @@ import {
   Grid3X3,
   Eye,
 } from "lucide-react";
-import { AppSettings, Invoice, Service } from "../types";
+import { AppSettings, CustomerInput, Invoice, Service } from "../types";
 
 interface PassportDataSheetPrintProps {
   invoices: Invoice[];
@@ -31,6 +31,7 @@ interface PassportCustomerSheetRecord {
   customerIndex: number;
   arabicName: string;
   englishName: string;
+  englishNameOption?: CustomerInput["englishNameOption"];
   nationalId: string;
   birthDate: string;
   profession: string;
@@ -142,6 +143,12 @@ function PassportA5SheetCard({
   const arabicNameLen = Array.from(record.arabicName || "").length;
 
   const primaryServiceText = record.serviceNamesClean.join(" + ");
+  const englishNameNoteText =
+    record.englishNameOption === "different_from_previous"
+      ? "الترجمة مختلفة عن الجواز السابق"
+      : record.englishNameOption === "client_authorization"
+        ? "من واقع تفويض العميل"
+        : "";
 
   return (
     <div
@@ -289,10 +296,15 @@ function PassportA5SheetCard({
             {/* DIVIDER BETWEEN ARABIC NAME AND ENGLISH NAME */}
             <div className="border-t-[1.5px] border-dashed border-black/35" />
 
-            {/* ROW 4: "الاسم بالإنجليزي" LABEL ABOVE + ENGLISH NAME RECTANGLE (ALLOWS 2 LINES) */}
+            {/* ROW 4: "الاسم بالإنجليزي" LABEL ABOVE (+ OPTIONAL PARENTHETICAL NOTE) + ENGLISH NAME RECTANGLE */}
             <div className="space-y-1">
-              <div className="text-[12px] font-black text-black leading-none pr-0.5">
-                الاسم بالإنجليزي
+              <div className="text-[12px] font-black text-black leading-none pr-0.5 flex flex-wrap items-center gap-1.5">
+                <span>الاسم بالإنجليزي</span>
+                {englishNameNoteText && (
+                  <span className="text-[12px] font-black text-black">
+                    ({englishNameNoteText})
+                  </span>
+                )}
               </div>
               <div className="border-[2px] border-black rounded-md px-3 py-1.5 bg-white">
                 <div
@@ -481,6 +493,7 @@ export default function PassportDataSheetPrint({
           customerIndex: cIdx,
           arabicName: (cust.arabicName || "").trim(),
           englishName: (cust.englishName || "").trim(),
+          englishNameOption: cust.englishNameOption,
           nationalId: (cust.nationalId || "").trim(),
           birthDate: (cust.birthDate || "").trim(),
           profession: (cust.profession || "").trim(),

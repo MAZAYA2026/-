@@ -1910,26 +1910,47 @@ export default function InvoiceCreator({
                                 <span>الاسم بالإنجليزية <span className="text-rose-500">*</span></span>
                               </label>
 
-                              <div className="flex items-center gap-4 text-xs text-black font-bold">
-                                <label className="flex items-center gap-1.5 cursor-pointer hover:text-blue-700">
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-black font-bold">
+                                <label
+                                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border cursor-pointer transition-colors ${
+                                    customer.englishNameOption === "dictionary" ||
+                                    customer.englishNameOption === "gemini" ||
+                                    !customer.englishNameOption
+                                      ? "bg-blue-50 border-blue-400 text-blue-900"
+                                      : "bg-white border-slate-200 hover:bg-slate-50"
+                                  }`}
+                                >
                                   <input
                                     type="radio"
                                     name={`c-${cIdx}-eng-opt`}
-                                    checked={customer.englishNameOption !== "previous"}
+                                    checked={
+                                      customer.englishNameOption === "dictionary" ||
+                                      customer.englishNameOption === "gemini" ||
+                                      !customer.englishNameOption
+                                    }
                                     onChange={() => {
                                       const updated = [...customers];
                                       updated[cIdx].englishNameOption = "dictionary";
                                       const breakdown = breakdownArabicName(customer.arabicName, dictionary);
                                       if (breakdown.assembledEnglish) {
                                         updated[cIdx].englishName = breakdown.assembledEnglish;
+                                      } else if (updated[cIdx].englishName === "نفس ترجمة الجواز السابق") {
+                                        updated[cIdx].englishName = "";
                                       }
                                       setCustomers(updated);
                                     }}
-                                    className="w-4 h-4 text-blue-600 focus:ring-0 cursor-pointer"
+                                    className="w-3.5 h-3.5 accent-blue-600 cursor-pointer"
                                   />
                                   <span>القاموس المعتمد</span>
                                 </label>
-                                <label className="flex items-center gap-1.5 cursor-pointer hover:text-blue-700">
+
+                                <label
+                                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border cursor-pointer transition-colors ${
+                                    customer.englishNameOption === "previous"
+                                      ? "bg-blue-50 border-blue-400 text-blue-900"
+                                      : "bg-white border-slate-200 hover:bg-slate-50"
+                                  }`}
+                                >
                                   <input
                                     type="radio"
                                     name={`c-${cIdx}-eng-opt`}
@@ -1940,9 +1961,65 @@ export default function InvoiceCreator({
                                       updated[cIdx].englishName = "نفس ترجمة الجواز السابق";
                                       setCustomers(updated);
                                     }}
-                                    className="w-4 h-4 text-blue-600 focus:ring-0 cursor-pointer"
+                                    className="w-3.5 h-3.5 accent-blue-600 cursor-pointer"
                                   />
                                   <span>نفس الجواز السابق</span>
+                                </label>
+
+                                <label
+                                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border cursor-pointer transition-colors ${
+                                    customer.englishNameOption === "different_from_previous"
+                                      ? "bg-amber-50 border-amber-500 text-amber-950"
+                                      : "bg-white border-slate-200 hover:bg-slate-50"
+                                  }`}
+                                >
+                                  <input
+                                    type="radio"
+                                    name={`c-${cIdx}-eng-opt`}
+                                    checked={customer.englishNameOption === "different_from_previous"}
+                                    onChange={() => {
+                                      const updated = [...customers];
+                                      updated[cIdx].englishNameOption = "different_from_previous";
+                                      if (
+                                        !updated[cIdx].englishName.trim() ||
+                                        updated[cIdx].englishName === "نفس ترجمة الجواز السابق"
+                                      ) {
+                                        const breakdown = breakdownArabicName(customer.arabicName, dictionary);
+                                        updated[cIdx].englishName = breakdown.assembledEnglish || "";
+                                      }
+                                      setCustomers(updated);
+                                    }}
+                                    className="w-3.5 h-3.5 accent-amber-600 cursor-pointer"
+                                  />
+                                  <span>الترجمة مختلفة عن الجواز السابق</span>
+                                </label>
+
+                                <label
+                                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border cursor-pointer transition-colors ${
+                                    customer.englishNameOption === "client_authorization"
+                                      ? "bg-indigo-50 border-indigo-500 text-indigo-950"
+                                      : "bg-white border-slate-200 hover:bg-slate-50"
+                                  }`}
+                                >
+                                  <input
+                                    type="radio"
+                                    name={`c-${cIdx}-eng-opt`}
+                                    checked={customer.englishNameOption === "client_authorization"}
+                                    onChange={() => {
+                                      const updated = [...customers];
+                                      updated[cIdx].englishNameOption = "client_authorization";
+                                      if (
+                                        !updated[cIdx].englishName.trim() ||
+                                        updated[cIdx].englishName === "نفس ترجمة الجواز السابق"
+                                      ) {
+                                        const breakdown = breakdownArabicName(customer.arabicName, dictionary);
+                                        updated[cIdx].englishName = breakdown.assembledEnglish || "";
+                                      }
+                                      setCustomers(updated);
+                                    }}
+                                    className="w-3.5 h-3.5 accent-indigo-600 cursor-pointer"
+                                  />
+                                  <span>من واقع تفويض العميل</span>
                                 </label>
                               </div>
                             </div>
