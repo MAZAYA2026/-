@@ -307,12 +307,22 @@ function PassportA5SheetCard({
                 )}
               </div>
               <div className="border-[2px] border-black rounded-md px-3 py-1.5 bg-white">
-                <div
-                  dir="ltr"
-                  className="text-[20px] font-black font-mono text-black uppercase tracking-[0.06em] leading-snug text-left break-words"
-                >
-                  {record.englishName ? record.englishName.toUpperCase() : "—"}
-                </div>
+                {(() => {
+                  const engText = (record.englishName || "").trim();
+                  const isArabicText = /[\u0600-\u06FF]/.test(engText);
+                  return (
+                    <div
+                      dir={isArabicText ? "rtl" : "ltr"}
+                      className={
+                        isArabicText
+                          ? "text-[20px] font-black text-black leading-snug text-right break-words"
+                          : "text-[20px] font-black font-mono text-black uppercase tracking-[0.06em] leading-snug text-left break-words"
+                      }
+                    >
+                      {engText ? (isArabicText ? engText : engText.toUpperCase()) : "—"}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 

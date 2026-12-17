@@ -3116,8 +3116,8 @@ app.post("/api/ocr/scan-document", async (req, res) => {
       preferredOpenAiModel,
       "gpt-4.1-mini",
       "gpt-4o-mini",
-      "gpt-4.1-nano",
       "gpt-4o",
+      "gpt-4.1-nano",
       "gpt-5-mini",
       "gpt-5-nano",
     ].filter((m): m is string => Boolean(m && m.trim()));
@@ -3134,8 +3134,8 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   ): Promise<{ data: Record<string, any>; provider: "openai" | "gemini"; errorMessage?: string }> => {
     const prompt =
       side === "front"
-        ? 'استخرج من وجه بطاقة الرقم القومي المصرية وأرجع JSON فقط بالصيغة {"arabicName":"","nationalId":""}: arabicName الاسم العربي الكامل (ادمج السطرين)، nationalId الرقم القومي 14 رقماً إنجليزياً (0-9) بدون مسافات. اترك غير المقروء "".'
-        : 'استخرج من ظهر بطاقة الرقم القومي المصرية وأرجع JSON فقط بالصيغة {"profession":""}: profession المهنة أو الوظيفة المكتوبة أعلى ظهر البطاقة بالعربية (بحد أقصى 32 حرفاً). اتركه "" إن لم يكن واضحاً.';
+        ? 'اقرأ وجه بطاقة الرقم القومي المصرية بدقة كاملة وأرجع JSON فقط بالصيغة {"arabicName":"","nationalId":""}. قواعد هامة: 1) arabicName: استخرج الاسم العربي الكامل بالكامل بدمج السطر الأول (الاسم الأول) مع السطر الثاني (اسم الأب والجد والعائلة) في سطر واحد مرتب دون حذف أي اسم أو اختصاره. 2) nationalId: استخرج الرقم القومي كاملاً المكون من 14 رقماً الموجود أسفل يمين البطاقة وحوّله من الأرقام العربية (٠-٩) إلى أرقام إنجليزية (0-9) بدون مسافات (يبدأ عادةً بـ 2 أو 3). لا تترك أي خانة ناقصة طالما النص ظاهر في الصورة.'
+        : 'اقرأ ظهر بطاقة الرقم القومي المصرية بدقة كاملة وأرجع JSON فقط بالصيغة {"profession":""}. قواعد هامة: profession هي المهنة أو الوظيفة أو المؤهل المكتوب أعلى يمين ظهر البطاقة (أسفل الرقم التسلسلي وأعلى سطر الديانة والحالة الاجتماعية مثل مسلم/مسيحي/متزوج/أعزب/ذكر/أنثى). إذا كانت المهنة مكتوبة على سطرين ادمج السطرين معاً بمسافة واحدة، ولا تُدرج الديانة أو النوع أو الحالة الاجتماعية أو تواريخ الصلاحية.';
 
     let rawText = "";
     let provider: "openai" | "gemini" = preferGemini ? "gemini" : (openAiKey ? "openai" : "gemini");
@@ -3150,17 +3150,20 @@ app.post("/api/ocr/scan-document", async (req, res) => {
       for (const candidateModel of openAiCandidates) {
         const isReasoningModel = /^(o1|o3|o4|gpt-5)/i.test(candidateModel);
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 12000);
+        const timeoutId = setTimeout(() => controller.abort(), 20000);
 
         try {
           const requestBody: Record<string, any> = {
             model: candidateModel,
-            max_completion_tokens: side === "front" ? 100 : 60,
+            max_completion_tokens: isReasoningModel
+              ? (side === "front" ? 650 : 450)
+              : (side === "front" ? 350 : 220),
             response_format: { type: "json_object" },
             messages: [
               {
                 role: "system",
-                content: "Egyptian National ID OCR. Reply with strict JSON only, no extra text, no guessing.",
+                content:
+                  "You are an expert OCR engine for Egyptian National ID cards. Extract complete Arabic text and all 14 National ID digits accurately without truncating any line. Reply with strict valid JSON only.",
               },
               {
                 role: "user",

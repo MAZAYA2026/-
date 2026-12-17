@@ -5,9 +5,8 @@ import { PotentialCustomer, DictionaryItem, DEFAULT_APPLICANT_CAPACITIES } from 
 import { breakdownArabicName } from "../lib/dictionary";
 import { extractBirthDateFromNationalId, normalizeDigits } from "../lib/fastCustomerParser";
 
-// Client-side image optimizer: downscales photos to compact crisp ~840px JPEG
-// Keeps 16:9 ID card captures inside 2 OpenAI Vision tiles (3x fewer vision tokens & ~50% smaller upload).
-async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 840, quality = 0.78): Promise<string> {
+// Client-side image optimizer: keeps crisp ~1500px high-quality JPEG so small Arabic digits and two-line names remain sharp for OCR
+async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1500, quality = 0.9): Promise<string> {
   return new Promise((resolve) => {
     const processImg = (img: HTMLImageElement) => {
       try {
@@ -162,11 +161,15 @@ export default function DocumentScannerModal({
       let stream: MediaStream | null = null;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
           audio: false,
         });
       } catch (err1) {
-        console.warn("Environment camera failed, falling back to generic video:", err1);
+        console.warn("HD environment camera failed, falling back to generic video:", err1);
         stream = await navigator.mediaDevices.getUserMedia({
           video: true,
           audio: false,
@@ -222,8 +225,8 @@ export default function DocumentScannerModal({
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const rawData = canvas.toDataURL("image/jpeg", 0.88);
-    return await optimizeImageForOcr(rawData, 840, 0.78);
+    const rawData = canvas.toDataURL("image/jpeg", 0.94);
+    return await optimizeImageForOcr(rawData, 1500, 0.9);
   };
 
   // Auto-translate Arabic Name using Dictionary
@@ -366,7 +369,7 @@ export default function DocumentScannerModal({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const optimizedBase64 = await optimizeImageForOcr(file, 840, 0.78);
+      const optimizedBase64 = await optimizeImageForOcr(file, 1500, 0.9);
       if (optimizedBase64) {
         await handleImageReceived(optimizedBase64);
       }
@@ -388,7 +391,7 @@ export default function DocumentScannerModal({
           const blob = items[i].getAsFile();
           if (blob) {
             e.preventDefault();
-            const optimized = await optimizeImageForOcr(blob, 840, 0.78);
+            const optimized = await optimizeImageForOcr(blob, 1500, 0.9);
             if (optimized) {
               await handleImageReceived(optimized);
             }

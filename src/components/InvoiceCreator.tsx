@@ -44,6 +44,7 @@ export default function InvoiceCreator({
   // Master form state: list of customers on this invoice
   const [customers, setCustomers] = useState<CustomerInput[]>([createEmptyCustomer()]);
   const [collapsedCustomers, setCollapsedCustomers] = useState<Record<number, boolean>>({});
+  const [expandedServiceDetails, setExpandedServiceDetails] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<{ [key: string]: string }>({});
 
@@ -360,6 +361,16 @@ export default function InvoiceCreator({
     };
   }
 
+  const isFixedArabicEnglishOption = (opt?: CustomerInput["englishNameOption"]) =>
+    opt === "previous" || opt === "client_authorization";
+
+  const getFixedEnglishOptionText = (opt?: CustomerInput["englishNameOption"]) =>
+    opt === "previous"
+      ? "نفس ترجمة الجواز السابق"
+      : opt === "client_authorization"
+        ? "من واقع تفويض العميل"
+        : "";
+
   // Check if any selected service across the whole invoice starts with # or ##
   // This governs the visibility of English Name, National ID, and Profession
   const isPassportRelated = (customer: CustomerInput) => {
@@ -493,11 +504,12 @@ export default function InvoiceCreator({
           sampleText: cust.profession,
         };
       }
-      // 3. English Name: typed Arabic (when not "previous" option)
+      // 3. English Name: typed Arabic (when not a fixed Arabic option like "previous" or "client_authorization")
       if (
-        cust.englishNameOption !== "previous" &&
+        !isFixedArabicEnglishOption(cust.englishNameOption) &&
         cust.englishName &&
         cust.englishName !== "نفس ترجمة الجواز السابق" &&
+        cust.englishName !== "من واقع تفويض العميل" &&
         /[\u0600-\u06FF]/.test(cust.englishName)
       ) {
         return {
@@ -877,7 +889,7 @@ export default function InvoiceCreator({
       // Check passport service flags
       const isPass = isPassportRelated(cust);
       if (isPass) {
-        if (cust.englishNameOption !== "previous") {
+        if (!isFixedArabicEnglishOption(cust.englishNameOption)) {
           const breakdown = breakdownArabicName(cust.arabicName, dictionary);
           if (!cust.englishName.trim() || !breakdown.allFound) {
             newErrors[`c-${cIdx}-englishName`] = "من فضلك تأكد من ترجمة الاسم بالإنجليزي قبل مغادرة المكتب";
@@ -1017,7 +1029,11 @@ export default function InvoiceCreator({
 
         return {
           arabicName: cust.arabicName.trim(),
-          englishName: isPass ? (cust.englishNameOption === "previous" ? "نفس ترجمة الجواز السابق" : cust.englishName.trim().toUpperCase()) : "",
+          englishName: isPass
+            ? isFixedArabicEnglishOption(cust.englishNameOption)
+              ? getFixedEnglishOptionText(cust.englishNameOption)
+              : cust.englishName.trim().toUpperCase()
+            : "",
           englishNameOption: cust.englishNameOption,
           nationalId: isPass ? cust.nationalId : "",
           birthDate: isPass ? cust.birthDate : "",
@@ -1056,6 +1072,7 @@ export default function InvoiceCreator({
       // Clear Form
       setCustomers([createEmptyCustomer()]);
       setCollapsedCustomers({});
+      setExpandedServiceDetails({});
       setScanFeedbackByCustomer({});
       setErrors({});
     } catch (err) {
@@ -1076,7 +1093,7 @@ export default function InvoiceCreator({
     updated[cIdx].arabicName = val;
     
     // Auto instant lookup if name matches dictionary and translation option is active
-    if (updated[cIdx].englishNameOption !== "previous" && val.trim().length >= 2) {
+    if (!isFixedArabicEnglishOption(updated[cIdx].englishNameOption) && val.trim().length >= 2) {
       const breakdown = breakdownArabicName(val, dictionary);
       if (breakdown.assembledEnglish) {
         updated[cIdx].englishName = breakdown.assembledEnglish;
@@ -1089,7 +1106,7 @@ export default function InvoiceCreator({
     const cust = customers[cIdx];
     const isPass = isPassportRelated(cust);
     // Only auto-fill on blur when English name is empty, so temporary manual edits for this customer are never overwritten
-    if (isPass && cust.arabicName.trim() && cust.englishNameOption !== "previous" && !cust.englishName.trim()) {
+    if (isPass && cust.arabicName.trim() && !isFixedArabicEnglishOption(cust.englishNameOption) && !cust.englishName.trim()) {
       const breakdown = breakdownArabicName(cust.arabicName, dictionary);
       if (breakdown.assembledEnglish) {
         const updated = [...customers];
@@ -1658,252 +1675,348 @@ export default function InvoiceCreator({
                       )}
 
                       <fieldset disabled={!hasSelectedService} className="space-y-3.5 disabled:opacity-55">
-                      {/* Row 1: Arabic Name & Phone side by side */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        <div className="space-y-1.5">
-                          <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-xs sm:text-sm font-extrabold text-black flex items-center gap-1">
-                            <span>الاسم العربي</span>
-                            <span className="text-rose-500 font-mono">*</span>
-                          </label>
-                          <input
-                            id={`customer-arabic-name-${cIdx}`}
-                            name={`c-${cIdx}-arabicName`}
-                            type="text"
-                            value={customer.arabicName}
-                            onChange={(e) => handleArabicNameChange(cIdx, e.target.value)}
-                            onBlur={() => handleArabicNameBlur(cIdx)}
-                            placeholder="مثال: أحمد محمد علي"
-                            className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 transition-all ${
-                              errors[`c-${cIdx}-arabicName`]
-                                ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
-                                : "border-slate-300 focus:border-red-500 focus:bg-white focus:ring-red-100"
-                            }`}
-                            required
-                          />
-                          {/[a-zA-Z]/.test(customer.arabicName) && (
-                            <div className="bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 animate-pulse">
-                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                              <span>حروف إنجليزية في الاسم العربي! اضغط (Alt + Shift)</span>
-                            </div>
-                          )}
-                          {errors[`c-${cIdx}-arabicName`] && (
-                            <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
-                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                              <span>{errors[`c-${cIdx}-arabicName`]}</span>
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
-                            <span>
-                              رقم الهاتف{" "}
-                              {cIdx === 0 ? (
-                                <span className="text-rose-500 font-mono">*</span>
-                              ) : (
-                                <span className="text-xs font-normal text-slate-500">(اختياري - يتبع الفاتورة)</span>
-                              )}
-                            </span>
-                            {(cIdx === 0 || customer.phone.length > 0) && (
-                              <span className={`text-xs font-mono tabular-nums ${customer.phone.length === 11 ? "text-emerald-700 font-bold" : "text-slate-500"}`}>
-                                {customer.phone.length}/11
-                              </span>
+                      {!isPass ? (
+                        /* Standard Non-Passport Services: Arabic Name & Phone side by side */
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                          <div className="space-y-1.5">
+                            <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-xs sm:text-sm font-extrabold text-black flex items-center gap-1">
+                              <span>الاسم العربي</span>
+                              <span className="text-rose-500 font-mono">*</span>
+                            </label>
+                            <input
+                              id={`customer-arabic-name-${cIdx}`}
+                              name={`c-${cIdx}-arabicName`}
+                              type="text"
+                              value={customer.arabicName}
+                              onChange={(e) => handleArabicNameChange(cIdx, e.target.value)}
+                              onBlur={() => handleArabicNameBlur(cIdx)}
+                              placeholder="مثال: أحمد محمد علي"
+                              className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 transition-all ${
+                                errors[`c-${cIdx}-arabicName`]
+                                  ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                  : "border-slate-300 focus:border-red-500 focus:bg-white focus:ring-red-100"
+                              }`}
+                              required
+                            />
+                            {/[a-zA-Z]/.test(customer.arabicName) && (
+                              <div className="bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 animate-pulse">
+                                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                                <span>حروف إنجليزية في الاسم العربي! اضغط (Alt + Shift)</span>
+                              </div>
                             )}
-                          </label>
-                          <input
-                            name={`c-${cIdx}-phone`}
-                            type="text"
-                            value={customer.phone}
-                            onChange={(e) => handlePhoneChange(cIdx, e.target.value)}
-                            placeholder={cIdx === 0 ? "01XXXXXXXXX" : "اختياري (يُعتمد هاتف الفاتورة)"}
-                            dir={cIdx === 0 || customer.phone.length > 0 ? "ltr" : "rtl"}
-                            className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 text-right focus:outline-hidden focus:ring-2 transition-all ${
-                              customer.phone.length > 0 || cIdx === 0 ? "font-mono" : "font-cairo"
-                            } ${
-                              errors[`c-${cIdx}-phone`]
-                                ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
-                                : "border-slate-300 focus:border-red-500 focus:bg-white focus:ring-red-100"
-                            }`}
-                            required={cIdx === 0}
-                          />
-                          {errors[`c-${cIdx}-phone`] && (
-                            <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
-                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                              <span>{errors[`c-${cIdx}-phone`]}</span>
-                            </p>
-                          )}
-                        </div>
-                      </div>
+                            {errors[`c-${cIdx}-arabicName`] && (
+                              <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                <span>{errors[`c-${cIdx}-arabicName`]}</span>
+                              </p>
+                            )}
+                          </div>
 
-                      {/* Passport & Translation Fields (visible conditionally when any service starts with # or ##) */}
-                      {isPass && (
-                        <div className="pt-3.5 border-t border-blue-100 bg-blue-50/35 -mx-4 sm:-mx-5 px-4 sm:px-5 pb-3 space-y-3.5 animate-fade-in">
-                          {/* Spacious 2x2 Grid: National ID, Birth Date, Profession, Applicant Capacity */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                            {/* National ID */}
-                            <div className="space-y-1.5">
-                              <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
-                                <span>الرقم القومي <span className="text-rose-500">*</span></span>
-                                <span className={`text-xs font-mono tabular-nums ${customer.nationalId.length === 14 ? "text-emerald-700 font-bold" : "text-slate-500"}`}>
-                                  {customer.nationalId.length}/14
+                          <div className="space-y-1.5">
+                            <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
+                              <span>
+                                رقم الهاتف{" "}
+                                {cIdx === 0 ? (
+                                  <span className="text-rose-500 font-mono">*</span>
+                                ) : (
+                                  <span className="text-xs font-normal text-slate-500">(اختياري - يتبع الفاتورة)</span>
+                                )}
+                              </span>
+                              {(cIdx === 0 || customer.phone.length > 0) && (
+                                <span className={`text-xs font-mono tabular-nums ${customer.phone.length === 11 ? "text-emerald-700 font-bold" : "text-slate-500"}`}>
+                                  {customer.phone.length}/11
                                 </span>
-                              </label>
-                              <input
-                                name={`c-${cIdx}-nationalId`}
-                                type="text"
-                                value={customer.nationalId}
-                                onChange={(e) => handleNationalIdChange(cIdx, e.target.value)}
-                                placeholder="14 رقماً"
-                                dir="ltr"
-                                className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-black placeholder:text-slate-400 text-right tracking-wide focus:outline-hidden focus:ring-2 focus:ring-blue-100 focus:border-blue-400 ${
-                                  errors[`c-${cIdx}-nationalId`] ? "border-rose-400 bg-rose-50/20" : "border-slate-300"
-                                }`}
-                              />
-                              {errors[`c-${cIdx}-nationalId`] && (
-                                <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
-                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                                  <span>{errors[`c-${cIdx}-nationalId`]}</span>
-                                </p>
                               )}
+                            </label>
+                            <input
+                              name={`c-${cIdx}-phone`}
+                              type="text"
+                              value={customer.phone}
+                              onChange={(e) => handlePhoneChange(cIdx, e.target.value)}
+                              placeholder={cIdx === 0 ? "01XXXXXXXXX" : "اختياري (يُعتمد هاتف الفاتورة)"}
+                              dir={cIdx === 0 || customer.phone.length > 0 ? "ltr" : "rtl"}
+                              className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 text-right focus:outline-hidden focus:ring-2 transition-all ${
+                                customer.phone.length > 0 || cIdx === 0 ? "font-mono" : "font-cairo"
+                              } ${
+                                errors[`c-${cIdx}-phone`]
+                                  ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                  : "border-slate-300 focus:border-red-500 focus:bg-white focus:ring-red-100"
+                              }`}
+                              required={cIdx === 0}
+                            />
+                            {errors[`c-${cIdx}-phone`] && (
+                              <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                <span>{errors[`c-${cIdx}-phone`]}</span>
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        /* Passport Services (# / ##): Grouped Visual Zone 1 (ID Card Captured Data) + Zone 2 (Phone, Capacity, English Name) */
+                        <div className="space-y-4 animate-fade-in">
+                          {/* ZONE 1: Visually Highlighted ID-Card Captured Data Group */}
+                          <div className="rounded-2xl border-2 border-indigo-200/90 bg-indigo-50/40 p-3.5 space-y-3 shadow-2xs">
+                            <div className="flex items-center justify-between gap-2 border-b border-indigo-200/70 pb-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                                  <Camera className="w-3.5 h-3.5" />
+                                </span>
+                                <span className="text-xs sm:text-sm font-black text-indigo-950 truncate">
+                                  بيانات البطاقة الشخصية
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-bold text-indigo-700 whitespace-nowrap">
+                                تُلتقط تلقائياً من تصوير البطاقة
+                              </span>
                             </div>
 
-                            {/* Birth Date & Auto-Calculated Age */}
-                            <div className="space-y-1.5">
-                              <label className="text-xs sm:text-sm font-extrabold text-black flex items-center justify-between gap-2">
-                                <span>تاريخ الميلاد والسن</span>
-                                {customerAgeInfo ? (
-                                  <span
-                                    className={`text-xs font-black px-2 py-0.5 rounded-md border whitespace-nowrap ${
-                                      customerAgeInfo.isMinor
-                                        ? "bg-amber-100 text-amber-900 border-amber-300"
-                                        : "bg-emerald-50 text-emerald-800 border-emerald-200"
-                                    }`}
-                                  >
-                                    السن: {customerAgeInfo.label}
-                                    {customerAgeInfo.isMinor ? " (قاصر)" : ""}
-                                  </span>
-                                ) : (
-                                  <span className="text-xs text-slate-500 font-normal">تلقائي</span>
-                                )}
-                              </label>
-                              <div className="flex items-center gap-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                              {/* 1. Arabic Name */}
+                              <div className="space-y-1.5">
+                                <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-xs sm:text-sm font-extrabold text-black flex items-center gap-1">
+                                  <span>الاسم العربي</span>
+                                  <span className="text-rose-500 font-mono">*</span>
+                                </label>
                                 <input
+                                  id={`customer-arabic-name-${cIdx}`}
+                                  name={`c-${cIdx}-arabicName`}
                                   type="text"
-                                  value={customer.birthDate}
+                                  value={customer.arabicName}
+                                  onChange={(e) => handleArabicNameChange(cIdx, e.target.value)}
+                                  onBlur={() => handleArabicNameBlur(cIdx)}
+                                  placeholder="مثال: أحمد محمد علي"
+                                  className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 transition-all ${
+                                    errors[`c-${cIdx}-arabicName`]
+                                      ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                      : "border-indigo-200 focus:border-indigo-500 focus:bg-white focus:ring-indigo-100"
+                                  }`}
+                                  required
+                                />
+                                {/[a-zA-Z]/.test(customer.arabicName) && (
+                                  <div className="bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 animate-pulse">
+                                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                                    <span>حروف إنجليزية في الاسم العربي! اضغط (Alt + Shift)</span>
+                                  </div>
+                                )}
+                                {errors[`c-${cIdx}-arabicName`] && (
+                                  <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{errors[`c-${cIdx}-arabicName`]}</span>
+                                  </p>
+                                )}
+                              </div>
+
+                              {/* 2. National ID */}
+                              <div className="space-y-1.5">
+                                <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
+                                  <span>الرقم القومي <span className="text-rose-500">*</span></span>
+                                  <span className={`text-xs font-mono tabular-nums ${customer.nationalId.length === 14 ? "text-emerald-700 font-bold" : "text-slate-500"}`}>
+                                    {customer.nationalId.length}/14
+                                  </span>
+                                </label>
+                                <input
+                                  name={`c-${cIdx}-nationalId`}
+                                  type="text"
+                                  value={customer.nationalId}
+                                  onChange={(e) => handleNationalIdChange(cIdx, e.target.value)}
+                                  placeholder="14 رقماً"
+                                  dir="ltr"
+                                  className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-black placeholder:text-slate-400 text-right tracking-wide focus:outline-hidden focus:ring-2 focus:ring-indigo-100 focus:border-indigo-500 ${
+                                    errors[`c-${cIdx}-nationalId`] ? "border-rose-400 bg-rose-50/20" : "border-indigo-200"
+                                  }`}
+                                />
+                                {errors[`c-${cIdx}-nationalId`] && (
+                                  <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{errors[`c-${cIdx}-nationalId`]}</span>
+                                  </p>
+                                )}
+                              </div>
+
+                              {/* 3. Birth Date & Auto-Calculated Age */}
+                              <div className="space-y-1.5">
+                                <label className="text-xs sm:text-sm font-extrabold text-black flex items-center justify-between gap-2">
+                                  <span>تاريخ الميلاد والسن</span>
+                                  {customerAgeInfo ? (
+                                    <span
+                                      className={`text-xs font-black px-2 py-0.5 rounded-md border whitespace-nowrap ${
+                                        customerAgeInfo.isMinor
+                                          ? "bg-amber-100 text-amber-900 border-amber-300"
+                                          : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                      }`}
+                                    >
+                                      السن: {customerAgeInfo.label}
+                                      {customerAgeInfo.isMinor ? " (قاصر)" : ""}
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-slate-500 font-normal">تلقائي</span>
+                                  )}
+                                </label>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={customer.birthDate}
+                                    onChange={(e) => {
+                                      const updated = [...customers];
+                                      updated[cIdx].birthDate = e.target.value;
+                                      setCustomers(updated);
+                                    }}
+                                    placeholder="YYYY/MM/DD"
+                                    dir="ltr"
+                                    className="flex-1 min-w-0 bg-white border border-indigo-200 text-black placeholder:text-slate-400 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-right focus:outline-hidden focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                                  />
+                                  {customerAgeInfo && (
+                                    <div
+                                      className={`shrink-0 px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-black whitespace-nowrap ${
+                                        customerAgeInfo.isMinor
+                                          ? "bg-amber-100 text-amber-950 border-amber-300"
+                                          : "bg-slate-900 text-white border-slate-900"
+                                      }`}
+                                      title="سن العميل محسوب تلقائياً من تاريخ الميلاد / الرقم القومي"
+                                    >
+                                      {customerAgeInfo.label}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* 4. Profession */}
+                              <div className="space-y-1.5">
+                                <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
+                                  <span>المهنة بالبطاقة <span className="text-rose-500">*</span></span>
+                                  <span className={`text-xs font-mono tabular-nums ${customer.profession.length >= 32 ? "text-rose-500 font-bold" : "text-slate-500"}`}>
+                                    {customer.profession.length}/32
+                                  </span>
+                                </label>
+                                <input
+                                  name={`c-${cIdx}-profession`}
+                                  type="text"
+                                  value={customer.profession}
+                                  onChange={(e) => {
+                                    if (/[a-zA-Z]/.test(e.target.value)) {
+                                      playLanguageWarningSound();
+                                    }
+                                    handleProfessionChange(cIdx, e.target.value);
+                                  }}
+                                  maxLength={32}
+                                  placeholder="المهنة (أقصى 32 حرف)"
+                                  className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 focus:outline-hidden transition-all ${
+                                    /[a-zA-Z]/.test(customer.profession)
+                                      ? "border-amber-500 ring-2 ring-amber-300 bg-amber-50/40"
+                                      : errors[`c-${cIdx}-profession`]
+                                        ? "border-rose-400 bg-rose-50/20"
+                                        : "border-indigo-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                                  }`}
+                                />
+                                {/[a-zA-Z]/.test(customer.profession) && (
+                                  <p className="text-xs text-amber-800 font-bold">
+                                    ⚠️ حروف إنجليزية بالمهنة! حوّل للعربية (Alt + Shift)
+                                  </p>
+                                )}
+                                {errors[`c-${cIdx}-profession`] && (
+                                  <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{errors[`c-${cIdx}-profession`]}</span>
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* ZONE 2: Remaining Required Data (Phone + Applicant Capacity + English Name) */}
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                              {/* Phone Number */}
+                              <div className="space-y-1.5">
+                                <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
+                                  <span>
+                                    رقم الهاتف{" "}
+                                    {cIdx === 0 ? (
+                                      <span className="text-rose-500 font-mono">*</span>
+                                    ) : (
+                                      <span className="text-xs font-normal text-slate-500">(اختياري - يتبع الفاتورة)</span>
+                                    )}
+                                  </span>
+                                  {(cIdx === 0 || customer.phone.length > 0) && (
+                                    <span className={`text-xs font-mono tabular-nums ${customer.phone.length === 11 ? "text-emerald-700 font-bold" : "text-slate-500"}`}>
+                                      {customer.phone.length}/11
+                                    </span>
+                                  )}
+                                </label>
+                                <input
+                                  name={`c-${cIdx}-phone`}
+                                  type="text"
+                                  value={customer.phone}
+                                  onChange={(e) => handlePhoneChange(cIdx, e.target.value)}
+                                  placeholder={cIdx === 0 ? "01XXXXXXXXX" : "اختياري (يُعتمد هاتف الفاتورة)"}
+                                  dir={cIdx === 0 || customer.phone.length > 0 ? "ltr" : "rtl"}
+                                  className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 text-right focus:outline-hidden focus:ring-2 transition-all ${
+                                    customer.phone.length > 0 || cIdx === 0 ? "font-mono" : "font-cairo"
+                                  } ${
+                                    errors[`c-${cIdx}-phone`]
+                                      ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                      : "border-slate-300 focus:border-red-500 focus:bg-white focus:ring-red-100"
+                                  }`}
+                                  required={cIdx === 0}
+                                />
+                                {errors[`c-${cIdx}-phone`] && (
+                                  <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{errors[`c-${cIdx}-phone`]}</span>
+                                  </p>
+                                )}
+                              </div>
+
+                              {/* Applicant Capacity */}
+                              <div className="space-y-1.5">
+                                <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
+                                  <span>صفة مقدم الطلب <span className="text-rose-500">*</span></span>
+                                  <span className={`text-xs font-bold ${customer.applicantCapacity ? "text-emerald-700" : "text-amber-700"}`}>
+                                    {customer.applicantCapacity ? "محدد ✓" : "مطلوب"}
+                                  </span>
+                                </label>
+                                <select
+                                  name={`c-${cIdx}-applicantCapacity`}
+                                  value={customer.applicantCapacity || ""}
                                   onChange={(e) => {
                                     const updated = [...customers];
-                                    updated[cIdx].birthDate = e.target.value;
+                                    updated[cIdx].applicantCapacity = e.target.value;
                                     setCustomers(updated);
+                                    if (errors[`c-${cIdx}-applicantCapacity`]) {
+                                      const errs = { ...errors };
+                                      delete errs[`c-${cIdx}-applicantCapacity`];
+                                      setErrors(errs);
+                                    }
                                   }}
-                                  placeholder="YYYY/MM/DD"
-                                  dir="ltr"
-                                  className="flex-1 min-w-0 bg-white border border-slate-300 text-black placeholder:text-slate-400 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-right focus:outline-hidden focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-                                />
-                                {customerAgeInfo && (
-                                  <div
-                                    className={`shrink-0 px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-black whitespace-nowrap ${
-                                      customerAgeInfo.isMinor
-                                        ? "bg-amber-100 text-amber-950 border-amber-300"
-                                        : "bg-slate-900 text-white border-slate-900"
-                                    }`}
-                                    title="سن العميل محسوب تلقائياً من تاريخ الميلاد / الرقم القومي"
-                                  >
-                                    {customerAgeInfo.label}
-                                  </div>
+                                  className={`w-full border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black focus:outline-hidden cursor-pointer transition-all ${
+                                    errors[`c-${cIdx}-applicantCapacity`]
+                                      ? "border-rose-400 bg-rose-50/40 ring-2 ring-rose-200"
+                                      : !customer.applicantCapacity
+                                        ? "border-amber-400 bg-amber-50/60"
+                                        : "bg-white border-slate-300"
+                                  }`}
+                                >
+                                  <option value="" disabled className="text-slate-400 font-normal">
+                                    -- اختر الصفة (إلزامي) --
+                                  </option>
+                                  {applicantCapacityOptions.map((opt) => (
+                                    <option key={opt} value={opt} className="text-black font-bold">
+                                      {opt}
+                                    </option>
+                                  ))}
+                                </select>
+                                {errors[`c-${cIdx}-applicantCapacity`] && (
+                                  <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
+                                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{errors[`c-${cIdx}-applicantCapacity`]}</span>
+                                  </p>
                                 )}
                               </div>
                             </div>
 
-                            {/* Profession */}
-                            <div className="space-y-1.5">
-                              <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
-                                <span>المهنة بالبطاقة <span className="text-rose-500">*</span></span>
-                                <span className={`text-xs font-mono tabular-nums ${customer.profession.length >= 32 ? "text-rose-500 font-bold" : "text-slate-500"}`}>
-                                  {customer.profession.length}/32
-                                </span>
-                              </label>
-                              <input
-                                name={`c-${cIdx}-profession`}
-                                type="text"
-                                value={customer.profession}
-                                onChange={(e) => {
-                                  if (/[a-zA-Z]/.test(e.target.value)) {
-                                    playLanguageWarningSound();
-                                  }
-                                  handleProfessionChange(cIdx, e.target.value);
-                                }}
-                                maxLength={32}
-                                placeholder="المهنة (أقصى 32 حرف)"
-                                className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black placeholder:text-slate-400 focus:outline-hidden transition-all ${
-                                  /[a-zA-Z]/.test(customer.profession)
-                                    ? "border-amber-500 ring-2 ring-amber-300 bg-amber-50/40"
-                                    : errors[`c-${cIdx}-profession`]
-                                      ? "border-rose-400 bg-rose-50/20"
-                                      : "border-slate-300 focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-                                }`}
-                              />
-                              {/[a-zA-Z]/.test(customer.profession) && (
-                                <p className="text-xs text-amber-800 font-bold">
-                                  ⚠️ حروف إنجليزية بالمهنة! حوّل للعربية (Alt + Shift)
-                                </p>
-                              )}
-                              {errors[`c-${cIdx}-profession`] && (
-                                <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
-                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                                  <span>{errors[`c-${cIdx}-profession`]}</span>
-                                </p>
-                              )}
-                            </div>
-
-                            {/* Applicant Capacity */}
-                            <div className="space-y-1.5">
-                              <label className="text-xs sm:text-sm font-extrabold text-black flex justify-between items-center">
-                                <span>صفة مقدم الطلب <span className="text-rose-500">*</span></span>
-                                <span className={`text-xs font-bold ${customer.applicantCapacity ? "text-emerald-700" : "text-amber-700"}`}>
-                                  {customer.applicantCapacity ? "محدد ✓" : "مطلوب"}
-                                </span>
-                              </label>
-                              <select
-                                name={`c-${cIdx}-applicantCapacity`}
-                                value={customer.applicantCapacity || ""}
-                                onChange={(e) => {
-                                  const updated = [...customers];
-                                  updated[cIdx].applicantCapacity = e.target.value;
-                                  setCustomers(updated);
-                                  if (errors[`c-${cIdx}-applicantCapacity`]) {
-                                    const errs = { ...errors };
-                                    delete errs[`c-${cIdx}-applicantCapacity`];
-                                    setErrors(errs);
-                                  }
-                                }}
-                                className={`w-full border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold text-black focus:outline-hidden cursor-pointer transition-all ${
-                                  errors[`c-${cIdx}-applicantCapacity`]
-                                    ? "border-rose-400 bg-rose-50/40 ring-2 ring-rose-200"
-                                    : !customer.applicantCapacity
-                                      ? "border-amber-400 bg-amber-50/60"
-                                      : "bg-white border-slate-300"
-                                }`}
-                              >
-                                <option value="" disabled className="text-slate-400 font-normal">
-                                  -- اختر الصفة (إلزامي) --
-                                </option>
-                                {applicantCapacityOptions.map((opt) => (
-                                  <option key={opt} value={opt} className="text-black font-bold">
-                                    {opt}
-                                  </option>
-                                ))}
-                              </select>
-                              {errors[`c-${cIdx}-applicantCapacity`] && (
-                                <p className="text-xs text-rose-600 flex items-center gap-1 font-semibold">
-                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                                  <span>{errors[`c-${cIdx}-applicantCapacity`]}</span>
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* English Name & Dictionary Translation Panel */}
-                          <div className="pt-2.5 border-t border-blue-200/70 space-y-2.5">
+                            {/* English Name & Dictionary Translation Panel */}
+                            <div className="pt-3 border-t border-slate-200/80 space-y-2.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <label className="text-xs sm:text-sm font-extrabold text-black flex items-center gap-1.5">
                                 <BookOpen className="w-4 h-4 text-blue-600 shrink-0" />
@@ -1934,7 +2047,10 @@ export default function InvoiceCreator({
                                       const breakdown = breakdownArabicName(customer.arabicName, dictionary);
                                       if (breakdown.assembledEnglish) {
                                         updated[cIdx].englishName = breakdown.assembledEnglish;
-                                      } else if (updated[cIdx].englishName === "نفس ترجمة الجواز السابق") {
+                                      } else if (
+                                        updated[cIdx].englishName === "نفس ترجمة الجواز السابق" ||
+                                        updated[cIdx].englishName === "من واقع تفويض العميل"
+                                      ) {
                                         updated[cIdx].englishName = "";
                                       }
                                       setCustomers(updated);
@@ -1982,7 +2098,8 @@ export default function InvoiceCreator({
                                       updated[cIdx].englishNameOption = "different_from_previous";
                                       if (
                                         !updated[cIdx].englishName.trim() ||
-                                        updated[cIdx].englishName === "نفس ترجمة الجواز السابق"
+                                        updated[cIdx].englishName === "نفس ترجمة الجواز السابق" ||
+                                        updated[cIdx].englishName === "من واقع تفويض العميل"
                                       ) {
                                         const breakdown = breakdownArabicName(customer.arabicName, dictionary);
                                         updated[cIdx].englishName = breakdown.assembledEnglish || "";
@@ -2008,13 +2125,7 @@ export default function InvoiceCreator({
                                     onChange={() => {
                                       const updated = [...customers];
                                       updated[cIdx].englishNameOption = "client_authorization";
-                                      if (
-                                        !updated[cIdx].englishName.trim() ||
-                                        updated[cIdx].englishName === "نفس ترجمة الجواز السابق"
-                                      ) {
-                                        const breakdown = breakdownArabicName(customer.arabicName, dictionary);
-                                        updated[cIdx].englishName = breakdown.assembledEnglish || "";
-                                      }
+                                      updated[cIdx].englishName = "من واقع تفويض العميل";
                                       setCustomers(updated);
                                     }}
                                     className="w-3.5 h-3.5 accent-indigo-600 cursor-pointer"
@@ -2028,30 +2139,35 @@ export default function InvoiceCreator({
                               <input
                                 name={`c-${cIdx}-englishName`}
                                 type="text"
-                                value={customer.englishNameOption === "previous" ? "نفس ترجمة الجواز السابق" : customer.englishName}
+                                value={
+                                  isFixedArabicEnglishOption(customer.englishNameOption)
+                                    ? getFixedEnglishOptionText(customer.englishNameOption)
+                                    : customer.englishName
+                                }
                                 onChange={(e) => {
                                   const val = e.target.value.toUpperCase();
-                                  if (customer.englishNameOption !== "previous" && /[\u0600-\u06FF]/.test(val)) {
+                                  const isFixed = isFixedArabicEnglishOption(customer.englishNameOption);
+                                  if (!isFixed && /[\u0600-\u06FF]/.test(val)) {
                                     playLanguageWarningSound();
                                   }
                                   const updated = [...customers];
                                   updated[cIdx].englishName = val;
-                                  if (customer.englishNameOption === "previous" && val !== "نفس ترجمة الجواز السابق") {
+                                  if (isFixed && val !== getFixedEnglishOptionText(customer.englishNameOption)) {
                                     updated[cIdx].englishNameOption = "dictionary";
                                   }
                                   setCustomers(updated);
                                 }}
                                 placeholder="MOHAMED AHMED ALI"
-                                dir="ltr"
-                                className={`flex-1 min-w-0 bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold font-mono tracking-wide text-black placeholder:text-slate-400 focus:outline-hidden transition-all ${
-                                  customer.englishNameOption !== "previous" && /[\u0600-\u06FF]/.test(customer.englishName)
+                                dir={isFixedArabicEnglishOption(customer.englishNameOption) ? "rtl" : "ltr"}
+                                className={`flex-1 min-w-0 bg-white border rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-bold tracking-wide text-black placeholder:text-slate-400 focus:outline-hidden transition-all ${
+                                  !isFixedArabicEnglishOption(customer.englishNameOption) && /[\u0600-\u06FF]/.test(customer.englishName)
                                     ? "border-amber-500 bg-amber-50/40 ring-2 ring-amber-300"
                                     : errors[`c-${cIdx}-englishName`]
                                       ? "border-rose-400 bg-rose-50/20"
                                       : "border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                                } ${customer.englishNameOption === "previous" ? "italic font-sans" : ""}`}
+                                } ${isFixedArabicEnglishOption(customer.englishNameOption) ? "italic font-sans" : "font-mono"}`}
                               />
-                              {customer.englishNameOption !== "previous" && (
+                              {!isFixedArabicEnglishOption(customer.englishNameOption) && (
                                 <button
                                   type="button"
                                   onClick={() => handleTranslateName(cIdx)}
@@ -2064,13 +2180,13 @@ export default function InvoiceCreator({
                               )}
                             </div>
 
-                            {customer.englishNameOption !== "previous" && (
+                            {!isFixedArabicEnglishOption(customer.englishNameOption) && (
                               <p className="text-[10.5px] text-slate-500">
                                 التعديل اليدوي للاسم الإنجليزي مؤقت لهذه الفاتورة فقط ولا يغيّر القاموس العام.
                               </p>
                             )}
 
-                            {customer.englishNameOption !== "previous" && /[\u0600-\u06FF]/.test(customer.englishName) && (
+                            {!isFixedArabicEnglishOption(customer.englishNameOption) && /[\u0600-\u06FF]/.test(customer.englishName) && (
                               <div className="bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 animate-pulse">
                                 <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                                 <span>حروف عربية داخل الاسم الإنجليزي! حوّل للإنجليزية (Alt + Shift)</span>
@@ -2079,7 +2195,7 @@ export default function InvoiceCreator({
 
                             {/* Dictionary status & missing words */}
                             {(() => {
-                              if (customer.englishNameOption === "previous" || !customer.arabicName.trim()) return null;
+                              if (isFixedArabicEnglishOption(customer.englishNameOption) || !customer.arabicName.trim()) return null;
                               const breakdown = breakdownArabicName(customer.arabicName, dictionary);
 
                               if (breakdown.allFound) {
@@ -2196,6 +2312,7 @@ export default function InvoiceCreator({
                                 <span>{errors[`c-${cIdx}-englishName`]}</span>
                               </p>
                             )}
+                            </div>
                           </div>
                         </div>
                       )}
@@ -2348,10 +2465,10 @@ export default function InvoiceCreator({
                                   </p>
                                 )}
 
-                                {/* Embedded Service Metadata */}
+                                {/* Embedded Service Metadata: Duration & Delivery Date -> Direct Fine Selector -> Collapsed Instructions */}
                                 {selectedServiceObj && (
                                   <div className="space-y-2 text-xs">
-                                    {/* Duration + Delivery Date on one tight line */}
+                                    {/* 1. Duration + Delivery Date on one tight line */}
                                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 text-slate-700">
                                       <span>
                                         <strong className="text-slate-900">المدة:</strong> {selectedServiceObj.duration}
@@ -2370,15 +2487,7 @@ export default function InvoiceCreator({
                                       </div>
                                     )}
 
-                                    {/* Compact Delivery Instructions */}
-                                    <div className="bg-blue-50/70 border border-blue-200/80 rounded-lg px-2.5 py-1.5 text-blue-950 leading-snug">
-                                      <span className="font-bold text-blue-900">تعليمات التسليم: </span>
-                                      <span>
-                                        {selectedServiceObj.instructions || "يرجى إحضار أصل بطاقة الرقم القومي سارية أو المستندات الأصلية للمطابقة عند الاستلام."}
-                                      </span>
-                                    </div>
-
-                                    {/* Government Fines for Passport Services (#) */}
+                                    {/* 2. Direct Fine Selector (for # / ## passport services) — shown directly without redundant heading */}
                                     {selectedServiceObj.name.trim().startsWith("#") && (() => {
                                       const currentFines: { name: string; amount: number }[] = Array.isArray(srv.fines) && srv.fines.length > 0
                                         ? srv.fines
@@ -2387,23 +2496,7 @@ export default function InvoiceCreator({
                                           : [];
 
                                       return (
-                                        <div className="bg-amber-50/80 border border-amber-200 rounded-lg p-2 space-y-1.5 text-[11px]">
-                                          <div className="flex items-center justify-between gap-2">
-                                            <span className="font-bold text-amber-950 flex items-center gap-1">
-                                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                                              <span>غرامات الجواز الحكومية</span>
-                                            </span>
-                                            {currentFines.length > 0 && (
-                                              <button
-                                                type="button"
-                                                onClick={() => handleRemoveAllFines(cIdx, sIdx)}
-                                                className="text-[10px] text-rose-600 hover:text-rose-800 font-bold cursor-pointer"
-                                              >
-                                                إلغاء الكل ✕
-                                              </button>
-                                            )}
-                                          </div>
-
+                                        <div className={currentFines.length > 0 ? "bg-amber-50/80 border border-amber-200 rounded-lg p-2 space-y-1.5 text-[11px]" : "text-[11px]"}>
                                           {currentFines.length > 0 && (
                                             <div className="space-y-1">
                                               {currentFines.map((fine, fIdx) => (
@@ -2445,10 +2538,10 @@ export default function InvoiceCreator({
                                                 e.target.value = "";
                                               }
                                             }}
-                                            className="w-full bg-white border border-amber-300 rounded-md px-2 py-1 text-[11px] text-amber-950 font-bold cursor-pointer hover:bg-amber-50/50 transition-colors"
+                                            className="w-full bg-amber-50/50 border border-amber-300 rounded-lg px-2.5 py-1.5 text-[11px] text-amber-950 font-bold cursor-pointer hover:bg-amber-50 transition-colors"
                                           >
                                             <option value="">
-                                              {currentFines.length === 0 ? "+ إضافة غرامة حكومية للجواز..." : "+ إضافة غرامة أخرى..."}
+                                              {currentFines.length === 0 ? "+ اختيار غرامة (عند الحاجة)..." : "+ إضافة غرامة أخرى..."}
                                             </option>
                                             {governmentFines.map((f) => (
                                               <option key={f.id} value={f.name}>
@@ -2459,22 +2552,76 @@ export default function InvoiceCreator({
                                           </select>
 
                                           {currentFines.length > 0 && (
-                                            <div className="flex items-center justify-between text-[10.5px] font-bold text-amber-950 bg-amber-100/70 rounded px-2 py-1">
+                                            <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold text-amber-950 bg-amber-100/70 rounded px-2 py-1">
                                               <span>إجمالي الغرامات ({currentFines.length}):</span>
-                                              <span className="font-mono tabular-nums">
-                                                +{(srv.fineAmount || 0) * srv.quantity} ج.م
-                                              </span>
+                                              <div className="flex items-center gap-2">
+                                                <span className="font-mono tabular-nums">
+                                                  +{(srv.fineAmount || 0) * srv.quantity} ج.م
+                                                </span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleRemoveAllFines(cIdx, sIdx)}
+                                                  className="text-[10px] text-rose-600 hover:text-rose-800 font-bold cursor-pointer"
+                                                >
+                                                  إلغاء الكل ✕
+                                                </button>
+                                              </div>
                                             </div>
                                           )}
                                         </div>
                                       );
                                     })()}
 
-                                    {selectedServiceObj.notes && (
-                                      <div className="text-slate-600 bg-slate-50 px-2 py-1 rounded text-[10.5px]">
-                                        <span className="font-bold">ملاحظات:</span> {selectedServiceObj.notes}
-                                      </div>
-                                    )}
+                                    {/* 3. Delivery Instructions & Notes (collapsed by default to keep data entry uncluttered) */}
+                                    {(() => {
+                                      const detailsKey = `${cIdx}-${sIdx}`;
+                                      const isDetailsOpen = Boolean(expandedServiceDetails[detailsKey]);
+                                      return (
+                                        <div className="border border-slate-200/90 rounded-lg bg-slate-50/70 overflow-hidden">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedServiceDetails((prev) => ({
+                                                ...prev,
+                                                [detailsKey]: !prev[detailsKey],
+                                              }))
+                                            }
+                                            className="w-full px-2.5 py-1 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 transition-colors cursor-pointer"
+                                          >
+                                            <span className="flex items-center gap-1.5">
+                                              <Info className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                              <span>
+                                                تعليمات التسليم{selectedServiceObj.notes ? " والملاحظات" : ""}
+                                              </span>
+                                            </span>
+                                            <span className="flex items-center gap-1 text-[10px] text-slate-500">
+                                              <span>{isDetailsOpen ? "إخفاء" : "عرض"}</span>
+                                              {isDetailsOpen ? (
+                                                <ChevronUp className="w-3.5 h-3.5" />
+                                              ) : (
+                                                <ChevronDown className="w-3.5 h-3.5" />
+                                              )}
+                                            </span>
+                                          </button>
+                                          {isDetailsOpen && (
+                                            <div className="px-2.5 pb-2 pt-1.5 space-y-1.5 border-t border-slate-200/80 bg-white">
+                                              <div className="bg-blue-50/70 border border-blue-200/80 rounded-md px-2.5 py-1.5 text-blue-950 leading-snug">
+                                                <span className="font-bold text-blue-900">تعليمات التسليم: </span>
+                                                <span>
+                                                  {selectedServiceObj.instructions || "يرجى إحضار أصل بطاقة الرقم القومي سارية أو المستندات الأصلية للمطابقة عند الاستلام."}
+                                                </span>
+                                              </div>
+                                              {selectedServiceObj.notes && (
+                                                <div className="text-slate-700 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-md text-[10.5px]">
+                                                  <span className="font-bold text-slate-900">ملاحظات:</span> {selectedServiceObj.notes}
+                                                </div>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
+
                                   </div>
                                 )}
                               </div>
