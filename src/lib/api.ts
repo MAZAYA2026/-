@@ -1550,8 +1550,10 @@ export async function sendWhatsAppTemplateViaMojeeb(payload: MojeebTemplateSendP
 export interface MojeebPhotoTemplateSendPayload {
   image: string;
   to: string;
-  templateName: string;
-  templateLanguage: string;
+  sendMode?: "template" | "free_media";
+  caption?: string;
+  templateName?: string;
+  templateLanguage?: string;
   parameters?: Record<string, string>;
   buttons?: MojeebTemplateButtonInput[];
   idempotencyKey?: string;
@@ -1559,7 +1561,7 @@ export interface MojeebPhotoTemplateSendPayload {
 
 export async function sendCustomerPhotoViaMojeebTemplate(
   payload: MojeebPhotoTemplateSendPayload
-): Promise<MojeebSendResponse & { photoUrl?: string }> {
+): Promise<MojeebSendResponse & { photoUrl?: string; sendMode?: "template" | "free_media" }> {
   try {
     const response = await fetch("/api/whatsapp/mojeeb/send-photo-template", {
       method: "POST",
@@ -1589,6 +1591,7 @@ export async function sendCustomerPhotoViaMojeebTemplate(
       correlationId: data.correlationId,
       httpStatus: response.status,
       photoUrl: data.photoUrl,
+      sendMode: data.sendMode,
     };
   } catch (err: any) {
     return {

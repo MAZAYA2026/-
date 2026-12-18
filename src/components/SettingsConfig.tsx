@@ -1311,7 +1311,10 @@ export default function SettingsConfig({
                 <div className="flex flex-wrap gap-1.5">
                   {scenarios.map((sc) => {
                     const cfg = mojeebTemplates[sc.key];
-                    const isConfigured = Boolean(cfg?.enabled && cfg?.name?.trim());
+                    const isConfigured = Boolean(
+                      (cfg?.enabled && cfg?.name?.trim()) ||
+                      (sc.key === "customerPhoto" && cfg?.photoSendMode === "free_media")
+                    );
                     const isActive = activeMojeebScenario === sc.key;
                     return (
                       <button
@@ -1652,41 +1655,171 @@ export default function SettingsConfig({
                       </div>
                     </div>
                   ) : activeMojeebScenario === "customerPhoto" ? (
-                    <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-3.5 space-y-2.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="space-y-3">
+                      {/* Photo Send Mode Selector: Free Media Message (< 24h active chat) vs Approved Meta Template */}
+                      <div className="bg-sky-50/80 border border-sky-200 rounded-xl p-3.5 space-y-3">
                         <div>
-                          <span className="text-xs font-extrabold text-emerald-950 block">
-                            📸 نموذج قالب «إرسال الصورة الشخصية للعميل» (برأس صورة Image Header على مجيب وميتا):
+                          <span className="text-xs font-extrabold text-sky-950 block">
+                            📤 طريقة إرسال الصورة الشخصية الافتراضية عبر مجيب API:
                           </span>
-                          <span className="text-[10px] text-emerald-800 block mt-0.5">
-                            عند إنشاء القالب في لوحة مجيب/ميتا اختر نوع الرأس <strong>صورة (Image)</strong>، وسيقوم استوديو الصور تلقائياً بإرفاق صورة العميل المعالجة في رأس القالب (<code className="font-mono font-bold">header_media_url</code>) عند الإرسال!
+                          <span className="text-[10px] text-sky-800 block mt-0.5">
+                            اختر الوضع الافتراضي الذي يظهر مباشرة في استوديو الصور (ويمكن للموظف التبديل بين الوضعين بضغطة واحدة أثناء الإرسال لكل عميل حسب نشاط محادثته).
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            updateScenarioTemplate("customerPhoto", {
-                              enabled: true,
-                              language: currentTpl.language || "ar",
-                              parameters: [{ key: "1", value: "{الاسم}" }],
-                            });
-                          }}
-                          className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs shrink-0"
-                        >
-                          <CheckCircle className="w-3.5 h-3.5" />
-                          <span>تطبيق متغيّر الاسم تلقائياً</span>
-                        </button>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateScenarioTemplate("customerPhoto", {
+                                photoSendMode: "free_media",
+                                freeMediaCaption:
+                                  currentTpl.freeMediaCaption ??
+                                  "مرحباً أستاذ/ة {الاسم} 🌷\nمرفق لحضرتك صورتك الشخصية الرسمية جاهزة من {اسم_المكتب}.",
+                              })
+                            }
+                            className={`text-right p-3 rounded-xl border-2 transition-all cursor-pointer ${
+                              currentTpl.photoSendMode === "free_media"
+                                ? "bg-sky-700 text-white border-sky-700 shadow-xs"
+                                : "bg-white text-slate-800 border-sky-200 hover:bg-sky-50"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-black">
+                                💬 رسالة وسائط حرة (محادثة نشطة &lt; 24 ساعة)
+                              </span>
+                              {currentTpl.photoSendMode === "free_media" && (
+                                <CheckCircle className="w-4 h-4 text-sky-200 shrink-0" />
+                              )}
+                            </div>
+                            <p
+                              className={`text-[10px] mt-1 leading-relaxed ${
+                                currentTpl.photoSendMode === "free_media" ? "text-sky-100" : "text-slate-600"
+                              }`}
+                            >
+                              تُرسل الصورة مباشرة عبر <code className="font-mono font-bold">media_url</code> مع نص مرافق اختياري بدون الحاجة لقالب معتمد طالما راسل العميل رقم المكتب خلال آخر 24 ساعة.
+                            </p>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateScenarioTemplate("customerPhoto", {
+                                photoSendMode: "template",
+                              })
+                            }
+                            className={`text-right p-3 rounded-xl border-2 transition-all cursor-pointer ${
+                              (currentTpl.photoSendMode || "template") === "template"
+                                ? "bg-emerald-700 text-white border-emerald-700 shadow-xs"
+                                : "bg-white text-slate-800 border-emerald-200 hover:bg-emerald-50"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-black">
+                                📋 قالب معتمد برأس صورة (خارج الـ 24 ساعة)
+                              </span>
+                              {(currentTpl.photoSendMode || "template") === "template" && (
+                                <CheckCircle className="w-4 h-4 text-emerald-200 shrink-0" />
+                              )}
+                            </div>
+                            <p
+                              className={`text-[10px] mt-1 leading-relaxed ${
+                                (currentTpl.photoSendMode || "template") === "template"
+                                  ? "text-emerald-100"
+                                  : "text-slate-600"
+                              }`}
+                            >
+                              يُرسل الصورة في رأس قالب ميتا المعتمد (<code className="font-mono font-bold">header_media_url</code>) ويعمل في أي وقت حتى لو لم يراسل العميل المكتب مؤخراً.
+                            </p>
+                          </button>
+                        </div>
+
+                        {/* Editable Caption for Free Media Message */}
+                        <div className="bg-white border border-sky-200 rounded-xl p-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="text-[11px] font-extrabold text-sky-950">
+                              النص المرافق للصورة في وضع «الرسالة الحرة» (اختياري — اتركه فارغاً لإرسال الصورة وحدها):
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateScenarioTemplate("customerPhoto", {
+                                  freeMediaCaption:
+                                    "مرحباً أستاذ/ة {الاسم} 🌷\nمرفق لحضرتك صورتك الشخصية الرسمية جاهزة من {اسم_المكتب}.",
+                                })
+                              }
+                              className="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 rounded-lg text-[10px] font-bold cursor-pointer"
+                            >
+                              تعبئة نص مقترح
+                            </button>
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={currentTpl.freeMediaCaption ?? ""}
+                            onChange={(e) =>
+                              updateScenarioTemplate("customerPhoto", {
+                                freeMediaCaption: e.target.value,
+                              })
+                            }
+                            placeholder="مرحباً أستاذ/ة {الاسم} 🌷 مرفق لحضرتك صورتك الشخصية الرسمية جاهزة من {اسم_المكتب}."
+                            className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-hidden focus:border-sky-500"
+                          />
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-600">
+                            <span className="font-bold text-slate-700">متغيرات جاهزة:</span>
+                            {["{الاسم}", "{الاسم_الثنائي}", "{اسم_المكتب}", "{رقم_التواصل}"].map((tok) => (
+                              <button
+                                key={tok}
+                                type="button"
+                                onClick={() =>
+                                  updateScenarioTemplate("customerPhoto", {
+                                    freeMediaCaption: `${currentTpl.freeMediaCaption || ""}${currentTpl.freeMediaCaption ? " " : ""}${tok}`,
+                                  })
+                                }
+                                className="px-1.5 py-0.5 bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 rounded font-mono font-bold cursor-pointer"
+                              >
+                                {tok}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       </div>
 
-                      <pre className="bg-white border border-emerald-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
+                      <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-3.5 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <span className="text-xs font-extrabold text-emerald-950 block">
+                              📸 نموذج قالب «إرسال الصورة الشخصية للعميل» (برأس صورة Image Header على مجيب وميتا):
+                            </span>
+                            <span className="text-[10px] text-emerald-800 block mt-0.5">
+                              عند إنشاء القالب في لوحة مجيب/ميتا اختر نوع الرأس <strong>صورة (Image)</strong>، وسيقوم استوديو الصور تلقائياً بإرفاق صورة العميل المعالجة في رأس القالب (<code className="font-mono font-bold">header_media_url</code>) عند الإرسال بوضع القالب المعتمد!
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateScenarioTemplate("customerPhoto", {
+                                enabled: true,
+                                language: currentTpl.language || "ar",
+                                parameters: [{ key: "1", value: "{الاسم}" }],
+                              });
+                            }}
+                            className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs shrink-0"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>تطبيق متغيّر الاسم تلقائياً</span>
+                          </button>
+                        </div>
+
+                        <pre className="bg-white border border-emerald-100 rounded-lg p-2.5 text-[11px] text-slate-800 whitespace-pre-wrap font-cairo leading-relaxed">
 {`[رأس القالب: صورة (Image Header)]
 مرحباً أستاذ/ة {{1}} 🌷
 مرفق لحضرتك صورتك الشخصية الرسمية جاهزة من مكتب مزايا لخدمات الجوازات والمعاملات الحكومية.`}
-                      </pre>
+                        </pre>
 
-                      <div className="text-[10px] text-slate-600 bg-white/80 border border-emerald-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                        <strong className="text-emerald-950">ملاحظة:</strong>{" "}
-                        <span>إذا كان قالبك في مجيب بدون متغيّرات نصية اترك قائمة المتغيّرات فارغة؛ وإذا كان يحتوي على {"{{1}}"} لاسم العميل اضغط «تطبيق متغيّر الاسم تلقائياً». رابط الصورة يُنشأ ويُرسل تلقائياً من استوديو الصور.</span>
+                        <div className="text-[10px] text-slate-600 bg-white/80 border border-emerald-100 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                          <strong className="text-emerald-950">ملاحظة:</strong>{" "}
+                          <span>إذا كان قالبك في مجيب بدون متغيّرات نصية اترك قائمة المتغيّرات فارغة؛ وإذا كان يحتوي على {"{{1}}"} لاسم العميل اضغط «تطبيق متغيّر الاسم تلقائياً». رابط الصورة يُنشأ ويُرسل تلقائياً من استوديو الصور.</span>
+                        </div>
                       </div>
                     </div>
                   ) : (

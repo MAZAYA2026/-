@@ -5541,8 +5541,19 @@ function mapMojeebErrorByCode(code: string, details: any, retryAfter?: string | 
       return `تم تجاوز حد الإرسال المسموح لمفتاح API.${retryAfter ? ` يرجى المحاولة بعد ${retryAfter} ثانية.` : ""}`;
     case "video_send_rate_limited":
       return `تم بلوغ الحد الأقصى لإرسال الفيديوهات (10 فيديوهات/دقيقة).${retryAfter ? ` أعد المحاولة بعد ${retryAfter} ثانية.` : ""}`;
-    default:
-      return details?.message || "تعذر إرسال رسالة الواتساب عبر موقع مجيب (Mojeeb API).";
+    case "outside_24h_window":
+    case "conversation_window_expired":
+    case "window_expired":
+    case "re_engagement_required":
+    case "customer_service_window_expired":
+      return "انتهت نافذة المحادثة الحرة (24 ساعة) مع هذا العميل على واتساب. يرجى التبديل إلى الإرسال عبر «قالب معتمد» لإعادة فتح المحادثة.";
+    default: {
+      const rawMsg = typeof details?.message === "string" ? details.message : "";
+      if (/24\s*hour|window|re-?engage|outside.*window|session.*expired/i.test(rawMsg)) {
+        return `انتهت نافذة المحادثة الحرة (24 ساعة) مع هذا العميل. يمكنك التبديل إلى «قالب معتمد» لإرسال الصورة بنجاح. (${rawMsg})`;
+      }
+      return rawMsg || "تعذر إرسال رسالة الواتساب عبر موقع مجيب (Mojeeb API).";
+    }
   }
 }
 
@@ -6098,6 +6109,8 @@ app.post("/api/whatsapp/mojeeb/send-photo-template", async (req, res) => {
   const {
     image,
     to,
+    sendMode: rawSendMode,
+    caption: rawCaption,
     templateName: rawTemplateName,
     templateLanguage: rawTemplateLanguage,
     parameters,
@@ -6146,21 +6159,32 @@ app.post("/api/whatsapp/mojeeb/send-photo-template", async (req, res) => {
   }
 
   const savedPhotoTpl = db.settings?.mojeebTemplates?.customerPhoto;
+  const effectiveSendMode: "free_media" | "template" =
+    rawSendMode === "free_media"
+      ? "free_media"
+      : rawSendMode === "template"
+        ? "template"
+        : savedPhotoTpl?.photoSendMode === "free_media"
+          ? "free_media"
+          : "template";
+
   const templateName = String(rawTemplateName || savedPhotoTpl?.name || "").trim();
   const templateLanguage = String(rawTemplateLanguage || savedPhotoTpl?.language || "ar").trim();
 
-  if (!templateName || templateName.length > 512) {
-    return res.status(422).json({
-      code: "invalid_request_body",
-      error: "يرجى كتابة اسم قالب واتساب المعتمد في مجيب (template.name) — يمكنك حفظه أيضاً من الإعدادات.",
-    });
-  }
+  if (effectiveSendMode === "template") {
+    if (!templateName || templateName.length > 512) {
+      return res.status(422).json({
+        code: "invalid_request_body",
+        error: "يرجى كتابة اسم قالب واتساب المعتمد في مجيب (template.name) — أو التبديل إلى «رسالة وسائط حرة» إذا كانت المحادثة نشطة خلال 24 ساعة.",
+      });
+    }
 
-  if (!META_TEMPLATE_LANG_REGEX.test(templateLanguage)) {
-    return res.status(422).json({
-      code: "invalid_request_body",
-      error: "رمز لغة القالب غير صحيح (مثل ar أو ar_EG أو en_US).",
-    });
+    if (!META_TEMPLATE_LANG_REGEX.test(templateLanguage)) {
+      return res.status(422).json({
+        code: "invalid_request_body",
+        error: "رمز لغة القالب غير صحيح (مثل ar أو ar_EG أو en_US).",
+      });
+    }
   }
 
   const parsedImage = typeof image === "string" ? parseIncomingDataUrl(image) : null;
@@ -6210,38 +6234,6 @@ app.post("/api/whatsapp/mojeeb/send-photo-template", async (req, res) => {
 
   const photoUrl = `${origin}/api/photo/public-share/${fileName}`;
 
-  const templateObj: Record<string, any> = {
-    name: templateName,
-    language: templateLanguage,
-    header_media_url: photoUrl,
-  };
-
-  if (parameters && typeof parameters === "object" && !Array.isArray(parameters)) {
-    const cleanParams: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parameters)) {
-      const cleanKey = String(k || "").trim();
-      if (!cleanKey) continue;
-      cleanParams[cleanKey] = v === undefined || v === null ? "" : String(v).trim() || "-";
-    }
-    if (Object.keys(cleanParams).length > 0) {
-      templateObj.parameters = cleanParams;
-    }
-  }
-
-  if (Array.isArray(buttons) && buttons.length > 0) {
-    const cleanButtons = buttons.filter((b: any) => b && typeof b === "object" && Number.isInteger(Number(b.index)));
-    if (cleanButtons.length > 0) {
-      templateObj.buttons = cleanButtons;
-    }
-  }
-
-  const mojeebPayload: Record<string, any> = {
-    agent_id: resolvedAgentId,
-    from: resolvedFrom,
-    to: normalizedTo,
-    template: templateObj,
-  };
-
   const headers: Record<string, string> = {
     Authorization: `Bearer ${apiKey}`,
     "Content-Type": "application/json",
@@ -6250,9 +6242,58 @@ app.post("/api/whatsapp/mojeeb/send-photo-template", async (req, res) => {
     headers["Idempotency-Key"] = idempotencyKey.trim();
   }
 
+  let upstreamUrl = MOJEEB_TEMPLATES_URL;
+  let mojeebPayload: Record<string, any>;
+
+  if (effectiveSendMode === "free_media") {
+    upstreamUrl = MOJEEB_MESSAGES_URL;
+    mojeebPayload = {
+      agent_id: resolvedAgentId,
+      from: resolvedFrom,
+      to: normalizedTo,
+      media_url: photoUrl,
+    };
+    const cleanCaption = typeof rawCaption === "string" ? rawCaption.trim() : "";
+    if (cleanCaption) {
+      mojeebPayload.text = { body: cleanCaption };
+    }
+  } else {
+    const templateObj: Record<string, any> = {
+      name: templateName,
+      language: templateLanguage,
+      header_media_url: photoUrl,
+    };
+
+    if (parameters && typeof parameters === "object" && !Array.isArray(parameters)) {
+      const cleanParams: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parameters)) {
+        const cleanKey = String(k || "").trim();
+        if (!cleanKey) continue;
+        cleanParams[cleanKey] = v === undefined || v === null ? "" : String(v).trim() || "-";
+      }
+      if (Object.keys(cleanParams).length > 0) {
+        templateObj.parameters = cleanParams;
+      }
+    }
+
+    if (Array.isArray(buttons) && buttons.length > 0) {
+      const cleanButtons = buttons.filter((b: any) => b && typeof b === "object" && Number.isInteger(Number(b.index)));
+      if (cleanButtons.length > 0) {
+        templateObj.buttons = cleanButtons;
+      }
+    }
+
+    mojeebPayload = {
+      agent_id: resolvedAgentId,
+      from: resolvedFrom,
+      to: normalizedTo,
+      template: templateObj,
+    };
+  }
+
   try {
     const upstreamResponse = await fetchWithTimeout(
-      MOJEEB_TEMPLATES_URL,
+      upstreamUrl,
       {
         method: "POST",
         headers,
@@ -6272,19 +6313,25 @@ app.post("/api/whatsapp/mojeeb/send-photo-template", async (req, res) => {
     }
 
     if (upstreamResponse.status === 202 || upstreamResponse.ok) {
+      const successMsg =
+        effectiveSendMode === "free_media"
+          ? `تم إرسال الصورة إلى الرقم ${normalizedTo} كرسالة وسائط حرة عبر مجيب بنجاح ✅${parsed?.id ? ` (رقم الرسالة: ${parsed.id})` : ""}`
+          : `تم إرسال الصورة إلى الرقم ${normalizedTo} عبر قالب "${templateName}" في مجيب بنجاح ✅${parsed?.id ? ` (رقم الرسالة: ${parsed.id})` : ""}`;
+
       return res.status(upstreamResponse.status).json({
         status: parsed?.status || "queued",
-        data: parsed || { id: "", status: "queued", type: "template" },
+        data: parsed || { id: "", status: "queued", type: effectiveSendMode === "free_media" ? "media" : "template" },
         photoUrl,
+        sendMode: effectiveSendMode,
         correlationId: responseCorrelationId,
-        message: `تم إرسال الصورة إلى الرقم ${normalizedTo} عبر قالب "${templateName}" في مجيب بنجاح ✅${parsed?.id ? ` (رقم الرسالة: ${parsed.id})` : ""}`,
+        message: successMsg,
       });
     }
 
     const errObj = parsed?.error || parsed || {};
     const errCode = typeof errObj.code === "string" ? errObj.code : `http_${upstreamResponse.status}`;
     let friendlyError = mapMojeebErrorByCode(errCode, errObj, retryAfter);
-    if (errCode === "template_header_media_url_invalid" && isPrivateDevPreview) {
+    if ((errCode === "template_header_media_url_invalid" || errCode === "media_url_invalid") && isPrivateDevPreview) {
       friendlyError += " (ملاحظة: رابط المعاينة التطويرية محمي بتسجيل دخول — يرجى الإرسال من الرابط المنشور العام للموقع حتى يتمكن مجيب وميتا من سحب الصورة).";
     }
 
@@ -6292,6 +6339,7 @@ app.post("/api/whatsapp/mojeeb/send-photo-template", async (req, res) => {
       code: errCode,
       error: friendlyError,
       photoUrl,
+      sendMode: effectiveSendMode,
       retryAfter: retryAfter || undefined,
       availablePhones: Array.isArray(errObj.available_phones) ? errObj.available_phones : undefined,
       availableTemplates: Array.isArray(errObj.available_templates) ? errObj.available_templates : undefined,

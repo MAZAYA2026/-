@@ -123,6 +123,8 @@ export interface MojeebTemplateButtonConfig {
   value: string;
 }
 
+export type MojeebPhotoSendMode = "template" | "free_media";
+
 export interface MojeebTemplateConfig {
   enabled: boolean;
   name: string;
@@ -132,6 +134,8 @@ export interface MojeebTemplateConfig {
   headerParameterValue?: string;
   headerMediaUrl?: string;
   buttons?: MojeebTemplateButtonConfig[];
+  photoSendMode?: MojeebPhotoSendMode; // وضع إرسال الصورة الشخصية: قالب معتمد أو رسالة وسائط حرة داخل نافذة 24 ساعة
+  freeMediaCaption?: string; // النص المرافق للصورة في وضع الرسالة الحرة (اختياري)
 }
 
 export interface MojeebTemplatesSettings {

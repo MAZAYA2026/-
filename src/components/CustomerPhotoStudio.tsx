@@ -471,9 +471,30 @@ export default function CustomerPhotoStudio({
   const [customerSearch, setCustomerSearch] = useState<string>("");
   const [showCustomerPicker, setShowCustomerPicker] = useState<boolean>(false);
 
-  // Mojeeb WhatsApp Photo Template Dispatch State
+  // Mojeeb WhatsApp Photo Dispatch State (supports both Free Media Message <24h & Approved Meta Template)
   const savedSettingsPhotoTpl = settings?.mojeebTemplates?.customerPhoto;
+  const DEFAULT_FREE_PHOTO_CAPTION =
+    "مرحباً أستاذ/ة {الاسم} 🌷\nمرفق لحضرتك صورتك الشخصية الرسمية جاهزة من {اسم_المكتب}.";
   const [showMojeebPanel, setShowMojeebPanel] = useState<boolean>(false);
+  const [mojeebSendMode, setMojeebSendMode] = useState<"free_media" | "template">(() => {
+    if (savedSettingsPhotoTpl?.photoSendMode === "free_media") return "free_media";
+    if (savedSettingsPhotoTpl?.photoSendMode === "template") return "template";
+    try {
+      const saved = localStorage.getItem("mazaya_photo_mojeeb_send_mode");
+      if (saved === "free_media" || saved === "template") return saved;
+    } catch {}
+    return "template";
+  });
+  const [mojeebFreeCaption, setMojeebFreeCaption] = useState<string>(() => {
+    if (typeof savedSettingsPhotoTpl?.freeMediaCaption === "string") {
+      return savedSettingsPhotoTpl.freeMediaCaption;
+    }
+    try {
+      const saved = localStorage.getItem("mazaya_photo_mojeeb_free_caption");
+      if (saved !== null) return saved;
+    } catch {}
+    return DEFAULT_FREE_PHOTO_CAPTION;
+  });
   const [mojeebTemplateName, setMojeebTemplateName] = useState<string>(() => {
     const fromSettings = (savedSettingsPhotoTpl?.name || "").trim();
     if (fromSettings) return fromSettings;
@@ -502,7 +523,11 @@ export default function CustomerPhotoStudio({
     }
   });
   const [isSendingMojeeb, setIsSendingMojeeb] = useState<boolean>(false);
-  const [mojeebResult, setMojeebResult] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [mojeebResult, setMojeebResult] = useState<{
+    type: "success" | "error";
+    text: string;
+    suggestTemplateSwitch?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (savedSettingsPhotoTpl?.name?.trim()) {
@@ -511,7 +536,18 @@ export default function CustomerPhotoStudio({
     if (savedSettingsPhotoTpl?.language?.trim()) {
       setMojeebTemplateLang(savedSettingsPhotoTpl.language.trim());
     }
-  }, [savedSettingsPhotoTpl?.name, savedSettingsPhotoTpl?.language]);
+    if (savedSettingsPhotoTpl?.photoSendMode === "free_media" || savedSettingsPhotoTpl?.photoSendMode === "template") {
+      setMojeebSendMode(savedSettingsPhotoTpl.photoSendMode);
+    }
+    if (typeof savedSettingsPhotoTpl?.freeMediaCaption === "string") {
+      setMojeebFreeCaption(savedSettingsPhotoTpl.freeMediaCaption);
+    }
+  }, [
+    savedSettingsPhotoTpl?.name,
+    savedSettingsPhotoTpl?.language,
+    savedSettingsPhotoTpl?.photoSendMode,
+    savedSettingsPhotoTpl?.freeMediaCaption,
+  ]);
 
   // Pipeline Options: Framing + Always-Visible Free Details Box + Optional Suit Presets
   const [centerFraming, setCenterFraming] = useState<boolean>(true);
@@ -1315,16 +1351,18 @@ export default function CustomerPhotoStudio({
 
     const cleanTplName = mojeebTemplateName.trim();
     const cleanTplLang = mojeebTemplateLang.trim() || "ar";
-    if (!cleanTplName) {
+    if (mojeebSendMode === "template" && !cleanTplName) {
       setMojeebResult({
         type: "error",
-        text: "يرجى كتابة اسم قالب واتساب المعتمد في مجيب (أو حفظه من الإعدادات ← ربط مجيب API).",
+        text: "يرجى كتابة اسم قالب واتساب المعتمد في مجيب (أو التبديل إلى «رسالة وسائط حرة» إذا كانت المحادثة نشطة خلال 24 ساعة).",
       });
       return;
     }
 
     try {
-      localStorage.setItem("mazaya_photo_mojeeb_tpl_name", cleanTplName);
+      localStorage.setItem("mazaya_photo_mojeeb_send_mode", mojeebSendMode);
+      localStorage.setItem("mazaya_photo_mojeeb_free_caption", mojeebFreeCaption);
+      if (cleanTplName) localStorage.setItem("mazaya_photo_mojeeb_tpl_name", cleanTplName);
       localStorage.setItem("mazaya_photo_mojeeb_tpl_lang", cleanTplLang);
       localStorage.setItem("mazaya_photo_mojeeb_include_name", String(mojeebIncludeNameParam));
     } catch {}
@@ -1354,7 +1392,7 @@ export default function CustomerPhotoStudio({
         // Do not block WhatsApp delivery if browser download encounters an error
       }
 
-      // Encode as crisp high-res JPEG (<5MB) for fast Meta/WhatsApp header delivery
+      // Encode as crisp high-res JPEG (<5MB) for fast Meta/WhatsApp delivery
       const compactPhoto = await ensureCompactUploadDataUrl(cardWithName);
 
       const resolvedName =
@@ -1367,39 +1405,65 @@ export default function CustomerPhotoStudio({
         "{رقم_التواصل}": settings?.contactPhone || "",
       };
 
-      const parameters: Record<string, string> = {};
-      const configuredParams = savedSettingsPhotoTpl?.parameters;
-      if (
-        savedSettingsPhotoTpl?.name?.trim() === cleanTplName &&
-        Array.isArray(configuredParams) &&
-        configuredParams.length > 0
-      ) {
-        for (const p of configuredParams) {
-          const k = String(p.key || "").trim();
-          if (!k) continue;
-          let val = String(p.value || "");
-          for (const [token, rep] of Object.entries(templateVars)) {
-            val = val.split(token).join(rep);
-          }
-          parameters[k] = val.trim() || "-";
+      const resolveTokens = (raw: string) => {
+        let val = raw;
+        for (const [token, rep] of Object.entries(templateVars)) {
+          val = val.split(token).join(rep);
         }
-      } else if (mojeebIncludeNameParam) {
-        parameters["1"] = resolvedName;
+        return val.trim();
+      };
+
+      let res;
+      if (mojeebSendMode === "free_media") {
+        const resolvedCaption = resolveTokens(mojeebFreeCaption);
+        res = await sendCustomerPhotoViaMojeebTemplate({
+          image: compactPhoto,
+          to: cleanPhone,
+          sendMode: "free_media",
+          caption: resolvedCaption || undefined,
+          idempotencyKey: `photo-free-${Date.now()}-${cleanPhone.replace(/\D/g, "").slice(-6)}`,
+        });
+      } else {
+        const parameters: Record<string, string> = {};
+        const configuredParams = savedSettingsPhotoTpl?.parameters;
+        if (
+          savedSettingsPhotoTpl?.name?.trim() === cleanTplName &&
+          Array.isArray(configuredParams) &&
+          configuredParams.length > 0
+        ) {
+          for (const p of configuredParams) {
+            const k = String(p.key || "").trim();
+            if (!k) continue;
+            parameters[k] = resolveTokens(String(p.value || "")) || "-";
+          }
+        } else if (mojeebIncludeNameParam) {
+          parameters["1"] = resolvedName;
+        }
+
+        res = await sendCustomerPhotoViaMojeebTemplate({
+          image: compactPhoto,
+          to: cleanPhone,
+          sendMode: "template",
+          templateName: cleanTplName,
+          templateLanguage: cleanTplLang,
+          parameters: Object.keys(parameters).length > 0 ? parameters : undefined,
+          idempotencyKey: `photo-${Date.now()}-${cleanPhone.replace(/\D/g, "").slice(-6)}`,
+        });
       }
 
-      const res = await sendCustomerPhotoViaMojeebTemplate({
-        image: compactPhoto,
-        to: cleanPhone,
-        templateName: cleanTplName,
-        templateLanguage: cleanTplLang,
-        parameters: Object.keys(parameters).length > 0 ? parameters : undefined,
-        idempotencyKey: `photo-${Date.now()}-${cleanPhone.replace(/\D/g, "").slice(-6)}`,
-      });
-
       if (!res.success) {
+        const errText =
+          res.error ||
+          (mojeebSendMode === "free_media"
+            ? "تعذر إرسال الصورة كرسالة وسائط حرة عبر مجيب."
+            : "تعذر إرسال الصورة عبر قالب واتساب مجيب.");
+        const is24hWindowErr =
+          mojeebSendMode === "free_media" &&
+          /24|نافذة|قالب|window|re-?engage|expired/i.test(`${res.code || ""} ${errText}`);
         setMojeebResult({
           type: "error",
-          text: res.error || "تعذر إرسال الصورة عبر قالب واتساب مجيب.",
+          text: errText,
+          suggestTemplateSwitch: is24hWindowErr,
         });
       } else {
         setMojeebResult({
@@ -2797,17 +2861,17 @@ export default function CustomerPhotoStudio({
                         }`}
                       >
                         <MessageCircle className="w-4 h-4" />
-                        <span>إرسال الصورة عبر قالب واتساب (مجيب)</span>
+                        <span>إرسال الصورة عبر واتساب (مجيب)</span>
                       </button>
                     </div>
 
-                    {/* Inline Mojeeb WhatsApp Image Template Dispatch Panel */}
+                    {/* Inline Mojeeb WhatsApp Photo Dispatch Panel (Free Media <24h or Approved Template) */}
                     {showMojeebPanel && (
                       <div className="mt-3 p-4 rounded-2xl border-2 border-green-300 bg-green-50/70 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h4 className="text-xs sm:text-sm font-black text-green-950 flex items-center gap-1.5">
                             <Send className="w-4 h-4 text-green-700 shrink-0" />
-                            <span>إرسال الصورة الشخصية للعميل عبر قالب واتساب (مجيب API)</span>
+                            <span>إرسال الصورة الشخصية للعميل عبر واتساب (مجيب API)</span>
                           </h4>
                           {customerFullName.trim() && (
                             <span className="text-[11px] font-bold text-green-900 bg-white border border-green-200 rounded-lg px-2.5 py-0.5">
@@ -2816,55 +2880,143 @@ export default function CustomerPhotoStudio({
                           )}
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                          <div className="space-y-1">
-                            <label className="block text-[11px] font-extrabold text-green-950">
-                              رقم واتساب العميل
-                            </label>
-                            <input
-                              type="tel"
-                              dir="ltr"
-                              value={customerPhone}
-                              onChange={(e) => {
-                                setCustomerPhone(e.target.value);
-                                setMojeebResult(null);
-                              }}
-                              placeholder="010xxxxxxxx"
-                              className="w-full bg-white border border-green-300 focus:border-green-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black text-right outline-none"
-                            />
-                          </div>
+                        {/* Send Mode Toggle */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMojeebSendMode("free_media");
+                              setMojeebResult(null);
+                              try {
+                                localStorage.setItem("mazaya_photo_mojeeb_send_mode", "free_media");
+                              } catch {}
+                            }}
+                            className={`px-3 py-2 rounded-xl border-2 text-right transition-all cursor-pointer ${
+                              mojeebSendMode === "free_media"
+                                ? "bg-sky-700 text-white border-sky-700 shadow-xs"
+                                : "bg-white text-slate-800 border-green-200 hover:bg-sky-50"
+                            }`}
+                          >
+                            <div className="text-xs font-black flex items-center justify-between gap-1">
+                              <span>💬 رسالة وسائط حرة (محادثة نشطة &lt; 24 ساعة)</span>
+                              {mojeebSendMode === "free_media" && <CheckCircle2 className="w-4 h-4 text-sky-200 shrink-0" />}
+                            </div>
+                            <span className={`block text-[10px] mt-0.5 ${mojeebSendMode === "free_media" ? "text-sky-100" : "text-slate-500"}`}>
+                              ترسل الصورة مباشرة بدون قالب طالما راسلك العميل خلال آخر 24 ساعة
+                            </span>
+                          </button>
 
-                          <div className="space-y-1">
-                            <label className="block text-[11px] font-extrabold text-green-950">
-                              اسم القالب المعتمد في مجيب
-                            </label>
-                            <input
-                              type="text"
-                              dir="ltr"
-                              value={mojeebTemplateName}
-                              onChange={(e) => {
-                                setMojeebTemplateName(e.target.value);
-                                setMojeebResult(null);
-                              }}
-                              placeholder="customer_photo_ready"
-                              className="w-full bg-white border border-green-300 focus:border-green-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black outline-none"
-                            />
-                          </div>
-
-                          <div className="space-y-1">
-                            <label className="block text-[11px] font-extrabold text-green-950">
-                              لغة القالب
-                            </label>
-                            <input
-                              type="text"
-                              dir="ltr"
-                              value={mojeebTemplateLang}
-                              onChange={(e) => setMojeebTemplateLang(e.target.value)}
-                              placeholder="ar"
-                              className="w-full bg-white border border-green-300 focus:border-green-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black outline-none"
-                            />
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMojeebSendMode("template");
+                              setMojeebResult(null);
+                              try {
+                                localStorage.setItem("mazaya_photo_mojeeb_send_mode", "template");
+                              } catch {}
+                            }}
+                            className={`px-3 py-2 rounded-xl border-2 text-right transition-all cursor-pointer ${
+                              mojeebSendMode === "template"
+                                ? "bg-green-700 text-white border-green-700 shadow-xs"
+                                : "bg-white text-slate-800 border-green-200 hover:bg-green-50"
+                            }`}
+                          >
+                            <div className="text-xs font-black flex items-center justify-between gap-1">
+                              <span>📋 قالب معتمد من ميتا (في أي وقت)</span>
+                              {mojeebSendMode === "template" && <CheckCircle2 className="w-4 h-4 text-green-200 shrink-0" />}
+                            </div>
+                            <span className={`block text-[10px] mt-0.5 ${mojeebSendMode === "template" ? "text-green-100" : "text-slate-500"}`}>
+                              يعمل حتى لو مرّ أكثر من 24 ساعة أو لأول تواصل مع العميل
+                            </span>
+                          </button>
                         </div>
+
+                        {mojeebSendMode === "free_media" ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <div className="space-y-1">
+                              <label className="block text-[11px] font-extrabold text-green-950">
+                                رقم واتساب العميل
+                              </label>
+                              <input
+                                type="tel"
+                                dir="ltr"
+                                value={customerPhone}
+                                onChange={(e) => {
+                                  setCustomerPhone(e.target.value);
+                                  setMojeebResult(null);
+                                }}
+                                placeholder="010xxxxxxxx"
+                                className="w-full bg-white border border-sky-300 focus:border-sky-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black text-right outline-none"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-2 space-y-1">
+                              <label className="block text-[11px] font-extrabold text-green-950">
+                                النص المرافق للصورة (اختياري — يُستبدل {"{الاسم}"} و{"{اسم_المكتب}"} تلقائياً)
+                              </label>
+                              <input
+                                type="text"
+                                value={mojeebFreeCaption}
+                                onChange={(e) => {
+                                  setMojeebFreeCaption(e.target.value);
+                                  setMojeebResult(null);
+                                }}
+                                placeholder="اتركه فارغاً لإرسال الصورة وحدها، أو اكتب رسالة مرافقة..."
+                                className="w-full bg-white border border-sky-300 focus:border-sky-700 rounded-xl px-3 py-2 text-xs font-bold text-black outline-none"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <div className="space-y-1">
+                              <label className="block text-[11px] font-extrabold text-green-950">
+                                رقم واتساب العميل
+                              </label>
+                              <input
+                                type="tel"
+                                dir="ltr"
+                                value={customerPhone}
+                                onChange={(e) => {
+                                  setCustomerPhone(e.target.value);
+                                  setMojeebResult(null);
+                                }}
+                                placeholder="010xxxxxxxx"
+                                className="w-full bg-white border border-green-300 focus:border-green-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black text-right outline-none"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="block text-[11px] font-extrabold text-green-950">
+                                اسم القالب المعتمد في مجيب
+                              </label>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                value={mojeebTemplateName}
+                                onChange={(e) => {
+                                  setMojeebTemplateName(e.target.value);
+                                  setMojeebResult(null);
+                                }}
+                                placeholder="customer_photo_ready"
+                                className="w-full bg-white border border-green-300 focus:border-green-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black outline-none"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="block text-[11px] font-extrabold text-green-950">
+                                لغة القالب
+                              </label>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                value={mojeebTemplateLang}
+                                onChange={(e) => setMojeebTemplateLang(e.target.value)}
+                                placeholder="ar"
+                                className="w-full bg-white border border-green-300 focus:border-green-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-black outline-none"
+                              />
+                            </div>
+                          </div>
+                        )}
 
                         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
                           <div className="flex flex-wrap items-center gap-2">
@@ -2873,28 +3025,33 @@ export default function CustomerPhotoStudio({
                               <span>إرسال الكارت بالاسم (4.5×6.5) + تحميل كارت التقسيم 4 تلقائياً</span>
                             </div>
 
-                            {!(
-                              savedSettingsPhotoTpl?.name?.trim() === mojeebTemplateName.trim() &&
-                              savedSettingsPhotoTpl?.parameters &&
-                              savedSettingsPhotoTpl.parameters.length > 0
-                            ) && (
-                              <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-green-950 cursor-pointer select-none">
-                                <input
-                                  type="checkbox"
-                                  checked={mojeebIncludeNameParam}
-                                  onChange={(e) => setMojeebIncludeNameParam(e.target.checked)}
-                                  className="w-4 h-4 accent-green-700 rounded cursor-pointer"
-                                />
-                                <span>إرسال اسم العميل كمتغيّر {"{{1}}"}</span>
-                              </label>
-                            )}
+                            {mojeebSendMode === "template" &&
+                              !(
+                                savedSettingsPhotoTpl?.name?.trim() === mojeebTemplateName.trim() &&
+                                savedSettingsPhotoTpl?.parameters &&
+                                savedSettingsPhotoTpl.parameters.length > 0
+                              ) && (
+                                <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-green-950 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={mojeebIncludeNameParam}
+                                    onChange={(e) => setMojeebIncludeNameParam(e.target.checked)}
+                                    className="w-4 h-4 accent-green-700 rounded cursor-pointer"
+                                  />
+                                  <span>إرسال اسم العميل كمتغيّر {"{{1}}"}</span>
+                                </label>
+                              )}
                           </div>
 
                           <button
                             type="button"
                             disabled={isSendingMojeeb}
                             onClick={() => void handleSendPhotoViaMojeeb()}
-                            className="px-5 py-2.5 bg-green-700 hover:bg-green-800 disabled:opacity-60 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-xs cursor-pointer"
+                            className={`px-5 py-2.5 disabled:opacity-60 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-xs cursor-pointer ${
+                              mojeebSendMode === "free_media"
+                                ? "bg-sky-700 hover:bg-sky-800"
+                                : "bg-green-700 hover:bg-green-800"
+                            }`}
                           >
                             {isSendingMojeeb ? (
                               <>
@@ -2904,7 +3061,11 @@ export default function CustomerPhotoStudio({
                             ) : (
                               <>
                                 <Send className="w-4 h-4" />
-                                <span>إرسال الصورة الآن عبر مجيب</span>
+                                <span>
+                                  {mojeebSendMode === "free_media"
+                                    ? "إرسال الصورة كرسالة حرة الآن"
+                                    : "إرسال الصورة عبر القالب الآن"}
+                                </span>
                               </>
                             )}
                           </button>
@@ -2912,18 +3073,32 @@ export default function CustomerPhotoStudio({
 
                         {mojeebResult && (
                           <div
-                            className={`p-3 rounded-xl text-xs font-bold flex items-start gap-2 ${
+                            className={`p-3 rounded-xl text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
                               mojeebResult.type === "success"
                                 ? "bg-emerald-100 border border-emerald-300 text-emerald-950"
                                 : "bg-rose-100 border border-rose-300 text-rose-950"
                             }`}
                           >
-                            {mojeebResult.type === "success" ? (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                            ) : (
-                              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                            <div className="flex items-start gap-2">
+                              {mojeebResult.type === "success" ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                              ) : (
+                                <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                              )}
+                              <span>{mojeebResult.text}</span>
+                            </div>
+                            {mojeebResult.suggestTemplateSwitch && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMojeebSendMode("template");
+                                  setMojeebResult(null);
+                                }}
+                                className="px-3 py-1 bg-white hover:bg-rose-50 text-rose-900 border border-rose-300 rounded-lg text-[11px] font-extrabold cursor-pointer shrink-0"
+                              >
+                                التبديل إلى قالب معتمد
+                              </button>
                             )}
-                            <span>{mojeebResult.text}</span>
                           </div>
                         )}
                       </div>
