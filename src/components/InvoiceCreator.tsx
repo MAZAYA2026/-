@@ -169,9 +169,20 @@ export default function InvoiceCreator({
     });
   }, [potentialCustomers, prospectSearchTerm]);
 
+  const applyPrimaryPhoneToFamily = (list: CustomerInput[]): CustomerInput[] => {
+    const primaryPhone =
+      list[0]?.phone?.trim() ||
+      list.find((c) => c.phone?.trim())?.phone?.trim() ||
+      "";
+    if (!primaryPhone) return list;
+    return list.map((c) => (c.phone?.trim() ? c : { ...c, phone: primaryPhone }));
+  };
+
   const insertProspectsIntoInvoice = (prospectsList: PotentialCustomer[]) => {
     if (prospectsList.length === 0) return;
-    const newCustomers = prospectsList.map((p) => buildCustomerInputFromProspect(p));
+    const newCustomers = applyPrimaryPhoneToFamily(
+      prospectsList.map((p) => buildCustomerInputFromProspect(p))
+    );
     setCustomers(newCustomers);
     setCollapsedCustomers({});
     setIsSelectProspectModalOpen(false);
@@ -187,7 +198,9 @@ export default function InvoiceCreator({
           ? [initialCustomerToCreate]
           : [];
     if (incoming.length > 0) {
-      const prefilledList = incoming.map((p) => buildCustomerInputFromProspect(p));
+      const prefilledList = applyPrimaryPhoneToFamily(
+        incoming.map((p) => buildCustomerInputFromProspect(p))
+      );
       setCustomers(prefilledList);
       setCollapsedCustomers({});
     }
@@ -261,7 +274,11 @@ export default function InvoiceCreator({
         if (cleanNid) current.nationalId = cleanNid;
         if (computedBirth) current.birthDate = computedBirth;
         if (cust.profession?.trim()) current.profession = cust.profession.trim().slice(0, 32);
-        if (cust.phone?.trim()) current.phone = cust.phone.replace(/\D/g, "");
+        if (cust.phone?.trim()) {
+          current.phone = cust.phone.replace(/\D/g, "");
+        } else if (targetIdx > 0 && !current.phone.trim() && prev[0]?.phone?.trim()) {
+          current.phone = prev[0].phone.trim();
+        }
         if (cust.applicantCapacity?.trim()) current.applicantCapacity = cust.applicantCapacity.trim();
 
         next[targetIdx] = current;
@@ -311,7 +328,13 @@ export default function InvoiceCreator({
         ],
       };
 
-      setCustomers((prev) => [...prev, newCustomerInput]);
+      setCustomers((prev) => [
+        ...prev,
+        {
+          ...newCustomerInput,
+          phone: newCustomerInput.phone || prev[0]?.phone?.trim() || "",
+        },
+      ]);
       setCollapsedCustomers(() => {
         const next: Record<number, boolean> = {};
         for (let i = 0; i < newIdx; i++) {
@@ -730,10 +753,21 @@ export default function InvoiceCreator({
   };
 
   const handlePhoneChange = (cIdx: number, val: string) => {
-    const updated = [...customers];
     const numeric = val.replace(/\D/g, ""); // allow digits only
-    updated[cIdx].phone = numeric;
-    setCustomers(updated);
+    setCustomers((prev) => {
+      const prevPrimaryPhone = prev[0]?.phone || "";
+      return prev.map((cust, idx) => {
+        if (idx === cIdx) {
+          return { ...cust, phone: numeric };
+        }
+        // Automatically mirror the primary customer's mobile number to all additional family members
+        // unless a member already has a different custom number entered
+        if (cIdx === 0 && idx > 0 && (!cust.phone.trim() || cust.phone === prevPrimaryPhone)) {
+          return { ...cust, phone: numeric };
+        }
+        return cust;
+      });
+    });
   };
 
   const handleProfessionChange = (cIdx: number, val: string) => {
@@ -794,7 +828,13 @@ export default function InvoiceCreator({
 
   const addCustomer = () => {
     const newIdx = customers.length;
-    setCustomers((prev) => [...prev, createEmptyCustomer()]);
+    setCustomers((prev) => [
+      ...prev,
+      {
+        ...createEmptyCustomer(),
+        phone: prev[0]?.phone?.trim() || "",
+      },
+    ]);
     // Auto-collapse previous customer(s) so the screen stays focused on the newly added family member
     setCollapsedCustomers(() => {
       const next: Record<number, boolean> = {};
@@ -986,6 +1026,8 @@ export default function InvoiceCreator({
       let totalOffice = 0;
       let totalAmount = 0;
 
+      const primaryInvoicePhone = (customers[0]?.phone || "").trim();
+
       const formattedCustomers = customers.map(cust => {
         const isPass = isPassportRelated(cust);
         
@@ -1037,7 +1079,7 @@ export default function InvoiceCreator({
           englishNameOption: cust.englishNameOption,
           nationalId: isPass ? cust.nationalId : "",
           birthDate: isPass ? cust.birthDate : "",
-          phone: cust.phone,
+          phone: cust.phone.trim() || primaryInvoicePhone,
           profession: isPass ? cust.profession.trim() : "",
           applicantCapacity: isPass ? (cust.applicantCapacity?.trim() || "") : "",
           services: formattedServices
