@@ -26,6 +26,9 @@ import {
   ArrowUp,
   ArrowDown,
   X,
+  Maximize2,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { AppSettings, Invoice, PotentialCustomer } from "../types";
 import {
@@ -55,13 +58,14 @@ interface CustomerPhotoStudioProps {
   settings?: AppSettings;
 }
 
-type PipelineStepId = "art_bg" | "openai_bg" | "openai_enhance" | "art_enhance";
+type PipelineStepId = "art_bg" | "openai_bg" | "openai_enhance" | "art_enhance" | "openai_all";
 
 const VALID_PIPELINE_STEPS: PipelineStepId[] = [
   "art_bg",
   "openai_bg",
   "openai_enhance",
   "art_enhance",
+  "openai_all",
 ];
 
 const DEFAULT_PIPELINE_STEPS: PipelineStepId[] = ["art_bg", "art_enhance"];
@@ -75,6 +79,7 @@ const PIPELINE_STEP_META: Record<
     engine: "artguru" | "openai";
     activeBtnClass: string;
     badgeClass: string;
+    fullWidth?: boolean;
   }
 > = {
   art_bg: {
@@ -108,6 +113,15 @@ const PIPELINE_STEP_META: Record<
     engine: "artguru",
     activeBtnClass: "bg-indigo-600 text-white border-indigo-600 shadow-xs",
     badgeClass: "bg-indigo-100 text-indigo-900 border-indigo-300",
+  },
+  openai_all: {
+    label: "شامل OpenAI (3 في 1 · عملية واحدة)",
+    shortLabel: "شامل OpenAI (3×1)",
+    subtitle: "خلفية بيضاء + تنفيذ التفاصيل الإضافية إن وُجدت + تحسين الجودة في طلب واحد مخفّض",
+    engine: "openai",
+    activeBtnClass: "bg-violet-700 text-white border-violet-700 shadow-xs",
+    badgeClass: "bg-violet-100 text-violet-900 border-violet-300",
+    fullWidth: true,
   },
 };
 
@@ -206,6 +220,17 @@ const SUIT_OPTIONS: { value: PassportPhotoSuitStyle; label: string; hint: string
   { value: "mens_suit_tie", label: "بدلة رجالي + كرافتة", hint: "بدلة رسمية داكنة وقميص أبيض وكرافتة" },
   { value: "mens_suit_open", label: "بدلة بدون كرافتة", hint: "بدلة رسمية وقميص أبيض مفتوح الياقة" },
   { value: "womens_blazer", label: "بليزر حريمي رسمي", hint: "بليزر داكن مع الحفاظ التام على الحجاب والوجه" },
+];
+
+const HIJAB_COLOR_PRESETS: { label: string; promptValue: string; swatch: string }[] = [
+  { label: "أسود", promptValue: "solid black", swatch: "#111827" },
+  { label: "كحلي", promptValue: "dark navy blue", swatch: "#1e3a5f" },
+  { label: "نبيتي", promptValue: "deep burgundy", swatch: "#7f1d1d" },
+  { label: "كشمير", promptValue: "soft dusty rose mauve", swatch: "#b57b88" },
+  { label: "بيج", promptValue: "warm beige", swatch: "#cbb395" },
+  { label: "بني", promptValue: "rich chocolate brown", swatch: "#5c3a21" },
+  { label: "رمادي", promptValue: "soft charcoal gray", swatch: "#64748b" },
+  { label: "زيتي", promptValue: "dark olive green", swatch: "#4d6245" },
 ];
 
 // Exact net height inside 4.5 x 5.5 cm (55 mm) photo:
@@ -391,9 +416,17 @@ export default function CustomerPhotoStudio({
   const handleTogglePipelineStep = useCallback(
     (stepId: PipelineStepId) => {
       setPipelineSteps((prev) => {
-        const next = prev.includes(stepId)
-          ? prev.filter((s) => s !== stepId)
-          : [...prev, stepId];
+        let next: PipelineStepId[];
+        if (prev.includes(stepId)) {
+          next = prev.filter((s) => s !== stepId);
+        } else if (stepId === "openai_all") {
+          // 3-in-1 OpenAI already covers openai_bg + openai_enhance + custom details in one single request
+          next = [...prev.filter((s) => s !== "openai_bg" && s !== "openai_enhance"), "openai_all"];
+        } else if (stepId === "openai_bg" || stepId === "openai_enhance") {
+          next = [...prev.filter((s) => s !== "openai_all"), stepId];
+        } else {
+          next = [...prev, stepId];
+        }
         try {
           localStorage.setItem("mazaya_photo_pipeline_steps", JSON.stringify(next));
         } catch {}
@@ -549,9 +582,12 @@ export default function CustomerPhotoStudio({
     savedSettingsPhotoTpl?.freeMediaCaption,
   ]);
 
-  // Pipeline Options: Framing + Always-Visible Free Details Box + Optional Suit Presets
+  // Pipeline Options: Framing + Always-Visible Free Details Box + Optional Suit, Head Straighten & Hijab Color Presets
   const [centerFraming, setCenterFraming] = useState<boolean>(true);
   const [suitStyle, setSuitStyle] = useState<PassportPhotoSuitStyle>("keep_original");
+  const [straightenHead, setStraightenHead] = useState<boolean>(false);
+  const [changeHijabColor, setChangeHijabColor] = useState<boolean>(false);
+  const [hijabColor, setHijabColor] = useState<string>("أسود");
   const [customDetails, setCustomDetails] = useState<string>("");
 
   // Stage 1: Original + Pre-Framing Geometry
@@ -571,6 +607,28 @@ export default function CustomerPhotoStudio({
   const [aiRawImage, setAiRawImage] = useState<string | null>(null);
   const [lastUsedProvider, setLastUsedProvider] = useState<PassportPhotoProvider | null>(null);
   const [lastUsedModel, setLastUsedModel] = useState<string>("");
+
+  // Full-Screen Large Customer Preview Lightbox (before printing / WhatsApp)
+  const [showCustomerFullscreenPreview, setShowCustomerFullscreenPreview] = useState<boolean>(false);
+  const [previewZoom, setPreviewZoom] = useState<number>(1);
+  const [previewTarget, setPreviewTarget] = useState<"card" | "portrait">("card");
+
+  const openCustomerFullscreenPreview = useCallback((target: "card" | "portrait" = "card") => {
+    setPreviewTarget(target);
+    setPreviewZoom(1);
+    setShowCustomerFullscreenPreview(true);
+  }, []);
+
+  useEffect(() => {
+    if (!showCustomerFullscreenPreview) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowCustomerFullscreenPreview(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [showCustomerFullscreenPreview]);
 
   // Live Instant Pro Studio Finish Controls (pure 0 neutral defaults + automatic true-color match to original photo!)
   const [skinGlow, setSkinGlow] = useState<number>(0);               // 0..100
@@ -1003,7 +1061,25 @@ export default function CustomerPhotoStudio({
     if (!ensurePhotoNameIfRequired()) return;
 
     const activeSteps = overrideSteps || pipelineSteps;
-    const hasCustomDetailsOrSuit = Boolean(customDetails.trim() || suitStyle !== "keep_original");
+    const activeHijabColor = changeHijabColor ? hijabColor.trim() : "";
+    const extraPromptParts: string[] = [];
+    if (straightenHead) {
+      extraPromptParts.push(
+        "Straighten and level the person's head and shoulders upright facing straight forward toward the camera while strictly preserving their exact facial features and identity."
+      );
+    }
+    if (activeHijabColor) {
+      const matchedPreset = HIJAB_COLOR_PRESETS.find((c) => c.label === activeHijabColor);
+      const colorDesc = matchedPreset ? `${matchedPreset.promptValue} (${activeHijabColor})` : activeHijabColor;
+      extraPromptParts.push(
+        `Change the color of the woman's hijab/headscarf to ${colorDesc}, keeping the exact same hijab wrapping style, natural fabric texture, folds, face, and identity unchanged.`
+      );
+    }
+    if (customDetails.trim()) {
+      extraPromptParts.push(customDetails.trim());
+    }
+    const combinedCustomPrompt = extraPromptParts.join(" ").trim();
+    const hasCustomDetailsOrSuit = Boolean(combinedCustomPrompt || suitStyle !== "keep_original");
 
     if (activeSteps.length === 0 && !hasCustomDetailsOrSuit) {
       setErrorNotice("يرجى تفعيل مرحلة معالجة واحدة على الأقل (خلفية بيضاء أو تحسين جودة) أو كتابة تفاصيل إضافية.");
@@ -1021,6 +1097,20 @@ export default function CustomerPhotoStudio({
         execGroups.push({ kind: "art_bg" });
       } else if (stepId === "art_enhance") {
         execGroups.push({ kind: "art_enhance" });
+      } else if (stepId === "openai_all") {
+        const prev = execGroups[execGroups.length - 1];
+        if (prev && prev.kind === "openai") {
+          prev.whiteBackground = true;
+          prev.enhanceQuality = true;
+          prev.includeCustom = true;
+        } else {
+          execGroups.push({
+            kind: "openai",
+            whiteBackground: true,
+            enhanceQuality: true,
+            includeCustom: true,
+          });
+        }
       } else {
         const prev = execGroups[execGroups.length - 1];
         if (prev && prev.kind === "openai") {
@@ -1040,6 +1130,7 @@ export default function CustomerPhotoStudio({
 
     if (hasCustomDetailsOrSuit) {
       const preferredOpenAiGroup =
+        execGroups.find((g) => g.kind === "openai" && g.includeCustom) ||
         execGroups.find((g) => g.kind === "openai" && g.enhanceQuality) ||
         execGroups.find((g) => g.kind === "openai");
       if (preferredOpenAiGroup && preferredOpenAiGroup.kind === "openai") {
@@ -1139,11 +1230,11 @@ export default function CustomerPhotoStudio({
         } else {
           const actionParts: string[] = [];
           if (group.whiteBackground) actionParts.push("خلفية بيضاء");
+          if (group.includeCustom && hasCustomDetailsOrSuit) actionParts.push("التفاصيل الإضافية");
           if (group.enhanceQuality) actionParts.push("تحسين جودة");
-          if (group.includeCustom) actionParts.push("التفاصيل الإضافية");
           const actionSummary = actionParts.join(" + ") || "تعديل";
 
-          setProcessingStageLabel(`${prefix} جاري تنفيذ (${actionSummary}) عبر OpenAI...`);
+          setProcessingStageLabel(`${prefix} جاري تنفيذ (${actionSummary}) عبر OpenAI في طلب واحد...`);
           const compactInput = await ensureCompactUploadDataUrl(currentImage);
           const activeOpenAiModel = openAiModel.trim() || availableOpenAiModels[0] || "gpt-image-2.6-sunburst";
           const aiResult = await enhancePassportPhotoWithAI({
@@ -1154,7 +1245,7 @@ export default function CustomerPhotoStudio({
             enhanceQuality: group.enhanceQuality,
             centerFraming,
             suitStyle: group.includeCustom ? suitStyle : "keep_original",
-            customOpenAiPrompt: group.includeCustom ? customDetails.trim() || undefined : undefined,
+            customOpenAiPrompt: group.includeCustom ? combinedCustomPrompt || undefined : undefined,
             allowFallback: false,
             onProgress: (label) => setProcessingStageLabel(label),
           });
@@ -1782,7 +1873,7 @@ export default function CustomerPhotoStudio({
               </button>
             </div>
 
-            {/* 4 Modular Step Toggle Buttons */}
+            {/* Modular Step Toggle Buttons (4 Individual + 1 Combined 3-in-1 OpenAI) */}
             <div className="grid grid-cols-2 gap-2">
               {VALID_PIPELINE_STEPS.map((stepId) => {
                 const meta = PIPELINE_STEP_META[stepId];
@@ -1795,10 +1886,12 @@ export default function CustomerPhotoStudio({
                     type="button"
                     disabled={isProcessing}
                     onClick={() => handleTogglePipelineStep(stepId)}
-                    className={`px-3 py-2.5 rounded-xl border-2 text-right transition-all cursor-pointer disabled:opacity-60 flex items-center justify-between gap-2 ${
+                    className={`${meta.fullWidth ? "col-span-2" : ""} px-3 py-2.5 rounded-xl border-2 text-right transition-all cursor-pointer disabled:opacity-60 flex items-center justify-between gap-2 ${
                       isActive
                         ? meta.activeBtnClass
-                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                        : meta.fullWidth
+                          ? "bg-violet-50/70 text-violet-950 border-violet-200 hover:bg-violet-100/70"
+                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                     }`}
                   >
                     <div className="min-w-0">
@@ -1942,18 +2035,24 @@ export default function CustomerPhotoStudio({
                 placeholder="اكتب هنا أي تفاصيل تريدها في الصورة بحرية (مثال: بدلة كحلي بكرافتة، تعديل الإضاءة، إزالة لمعة النظارة، قميص أبيض...)"
                 className="w-full bg-slate-50 border border-slate-300 focus:border-slate-900 focus:bg-white rounded-xl px-3 py-2 text-xs font-bold text-slate-900 placeholder-slate-400 outline-none resize-y disabled:opacity-60"
               />
-              {(customDetails.trim() || suitStyle !== "keep_original") &&
+              {(customDetails.trim() ||
+                suitStyle !== "keep_original" ||
+                straightenHead ||
+                (changeHijabColor && hijabColor.trim())) &&
+                !pipelineSteps.includes("openai_all") &&
                 !pipelineSteps.includes("openai_enhance") &&
                 !pipelineSteps.includes("openai_bg") && (
                   <p className="text-[10.5px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1">
-                    ستُنفّذ التفاصيل الإضافية / الملابس تلقائياً عبر OpenAI ضمن الترتيب (أو فعّل زر OpenAI للتحكم في موضعها).
+                    ستُنفّذ التفاصيل الإضافية / الملابس / اعتدال الرأس أو لون الطرحة تلقائياً عبر OpenAI ضمن الترتيب (أو فعّل زر OpenAI للتحكم في موضعها).
                   </p>
                 )}
             </div>
 
-            {/* Quick Suit Presets (Optional) */}
-            <div className="space-y-1.5">
-              <span className="block text-[11px] font-bold text-slate-600">اختيار سريع للملابس (اختياري):</span>
+            {/* Quick Suit & Adjustments Presets (Optional) */}
+            <div className="space-y-2">
+              <span className="block text-[11px] font-bold text-slate-600">
+                اختيار سريع للملابس وتعديلات سريعة (اختياري):
+              </span>
               <div className="grid grid-cols-2 gap-1.5">
                 {SUIT_OPTIONS.map((opt) => {
                   const selected = suitStyle === opt.value;
@@ -1973,7 +2072,104 @@ export default function CustomerPhotoStudio({
                     </button>
                   );
                 })}
+
+                {/* Optional Straighten Head Posture Toggle */}
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() => setStraightenHead((v) => !v)}
+                  className={`px-2.5 py-2 rounded-xl border text-right transition-all cursor-pointer disabled:opacity-60 flex items-center justify-between gap-1.5 ${
+                    straightenHead
+                      ? "bg-indigo-700 text-white border-indigo-700 shadow-xs"
+                      : "bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200"
+                  }`}
+                  title="تصحيح ميل الرأس لتصبح مستقيمة ومواجهة للكاميرا"
+                >
+                  <div className="min-w-0">
+                    <span className="block text-[11px] font-black truncate">اعتدال وضعية الرأس</span>
+                    <span className={`block text-[9.5px] font-semibold truncate ${straightenHead ? "text-indigo-100" : "text-slate-500"}`}>
+                      تعديل ميل الرأس بشكل مستقيم
+                    </span>
+                  </div>
+                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded shrink-0 ${straightenHead ? "bg-white/20 text-white" : "bg-slate-200 text-slate-600"}`}>
+                    {straightenHead ? "مفعّل" : "اختياري"}
+                  </span>
+                </button>
+
+                {/* Optional Women's Hijab Color Change Toggle */}
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() => setChangeHijabColor((v) => !v)}
+                  className={`px-2.5 py-2 rounded-xl border text-right transition-all cursor-pointer disabled:opacity-60 flex items-center justify-between gap-1.5 ${
+                    changeHijabColor
+                      ? "bg-rose-700 text-white border-rose-700 shadow-xs"
+                      : "bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200"
+                  }`}
+                  title="تغيير لون الطرحة للسيدات مع الحفاظ على نفس لفة الطرحة والملامح"
+                >
+                  <div className="min-w-0">
+                    <span className="block text-[11px] font-black truncate">تغيير لون الطرحة (سيدات)</span>
+                    <span className={`block text-[9.5px] font-semibold truncate ${changeHijabColor ? "text-rose-100" : "text-slate-500"}`}>
+                      {changeHijabColor && hijabColor.trim() ? `اللون المختار: ${hijabColor.trim()}` : "اختيار لون طرحة جديد"}
+                    </span>
+                  </div>
+                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded shrink-0 ${changeHijabColor ? "bg-white/20 text-white" : "bg-slate-200 text-slate-600"}`}>
+                    {changeHijabColor ? "مفعّل" : "اختياري"}
+                  </span>
+                </button>
               </div>
+
+              {/* Hijab Color Picker Panel (shown when changeHijabColor is toggled on) */}
+              {changeHijabColor && (
+                <div className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-rose-950">
+                      اختر لون الطرحة المطلوب:
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => setChangeHijabColor(false)}
+                      className="text-[10px] font-bold text-rose-700 hover:underline cursor-pointer"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {HIJAB_COLOR_PRESETS.map((preset) => {
+                      const isPicked = hijabColor.trim() === preset.label;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => setHijabColor(preset.label)}
+                          className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                            isPicked
+                              ? "bg-rose-700 text-white border-rose-700 shadow-2xs"
+                              : "bg-white hover:bg-rose-50 text-slate-800 border-rose-200"
+                          }`}
+                        >
+                          <span
+                            className="w-3 h-3 rounded-full border border-white/80 shadow-2xs shrink-0"
+                            style={{ backgroundColor: preset.swatch }}
+                          />
+                          <span>{preset.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    type="text"
+                    disabled={isProcessing}
+                    value={hijabColor}
+                    onChange={(e) => setHijabColor(e.target.value)}
+                    placeholder="أو اكتب لون طرحة مخصص (مثال: أوف وايت، أزرق سماوي، موف...)"
+                    className="w-full bg-white border border-rose-200 focus:border-rose-600 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-900 placeholder-slate-400 outline-none"
+                  />
+                </div>
+              )}
             </div>
 
             <label className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer select-none">
@@ -2006,7 +2202,11 @@ export default function CustomerPhotoStudio({
               !originalImage ||
               isProcessing ||
               isDetectingFace ||
-              (pipelineSteps.length === 0 && !customDetails.trim() && suitStyle === "keep_original")
+              (pipelineSteps.length === 0 &&
+                !customDetails.trim() &&
+                suitStyle === "keep_original" &&
+                !straightenHead &&
+                !(changeHijabColor && hijabColor.trim()))
             }
             onClick={() => void handleProcessPhoto()}
             className="w-full py-3.5 px-5 bg-slate-950 hover:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-xl text-sm font-black flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer"
@@ -2217,6 +2417,18 @@ export default function CustomerPhotoStudio({
                       <ScanFace className="w-3.5 h-3.5" />
                       <span>{showHeadGuide ? "الإطار الإرشادي: ظاهر" : "إظهار الإطار الإرشادي"}</span>
                     </button>
+
+                    {composedCardImage && !isProcessing && (
+                      <button
+                        type="button"
+                        onClick={() => openCustomerFullscreenPreview("card")}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-extrabold border border-slate-900 bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+                        title="عرض النتيجة النهائية بحجم كبير للعميل على الشاشة"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        <span>عرض كبير للعميل</span>
+                      </button>
+                    )}
                   </div>
 
                   {lastUsedProvider ? (
@@ -2465,7 +2677,19 @@ export default function CustomerPhotoStudio({
                             </p>
                           </div>
                         ) : composedCardImage ? (
-                          <>
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => openCustomerFullscreenPreview("card")}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                openCustomerFullscreenPreview("card");
+                              }
+                            }}
+                            title="اضغط لعرض الصورة بحجم كبير للعميل على الشاشة"
+                            className="w-full h-full relative group cursor-zoom-in"
+                          >
                             <img
                               src={composedCardImage}
                               alt="الصورة الشخصية الجاهزة فائقة الدقة"
@@ -2476,7 +2700,11 @@ export default function CustomerPhotoStudio({
                                 hasBottomNameStrip={Boolean((showNameBelow && twoWordCaption.trim()) || showLogoBelow)}
                               />
                             )}
-                          </>
+                            <span className="absolute bottom-2 left-2 z-20 px-2.5 py-1 rounded-lg bg-slate-950/80 group-hover:bg-slate-950 text-white text-[11px] font-extrabold flex items-center gap-1 shadow-md transition-all">
+                              <Maximize2 className="w-3.5 h-3.5" />
+                              <span>تكبير للعميل</span>
+                            </span>
+                          </div>
                         ) : (
                           <div className="p-6 text-center space-y-2 text-slate-500">
                             <Sparkles className="w-8 h-8 mx-auto text-slate-400" />
@@ -2830,6 +3058,15 @@ export default function CustomerPhotoStudio({
                       التحميل والإرسال (4.5×6.5 سم · صافي الشخص 4.5×5.5 سم)
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openCustomerFullscreenPreview("card")}
+                        className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <Maximize2 className="w-4 h-4" />
+                        <span>عرض كبير للعميل (ملء الشاشة)</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={handleDownloadSingle}
@@ -3189,6 +3426,167 @@ export default function CustomerPhotoStudio({
           )}
         </div>
       </div>
+
+      {/* Full-Screen Customer Showcase Lightbox (Before Printing / WhatsApp) */}
+      {showCustomerFullscreenPreview && (composedCardImage || finishedPortrait) && (
+        <div
+          dir="rtl"
+          role="dialog"
+          aria-modal="true"
+          aria-label="عرض النتيجة النهائية للصورة بحجم كبير للعميل"
+          onClick={() => setShowCustomerFullscreenPreview(false)}
+          className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-sm flex flex-col justify-between p-3 sm:p-5"
+        >
+          {/* Top Bar */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex flex-wrap items-center justify-between gap-2.5 bg-slate-900/90 border border-slate-700/80 rounded-2xl px-4 py-2.5 text-white shrink-0"
+          >
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <span className="text-sm sm:text-base font-black text-white">
+                معاينة النتيجة النهائية للعميل
+              </span>
+              {(customerFullName.trim() || twoWordCaption.trim()) && (
+                <span className="text-xs font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 rounded-lg px-2.5 py-0.5 truncate max-w-[220px]">
+                  {customerFullName.trim() || twoWordCaption.trim()}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {composedCardImage && finishedPortrait && (
+                <div className="flex items-center bg-slate-800 rounded-xl p-0.5 border border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewTarget("card");
+                      setPreviewZoom(1);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                      previewTarget === "card"
+                        ? "bg-white text-slate-950"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    الكارت النهائي (بالاسم)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewTarget("portrait");
+                      setPreviewZoom(1);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                      previewTarget === "portrait"
+                        ? "bg-white text-slate-950"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    الصورة الشخصية فقط
+                  </button>
+                </div>
+              )}
+
+              {/* Zoom Controls */}
+              <div dir="ltr" className="flex items-center gap-1 bg-slate-800 rounded-xl px-1.5 py-1 border border-slate-700">
+                <button
+                  type="button"
+                  disabled={previewZoom <= 0.75}
+                  onClick={() => setPreviewZoom((z) => Math.max(0.75, Number((z - 0.25).toFixed(2))))}
+                  className="p-1 rounded-lg hover:bg-slate-700 disabled:opacity-35 text-white cursor-pointer"
+                  title="تصغير العرض"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewZoom(1)}
+                  className="px-2 py-0.5 text-xs font-mono font-black text-white hover:bg-slate-700 rounded-md cursor-pointer"
+                  title="إعادة لحجم 100%"
+                >
+                  {Math.round(previewZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  disabled={previewZoom >= 2.25}
+                  onClick={() => setPreviewZoom((z) => Math.min(2.25, Number((z + 0.25).toFixed(2))))}
+                  className="p-1 rounded-lg hover:bg-slate-700 disabled:opacity-35 text-white cursor-pointer"
+                  title="تكبير العرض"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowCustomerFullscreenPreview(false)}
+                className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>إغلاق</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Center Full-Size Photo Viewport */}
+          <div className="flex-1 min-h-0 flex items-center justify-center overflow-auto py-3">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex items-center justify-center transition-transform duration-150 origin-center"
+              style={{ transform: `scale(${previewZoom})` }}
+            >
+              <img
+                src={
+                  previewTarget === "portrait" && finishedPortrait
+                    ? finishedPortrait
+                    : composedCardImage || finishedPortrait || ""
+                }
+                alt="معاينة الصورة النهائية للعميل"
+                className="max-h-[76vh] max-w-[92vw] w-auto h-auto object-contain rounded-2xl bg-white shadow-[0_20px_70px_rgba(0,0,0,0.75)] ring-4 ring-white/20 select-none"
+              />
+            </div>
+          </div>
+
+          {/* Bottom Approval Quick Actions */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex flex-wrap items-center justify-center gap-2.5 bg-slate-900/90 border border-slate-700/80 rounded-2xl px-4 py-2.5 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setShowCustomerFullscreenPreview(false);
+                void handleDownloadSheet("10x15_4");
+              }}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>موافقة وتحميل كارت 4 صور</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowCustomerFullscreenPreview(false);
+                setShowMojeebPanel(true);
+                setMojeebResult(null);
+              }}
+              className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>موافقة وإرسال واتساب (مجيب)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCustomerFullscreenPreview(false)}
+              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 rounded-xl text-xs font-bold cursor-pointer"
+            >
+              العودة للتعديل
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
