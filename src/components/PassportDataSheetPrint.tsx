@@ -20,6 +20,7 @@ interface PassportDataSheetPrintProps {
   invoices: Invoice[];
   services: Service[];
   settings?: AppSettings;
+  onOpenTranslationsTab?: () => void;
 }
 
 interface PassportCustomerSheetRecord {
@@ -432,6 +433,7 @@ export default function PassportDataSheetPrint({
   invoices,
   services,
   settings,
+  onOpenTranslationsTab,
 }: PassportDataSheetPrintProps) {
   const todayYMD = useMemo(() => formatLocalYMD(new Date()), []);
   const yesterdayYMD = useMemo(() => {
@@ -671,6 +673,17 @@ export default function PassportDataSheetPrint({
 
   const officeName = settings?.headerText?.trim() || "مكتب مزايا للجوازات";
   const over32Count = filteredRecords.filter((r) => Array.from(r.profession).length > 32).length;
+  const isRecordPendingTranslation = (r: PassportCustomerSheetRecord) => {
+    const needsCustom =
+      r.englishNameOption === "different_from_previous" ||
+      r.englishNameOption === "client_authorization" ||
+      r.englishName === "الترجمة مختلفة عن الجواز السابق" ||
+      r.englishName === "من واقع تفويض العميل";
+    if (!needsCustom) return false;
+    const eng = (r.englishName || "").trim();
+    return !eng || /[\u0600-\u06FF]/.test(eng) || !/[A-Za-z]/.test(eng);
+  };
+  const pendingTranslationInListCount = filteredRecords.filter(isRecordPendingTranslation).length;
 
   return (
     <div dir="rtl" className="space-y-4 font-cairo">
@@ -698,6 +711,26 @@ export default function PassportDataSheetPrint({
           </span>
         </button>
       </div>
+
+      {pendingTranslationInListCount > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+          <div className="flex items-center gap-2 font-bold">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              يوجد <strong className="font-mono">{pendingTranslationInListCount}</strong> عميل في هذه القائمة لم يتم كتابة ترجمته الإنجليزية بعد (مختلفة عن الجواز السابق / تفويض العميل).
+            </span>
+          </div>
+          {onOpenTranslationsTab && (
+            <button
+              type="button"
+              onClick={onOpenTranslationsTab}
+              className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black cursor-pointer transition-colors"
+            >
+              الانتقال لقسم ترجمة أسماء الجوازات
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Filters Toolbar: Today / Yesterday / Date Range + #/## + Search + 32-char Grid Toggle */}
       <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
@@ -930,8 +963,22 @@ export default function PassportDataSheetPrint({
                           </div>
 
                           {rec.englishName && (
-                            <div dir="ltr" className="text-xs font-mono font-bold text-slate-700 text-right uppercase">
-                              {rec.englishName}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <div
+                                dir={/[\u0600-\u06FF]/.test(rec.englishName) ? "rtl" : "ltr"}
+                                className={`text-xs font-bold text-right ${
+                                  /[\u0600-\u06FF]/.test(rec.englishName)
+                                    ? "font-cairo text-amber-800"
+                                    : "font-mono text-slate-700 uppercase"
+                                }`}
+                              >
+                                {rec.englishName}
+                              </div>
+                              {isRecordPendingTranslation(rec) && (
+                                <span className="text-[10px] font-black bg-amber-100 text-amber-950 border border-amber-300 px-1.5 py-0.5 rounded">
+                                  بانتظار كتابة الترجمة
+                                </span>
+                              )}
                             </div>
                           )}
 

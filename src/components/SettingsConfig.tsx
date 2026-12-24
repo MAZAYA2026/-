@@ -915,21 +915,21 @@ export default function SettingsConfig({
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
               <FileText className="w-4.5 h-4.5 text-emerald-600" />
-              <span>تسعير معاملات كشف أمان وحساب الإجمالي:</span>
+              <span>تسعير معاملات كشف حركة مواطنين وحساب الإجمالي:</span>
             </h3>
             <span className="text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold px-2 py-0.5 rounded-full">
-              كشف أمان
+              كشف حركة مواطنين
             </span>
           </div>
 
           <p className="text-xs text-slate-500">
-            تُستخدم هذه القيم في نهاية تفصيلة كشف أمان لحساب إجمالي المبالغ بضرب عدد الجوازات العادية والسريعة في قيمتها، بالإضافة لضرب كل غرامة مسجلة في قيمتها من بند الغرامات.
+            تُستخدم هذه القيم في نهاية تفصيلة كشف حركة مواطنين لحساب إجمالي المبالغ بضرب عدد الجوازات العادية والسريعة في قيمتها، بالإضافة لضرب كل غرامة مسجلة في قيمتها من بند الغرامات.
           </p>
 
           <div className="grid md:grid-cols-2 gap-4">
             <div className="space-y-1">
               <label className="text-xs font-bold text-slate-700 block">
-                قيمة الجواز العادي لكشف أمان (ج.م):
+                قيمة الجواز العادي لكشف حركة مواطنين (ج.م):
               </label>
               <input 
                 type="number" 
@@ -943,7 +943,7 @@ export default function SettingsConfig({
 
             <div className="space-y-1">
               <label className="text-xs font-bold text-slate-700 block">
-                قيمة الجواز السريع لكشف أمان (ج.م):
+                قيمة الجواز السريع لكشف حركة مواطنين (ج.م):
               </label>
               <input 
                 type="number" 
@@ -970,7 +970,7 @@ export default function SettingsConfig({
           </div>
 
           <p className="text-xs text-slate-500">
-            سجل إجمالي الاستمارات المخزنة لديك، وأضف ما يتم استلامه يومياً من استمارات عادية وسريعة. يتم خصم الاستمارات تلقائياً بحسب فواتير الجوازات التي تبدأ بـ (#) والمسجلة بكشف أمان لبيان الرصيد المتبقي بدقة.
+            سجل إجمالي الاستمارات المخزنة لديك، وأضف ما يتم استلامه يومياً من استمارات عادية وسريعة. يتم خصم الاستمارات تلقائياً بحسب فواتير الجوازات التي تبدأ بـ (#) والمسجلة بكشف حركة مواطنين لبيان الرصيد المتبقي بدقة.
           </p>
 
           {/* Current Total Received Stats & Live Deductions */}

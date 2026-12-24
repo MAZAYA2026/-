@@ -297,11 +297,29 @@ export default function ThermalReceipt({
                     <div className="font-bold text-[13px] text-black">
                       {cIdx + 1}. {customer.arabicName}
                     </div>
-                    {customer.englishName && (
-                      <div className="text-[11px] text-black font-mono font-bold mt-0.5">
-                        EN: {customer.englishName}
-                      </div>
-                    )}
+                    {(() => {
+                      const rawEn = (customer.englishName || "").trim();
+                      const resolvedText =
+                        rawEn ||
+                        (customer.englishNameOption === "previous"
+                          ? "نفس ترجمة الجواز السابق"
+                          : customer.englishNameOption === "different_from_previous"
+                            ? "الترجمة مختلفة عن الجواز السابق"
+                            : customer.englishNameOption === "client_authorization"
+                              ? "من واقع تفويض العميل"
+                              : "");
+                      if (!resolvedText) return null;
+                      const isArabicText = /[\u0600-\u06FF]/.test(resolvedText);
+                      return (
+                        <div
+                          className={`text-[11px] text-black font-bold mt-0.5 ${
+                            isArabicText ? "font-cairo" : "font-mono"
+                          }`}
+                        >
+                          {isArabicText ? `الترجمة: ${resolvedText}` : `EN: ${resolvedText}`}
+                        </div>
+                      );
+                    })()}
                     {customer.nationalId && (
                       <div className="text-[11px] text-black font-bold mt-0.5 flex justify-between font-mono">
                         <span>الرقم القومي: {customer.nationalId}</span>

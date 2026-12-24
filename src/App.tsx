@@ -13,6 +13,7 @@ import SettingsConfig from "./components/SettingsConfig";
 import PotentialCustomersPanel from "./components/PotentialCustomersPanel";
 import CustomerPhotoStudio from "./components/CustomerPhotoStudio";
 import PassportDataSheetPrint from "./components/PassportDataSheetPrint";
+import PendingTranslationsPanel, { countPendingPassportTranslations } from "./components/PendingTranslationsPanel";
 import FirstContactWhatsAppModal, { FirstContactPreset } from "./components/FirstContactWhatsAppModal";
 import { 
   PlusCircle, 
@@ -31,7 +32,8 @@ import {
   Users,
   MessageCircle,
   Camera,
-  FileText
+  FileText,
+  Languages
 } from "lucide-react";
 
 export default function App() {
@@ -47,6 +49,10 @@ export default function App() {
     () => countDueUnsentPassportReminders(invoices, services),
     [invoices, services]
   );
+  const pendingPassportTranslationsCount = useMemo(
+    () => countPendingPassportTranslations(invoices, services),
+    [invoices, services]
+  );
   const [dictionary, setDictionary] = useState<DictionaryItem[]>([]);
   const [governmentFines, setGovernmentFines] = useState<GovernmentFine[]>([]);
   const [potentialCustomers, setPotentialCustomers] = useState<PotentialCustomer[]>([]);
@@ -54,7 +60,7 @@ export default function App() {
   const [isFirstContactOpen, setIsFirstContactOpen] = useState(false);
   const [firstContactPreset, setFirstContactPreset] = useState<FirstContactPreset | null>(null);
   
-  const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "passport_sheets" | "reminders" | "collection" | "services" | "settings" | "prospects" | "photos">("create");
+  const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "translations" | "passport_sheets" | "reminders" | "collection" | "services" | "settings" | "prospects" | "photos">("create");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -379,8 +385,27 @@ export default function App() {
           >
             <span className="flex items-center gap-1.5">
               <ShieldAlert className="w-4 h-4" />
-              كشف أمان للجوازات (#)
+              كشف حركة مواطنين
             </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab("translations")}
+            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
+              activeTab === "translations" 
+                ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
+                : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
+            }`}
+          >
+            <span className="flex items-center gap-1.5">
+              <Languages className="w-4 h-4 text-amber-500" />
+              ترجمة أسماء الجوازات
+            </span>
+            {pendingPassportTranslationsCount > 0 && (
+              <span className="bg-amber-500 text-slate-950 text-[9px] px-1.5 py-0.5 rounded-full font-mono font-black">
+                {pendingPassportTranslationsCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -527,11 +552,22 @@ export default function App() {
             />
           )}
 
+          {activeTab === "translations" && (
+            <PendingTranslationsPanel
+              invoices={invoices}
+              services={services}
+              dictionary={dictionary}
+              onInvoiceUpdated={handleInvoiceUpdated}
+              onOpenPassportSheets={() => setActiveTab("passport_sheets")}
+            />
+          )}
+
           {activeTab === "passport_sheets" && (
             <PassportDataSheetPrint
               invoices={invoices}
               services={services}
               settings={settings || undefined}
+              onOpenTranslationsTab={() => setActiveTab("translations")}
             />
           )}
 

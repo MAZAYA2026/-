@@ -1,0 +1,937 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Languages,
+  Search,
+  CheckCircle2,
+  Clock,
+  BookOpen,
+  Save,
+  ArrowLeft,
+  AlertTriangle,
+  FileText,
+  User,
+  Hash,
+  Calendar,
+  Sparkles,
+  Check,
+  Phone,
+  Briefcase,
+  CreditCard,
+} from "lucide-react";
+import { CustomerInput, DictionaryItem, Invoice, Service } from "../types";
+import { breakdownArabicName } from "../lib/dictionary";
+import { updateInvoiceOnServer } from "../lib/api";
+
+interface PendingTranslationsPanelProps {
+  invoices: Invoice[];
+  services: Service[];
+  dictionary: DictionaryItem[];
+  onInvoiceUpdated: (updatedInv: Invoice) => void;
+  onOpenPassportSheets?: () => void;
+}
+
+export interface PassportTranslationRecord {
+  key: string;
+  invoiceId: number;
+  invoiceDate: string;
+  rawInvoiceDate: string;
+  employeeName: string;
+  customerIndex: number;
+  arabicName: string;
+  englishName: string;
+  englishNameOption: "different_from_previous" | "client_authorization";
+  isCompleted: boolean;
+  nationalId: string;
+  profession: string;
+  phone: string;
+  serviceNamesClean: string[];
+}
+
+function formatLocalYMD(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function normalizeToYMD(dateStr?: string): string {
+  if (!dateStr) return "";
+  const clean = String(dateStr).trim();
+  const isoMatch = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, "0")}-${isoMatch[3].padStart(2, "0")}`;
+  }
+  const dmyMatch = clean.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmyMatch) {
+    return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, "0")}-${dmyMatch[1].padStart(2, "0")}`;
+  }
+  const parsed = new Date(clean);
+  if (!isNaN(parsed.getTime())) {
+    return formatLocalYMD(parsed);
+  }
+  return clean.slice(0, 10);
+}
+
+export function resolveTranslationRequirementOption(
+  cust: CustomerInput
+): "different_from_previous" | "client_authorization" | null {
+  if (cust.englishNameOption === "different_from_previous") {
+    return "different_from_previous";
+  }
+  if (cust.englishNameOption === "client_authorization") {
+    return "client_authorization";
+  }
+  const trimmed = (cust.englishName || "").trim();
+  if (trimmed === "الترجمة مختلفة عن الجواز السابق") {
+    return "different_from_previous";
+  }
+  if (trimmed === "من واقع تفويض العميل") {
+    return "client_authorization";
+  }
+  return null;
+}
+
+export function isPassportTranslationCompleted(cust: CustomerInput): boolean {
+  const eng = (cust.englishName || "").trim();
+  if (!eng) return false;
+  const hasLatin = /[A-Za-z]/.test(eng);
+  const hasArabic = /[\u0600-\u06FF]/.test(eng);
+  return hasLatin && !hasArabic;
+}
+
+export function extractPassportTranslationRecords(
+  invoices: Invoice[],
+  services: Service[]
+): PassportTranslationRecord[] {
+  const list: PassportTranslationRecord[] = [];
+  for (const inv of invoices) {
+    const normDate = normalizeToYMD(inv.date);
+    const customers = Array.isArray(inv.customers) ? inv.customers : [];
+    customers.forEach((cust, cIdx) => {
+      const custServices = Array.isArray(cust.services) ? cust.services : [];
+      const matchedCleanNames: string[] = [];
+
+      for (const s of custServices) {
+        const srvId = String(s.serviceId || "").trim();
+        const catalogMatch = services.find((srv) => srv.id === srvId || srv.name === srvId);
+        const fullName = (catalogMatch?.name || srvId).trim();
+        if (!fullName.startsWith("#")) continue;
+        matchedCleanNames.push(fullName.replace(/^#+\s*/, "").trim() || fullName);
+      }
+
+      if (matchedCleanNames.length === 0) return;
+
+      const reqOption = resolveTranslationRequirementOption(cust);
+      if (!reqOption) return;
+
+      const completed = isPassportTranslationCompleted(cust);
+      list.push({
+        key: `${inv.invoiceId}-${cIdx}`,
+        invoiceId: inv.invoiceId,
+        invoiceDate: normDate,
+        rawInvoiceDate: inv.date || "",
+        employeeName: inv.employeeName || "",
+        customerIndex: cIdx,
+        arabicName: (cust.arabicName || "").trim(),
+        englishName: (cust.englishName || "").trim(),
+        englishNameOption: reqOption,
+        isCompleted: completed,
+        nationalId: (cust.nationalId || "").trim(),
+        profession: (cust.profession || "").trim(),
+        phone: (cust.phone || "").trim(),
+        serviceNamesClean: Array.from(new Set(matchedCleanNames)),
+      });
+    });
+  }
+  return list;
+}
+
+export function countPendingPassportTranslations(
+  invoices: Invoice[],
+  services: Service[]
+): number {
+  return extractPassportTranslationRecords(invoices, services).filter((r) => !r.isCompleted).length;
+}
+
+export default function PendingTranslationsPanel({
+  invoices,
+  services,
+  dictionary,
+  onInvoiceUpdated,
+  onOpenPassportSheets,
+}: PendingTranslationsPanelProps) {
+  const todayYMD = useMemo(() => formatLocalYMD(new Date()), []);
+  const yesterdayYMD = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    return formatLocalYMD(d);
+  }, []);
+
+  const [statusFilter, setStatusFilter] = useState<"pending" | "completed" | "all">("pending");
+  const [reasonFilter, setReasonFilter] = useState<"all" | "different_from_previous" | "client_authorization">("all");
+  const [dateMode, setDateMode] = useState<"all" | "today" | "yesterday" | "range">("all");
+  const [fromDate, setFromDate] = useState<string>(todayYMD);
+  const [toDate, setToDate] = useState<string>(todayYMD);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [draftEnglish, setDraftEnglish] = useState<string>("");
+  const [saving, setSaving] = useState<boolean>(false);
+  const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const allRecords = useMemo(
+    () => extractPassportTranslationRecords(invoices, services),
+    [invoices, services]
+  );
+
+  const stats = useMemo(() => {
+    const pending = allRecords.filter((r) => !r.isCompleted);
+    const completed = allRecords.filter((r) => r.isCompleted);
+    return {
+      totalPending: pending.length,
+      pendingDifferent: pending.filter((r) => r.englishNameOption === "different_from_previous").length,
+      pendingAuth: pending.filter((r) => r.englishNameOption === "client_authorization").length,
+      totalCompleted: completed.length,
+    };
+  }, [allRecords]);
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const startYMD = dateMode === "today" ? todayYMD : dateMode === "yesterday" ? yesterdayYMD : dateMode === "range" ? fromDate : "";
+    const endYMD = dateMode === "today" ? todayYMD : dateMode === "yesterday" ? yesterdayYMD : dateMode === "range" ? toDate : "";
+
+    return allRecords.filter((rec) => {
+      if (statusFilter === "pending" && rec.isCompleted) return false;
+      if (statusFilter === "completed" && !rec.isCompleted) return false;
+
+      if (reasonFilter !== "all" && rec.englishNameOption !== reasonFilter) return false;
+
+      if (startYMD && rec.invoiceDate && rec.invoiceDate < startYMD) return false;
+      if (endYMD && rec.invoiceDate && rec.invoiceDate > endYMD) return false;
+      if ((startYMD || endYMD) && !rec.invoiceDate) return false;
+
+      if (q) {
+        const hay = [
+          rec.arabicName,
+          rec.englishName,
+          rec.nationalId,
+          rec.phone,
+          rec.profession,
+          String(rec.invoiceId),
+          ...rec.serviceNamesClean,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [allRecords, statusFilter, reasonFilter, dateMode, todayYMD, yesterdayYMD, fromDate, toDate, searchQuery]);
+
+  // Keep selectedKey synchronized with filtered list
+  useEffect(() => {
+    if (filteredRecords.length === 0) {
+      setSelectedKey(null);
+      return;
+    }
+    if (!selectedKey || !filteredRecords.some((r) => r.key === selectedKey)) {
+      setSelectedKey(filteredRecords[0].key);
+    }
+  }, [filteredRecords, selectedKey]);
+
+  const activeRecord = useMemo(
+    () => filteredRecords.find((r) => r.key === selectedKey) || filteredRecords[0] || null,
+    [filteredRecords, selectedKey]
+  );
+
+  // Sync draft input whenever active customer changes
+  useEffect(() => {
+    if (!activeRecord) {
+      setDraftEnglish("");
+      return;
+    }
+    if (activeRecord.isCompleted) {
+      setDraftEnglish(activeRecord.englishName.toUpperCase());
+    } else {
+      setDraftEnglish("");
+    }
+    setFeedback(null);
+    setTimeout(() => {
+      inputRef.current?.focus();
+    }, 30);
+  }, [activeRecord?.key]);
+
+  const activeDictBreakdown = useMemo(() => {
+    if (!activeRecord?.arabicName) return null;
+    return breakdownArabicName(activeRecord.arabicName, dictionary);
+  }, [activeRecord?.arabicName, dictionary]);
+
+  const activeArabicWords = useMemo(
+    () => (activeRecord?.arabicName || "").trim().split(/\s+/).filter(Boolean),
+    [activeRecord?.arabicName]
+  );
+
+  const draftEnglishWords = useMemo(
+    () => draftEnglish.trim().split(/\s+/).filter(Boolean),
+    [draftEnglish]
+  );
+
+  const hasArabicInDraft = /[\u0600-\u06FF]/.test(draftEnglish);
+
+  const getOptionLabel = (opt: "different_from_previous" | "client_authorization") =>
+    opt === "different_from_previous"
+      ? "الترجمة مختلفة عن الجواز السابق"
+      : "من واقع تفويض العميل";
+
+  const handleSaveTranslation = async (advanceToNext: boolean) => {
+    if (!activeRecord || saving) return;
+
+    const cleanEnglish = draftEnglish
+      .replace(/\s+/g, " ")
+      .trim()
+      .toUpperCase();
+
+    if (!cleanEnglish) {
+      setFeedback({
+        type: "error",
+        text: "يرجى كتابة الاسم بالإنجليزية أولاً قبل الحفظ.",
+      });
+      inputRef.current?.focus();
+      return;
+    }
+
+    if (/[\u0600-\u06FF]/.test(cleanEnglish)) {
+      setFeedback({
+        type: "error",
+        text: "الاسم يحتوي على حروف عربية! يرجى التحويل للغة الإنجليزية (Alt + Shift) وكتابة الاسم بحروف إنجليزية فقط.",
+      });
+      inputRef.current?.focus();
+      return;
+    }
+
+    const parentInvoice = invoices.find((inv) => inv.invoiceId === activeRecord.invoiceId);
+    if (!parentInvoice) {
+      setFeedback({
+        type: "error",
+        text: "تعذر العثور على الفاتورة الأصلية في قاعدة البيانات.",
+      });
+      return;
+    }
+
+    // Find the next customer in the current filtered list BEFORE state mutates
+    const currentIdx = filteredRecords.findIndex((r) => r.key === activeRecord.key);
+    const nextRecord =
+      currentIdx >= 0 && currentIdx + 1 < filteredRecords.length
+        ? filteredRecords[currentIdx + 1]
+        : currentIdx > 0
+          ? filteredRecords[currentIdx - 1]
+          : null;
+
+    setSaving(true);
+    setFeedback(null);
+
+    try {
+      const updatedCustomers = parentInvoice.customers.map((c, idx) =>
+        idx === activeRecord.customerIndex
+          ? {
+              ...c,
+              englishName: cleanEnglish,
+              englishNameOption: activeRecord.englishNameOption,
+              translationCompleted: true,
+            }
+          : c
+      );
+
+      const savedInvoice = await updateInvoiceOnServer(parentInvoice.invoiceId, {
+        ...parentInvoice,
+        customers: updatedCustomers,
+      });
+
+      onInvoiceUpdated(savedInvoice);
+
+      if (advanceToNext && nextRecord && nextRecord.key !== activeRecord.key) {
+        setSelectedKey(nextRecord.key);
+        setFeedback({
+          type: "success",
+          text: `تم حفظ ترجمة (${activeRecord.arabicName}) → ${cleanEnglish} وتم الانتقال للعميل التالي.`,
+        });
+      } else {
+        setFeedback({
+          type: "success",
+          text: `تم حفظ ترجمة (${activeRecord.arabicName}) → ${cleanEnglish} بنجاح. جاهز لطباعة ورقة الجوازات (A5).`,
+        });
+      }
+    } catch (err: any) {
+      console.error("Failed to save passport translation:", err);
+      setFeedback({
+        type: "error",
+        text: err?.message || "حدث خطأ أثناء حفظ الترجمة على الخادم، يرجى المحاولة مرة أخرى.",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 font-cairo" dir="rtl">
+      {/* Header Banner */}
+      <div className="bg-slate-950 text-white rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+        <div className="flex items-start gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0">
+            <Languages className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-black leading-tight">
+              قسم ترجمة أسماء الجوازات (المتفق عليها مع العملاء)
+            </h2>
+            <p className="text-xs text-slate-300 mt-1 max-w-2xl">
+              يظهر هنا تلقائياً كل عميل جوازات (# / ##) تم اختيار{" "}
+              <strong className="text-amber-300">«الترجمة مختلفة عن الجواز السابق»</strong> أو{" "}
+              <strong className="text-indigo-300">«من واقع تفويض العميل»</strong> له عند إنشاء الفاتورة، لتسجيل الاسم الإنجليزي بهدوء وظهوره تلقائياً عند طباعة ورقة الجوازات (A5).
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenPassportSheets && (
+            <button
+              type="button"
+              onClick={onOpenPassportSheets}
+              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-black flex items-center gap-2 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="w-4 h-4" />
+              <span>طباعة بيانات الجوازات (A5)</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Quick Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter("pending");
+            setReasonFilter("all");
+          }}
+          className={`text-right p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            statusFilter === "pending" && reasonFilter === "all"
+              ? "bg-rose-50 border-rose-400 ring-2 ring-rose-100"
+              : "bg-white border-slate-200 hover:border-slate-300"
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+            <span>بانتظار كتابة الترجمة</span>
+            <Clock className="w-4 h-4 text-rose-500" />
+          </div>
+          <div className="text-2xl font-black font-mono text-rose-600 mt-1">{stats.totalPending}</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter("pending");
+            setReasonFilter("different_from_previous");
+          }}
+          className={`text-right p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            statusFilter === "pending" && reasonFilter === "different_from_previous"
+              ? "bg-amber-50 border-amber-400 ring-2 ring-amber-100"
+              : "bg-white border-slate-200 hover:border-slate-300"
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+            <span>مختلفة عن الجواز السابق</span>
+            <AlertTriangle className="w-4 h-4 text-amber-500" />
+          </div>
+          <div className="text-2xl font-black font-mono text-amber-700 mt-1">{stats.pendingDifferent}</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter("pending");
+            setReasonFilter("client_authorization");
+          }}
+          className={`text-right p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            statusFilter === "pending" && reasonFilter === "client_authorization"
+              ? "bg-indigo-50 border-indigo-400 ring-2 ring-indigo-100"
+              : "bg-white border-slate-200 hover:border-slate-300"
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+            <span>من واقع تفويض العميل</span>
+            <FileText className="w-4 h-4 text-indigo-500" />
+          </div>
+          <div className="text-2xl font-black font-mono text-indigo-700 mt-1">{stats.pendingAuth}</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter("completed");
+            setReasonFilter("all");
+          }}
+          className={`text-right p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            statusFilter === "completed"
+              ? "bg-emerald-50 border-emerald-400 ring-2 ring-emerald-100"
+              : "bg-white border-slate-200 hover:border-slate-300"
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+            <span>تمت الترجمة والحفظ</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="text-2xl font-black font-mono text-emerald-700 mt-1">{stats.totalCompleted}</div>
+        </button>
+      </div>
+
+      {/* Filters Toolbar */}
+      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex flex-wrap items-center gap-2.5">
+        {/* Status Filter */}
+        <div className="inline-flex bg-white border border-slate-200 rounded-xl p-1 gap-1 text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => setStatusFilter("pending")}
+            className={`px-3 py-1.5 rounded-lg cursor-pointer transition-colors ${
+              statusFilter === "pending"
+                ? "bg-rose-600 text-white"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            مطلوب ترجمة ({stats.totalPending})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter("completed")}
+            className={`px-3 py-1.5 rounded-lg cursor-pointer transition-colors ${
+              statusFilter === "completed"
+                ? "bg-emerald-600 text-white"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            المكتملة ({stats.totalCompleted})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter("all")}
+            className={`px-3 py-1.5 rounded-lg cursor-pointer transition-colors ${
+              statusFilter === "all"
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            الكل ({allRecords.length})
+          </button>
+        </div>
+
+        {/* Reason Filter */}
+        <select
+          value={reasonFilter}
+          onChange={(e) => setReasonFilter(e.target.value as any)}
+          className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-hidden focus:border-indigo-500"
+        >
+          <option value="all">كل أنواع الاختيارات</option>
+          <option value="different_from_previous">الترجمة مختلفة عن الجواز السابق</option>
+          <option value="client_authorization">من واقع تفويض العميل</option>
+        </select>
+
+        {/* Date Filter */}
+        <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 text-xs font-bold">
+          <Calendar className="w-3.5 h-3.5 text-slate-400 mr-1.5" />
+          {(
+            [
+              { id: "all", label: "كل التواريخ" },
+              { id: "today", label: "اليوم" },
+              { id: "yesterday", label: "أمس" },
+              { id: "range", label: "فترة" },
+            ] as const
+          ).map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              onClick={() => setDateMode(d.id)}
+              className={`px-2.5 py-1 rounded-lg cursor-pointer transition-colors ${
+                dateMode === d.id
+                  ? "bg-slate-900 text-white"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
+
+        {dateMode === "range" && (
+          <div className="flex items-center gap-1.5 text-xs font-bold">
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className="bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-mono"
+            />
+            <span className="text-slate-500">إلى</span>
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className="bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-mono"
+            />
+          </div>
+        )}
+
+        {/* Search Input */}
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="بحث بالاسم، رقم الفاتورة، الرقم القومي، أو الهاتف..."
+            className="w-full bg-white border border-slate-200 rounded-xl pr-9 pl-3 py-2 text-xs font-bold text-slate-800 placeholder:text-slate-400 focus:outline-hidden focus:border-indigo-500"
+          />
+        </div>
+      </div>
+
+      {/* Main Split Workspace */}
+      {filteredRecords.length === 0 ? (
+        <div className="bg-slate-50 border border-dashed border-slate-300 rounded-2xl py-16 px-6 text-center space-y-3">
+          <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-8 h-8" />
+          </div>
+          <h3 className="text-base font-black text-slate-900">
+            {statusFilter === "pending"
+              ? "ممتاز! لا يوجد عملاء بانتظار كتابة الترجمة حالياً"
+              : "لا توجد نتائج مطابقة لخيارات البحث الحالية"}
+          </h3>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            {statusFilter === "pending"
+              ? "جميع العملاء الذين اختاروا (الترجمة مختلفة عن الجواز السابق) أو (من واقع تفويض العميل) تم إدخال أسمائهم الإنجليزية بالفعل."
+              : "جرّب تغيير الفلتر أو البحث باسم آخر."}
+          </p>
+          {statusFilter === "pending" && stats.totalCompleted > 0 && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter("completed")}
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+            >
+              عرض العملاء الذين تمت ترجمتهم ({stats.totalCompleted})
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Right List: Customers Queue (5 cols) */}
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <span className="text-xs font-black text-slate-800">
+                قائمة العملاء ({filteredRecords.length})
+              </span>
+              <span className="text-[11px] font-bold text-slate-500">
+                اختر عميلاً للكتابة والحفظ
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-100 max-h-[620px] overflow-y-auto">
+              {filteredRecords.map((rec, idx) => {
+                const isSelected = activeRecord?.key === rec.key;
+                const isDiff = rec.englishNameOption === "different_from_previous";
+
+                return (
+                  <button
+                    key={rec.key}
+                    type="button"
+                    onClick={() => setSelectedKey(rec.key)}
+                    className={`w-full text-right p-3.5 transition-all cursor-pointer flex flex-col gap-1.5 ${
+                      isSelected
+                        ? "bg-indigo-50/90 border-r-4 border-indigo-600"
+                        : "hover:bg-slate-50 border-r-4 border-transparent"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-black text-slate-900 truncate">
+                          {idx + 1}. {rec.arabicName}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-slate-500 font-bold">
+                          <span className="font-mono text-slate-700">فاتورة #{rec.invoiceId}</span>
+                          {rec.invoiceDate && <span className="font-mono">{rec.invoiceDate}</span>}
+                          {rec.serviceNamesClean[0] && (
+                            <span className="truncate max-w-[160px] text-slate-600">
+                              • {rec.serviceNamesClean.join(" + ")}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {rec.isCompleted ? (
+                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-black">
+                          <Check className="w-3 h-3" />
+                          <span>تمت</span>
+                        </span>
+                      ) : (
+                        <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 text-rose-800 text-[10px] font-black">
+                          <Clock className="w-3 h-3" />
+                          <span>مطلوب</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span
+                        className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${
+                          isDiff
+                            ? "bg-amber-50 border-amber-200 text-amber-900"
+                            : "bg-indigo-50 border-indigo-200 text-indigo-900"
+                        }`}
+                      >
+                        {getOptionLabel(rec.englishNameOption)}
+                      </span>
+
+                      {rec.isCompleted && (
+                        <span
+                          dir="ltr"
+                          className="text-[11px] font-mono font-extrabold text-emerald-800 truncate max-w-[200px]"
+                        >
+                          {rec.englishName}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Left Pane: Active Customer Translation Editor (7 cols) */}
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4">
+            {activeRecord && (
+              <>
+                {/* Customer Metadata Header */}
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-bold text-slate-500">الاسم العربي للعميل</div>
+                      <h3 className="text-lg sm:text-xl font-black text-slate-950 mt-0.5">
+                        {activeRecord.arabicName}
+                      </h3>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-xs font-mono font-black flex items-center gap-1">
+                        <Hash className="w-3.5 h-3.5 text-amber-400" />
+                        <span>{activeRecord.invoiceId}</span>
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border ${
+                          activeRecord.englishNameOption === "different_from_previous"
+                            ? "bg-amber-100 border-amber-300 text-amber-950"
+                            : "bg-indigo-100 border-indigo-300 text-indigo-950"
+                        }`}
+                      >
+                        {getOptionLabel(activeRecord.englishNameOption)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Word-by-word Arabic segments for easy spelling check */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[11px] font-bold text-slate-500 ml-1">مقاطع الاسم ({activeArabicWords.length}):</span>
+                    {activeArabicWords.map((word, wIdx) => (
+                      <span
+                        key={`${word}-${wIdx}`}
+                        className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-extrabold text-slate-800"
+                      >
+                        <span className="text-[10px] font-mono text-slate-400 ml-1">{wIdx + 1}.</span>
+                        {word}
+                      </span>
+                    ))}
+                  </div>
+
+                  {/* Reference info row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-200/80 text-xs text-slate-700 font-bold">
+                    <div className="flex items-center gap-1.5">
+                      <CreditCard className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="font-mono">{activeRecord.nationalId || "—"}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Briefcase className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="truncate">{activeRecord.profession || "—"}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="font-mono" dir="ltr">{activeRecord.phone || "—"}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-bold">
+                    <span className="flex items-center gap-1">
+                      <User className="w-3.5 h-3.5" />
+                      <span>الموظف: {activeRecord.employeeName || "—"}</span>
+                    </span>
+                    <span>الخدمة: {activeRecord.serviceNamesClean.join(" + ")}</span>
+                    <span className="font-mono">{activeRecord.invoiceDate}</span>
+                  </div>
+                </div>
+
+                {/* Dictionary Auto-Suggestion Box */}
+                {activeDictBreakdown && (
+                  <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-[11px] font-extrabold text-blue-900 flex items-center gap-1.5">
+                        <BookOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <span>اقتراح القاموس المعتمد (للمساعدة في الكتابة):</span>
+                      </div>
+                      <div dir="ltr" className="text-sm font-mono font-black text-blue-950 text-left break-words">
+                        {activeDictBreakdown.assembledEnglish || "— لا توجد ترجمة مسجلة بالقاموس —"}
+                      </div>
+                    </div>
+
+                    {activeDictBreakdown.assembledEnglish && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftEnglish(activeDictBreakdown.assembledEnglish.toUpperCase());
+                          inputRef.current?.focus();
+                        }}
+                        className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>نسخ من القاموس للتعديل</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Main English Name Input */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-sm font-black text-slate-900">
+                      اكتب الترجمة الإنجليزية المتفق عليها مع العميل:
+                    </label>
+                    <span
+                      className={`text-xs font-bold px-2.5 py-0.5 rounded-lg border ${
+                        draftEnglishWords.length === 0
+                          ? "bg-slate-100 border-slate-200 text-slate-600"
+                          : draftEnglishWords.length === activeArabicWords.length
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                            : "bg-amber-50 border-amber-300 text-amber-900"
+                      }`}
+                    >
+                      عدد المقاطع: {draftEnglishWords.length} إنجليزي / {activeArabicWords.length} عربي
+                    </span>
+                  </div>
+
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    dir="ltr"
+                    value={draftEnglish}
+                    onChange={(e) => {
+                      setDraftEnglish(e.target.value.toUpperCase());
+                      if (feedback) setFeedback(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSaveTranslation(true);
+                      }
+                    }}
+                    placeholder="MOHAMED AHMED MAHMOUD ALI"
+                    className={`w-full bg-white border-2 rounded-2xl px-4 py-3.5 text-lg sm:text-xl font-mono font-black tracking-wider text-slate-950 placeholder:text-slate-300 focus:outline-hidden transition-all ${
+                      hasArabicInDraft
+                        ? "border-amber-500 bg-amber-50/40 ring-4 ring-amber-100"
+                        : "border-slate-300 focus:border-indigo-600 focus:ring-4 focus:ring-indigo-100"
+                    }`}
+                  />
+
+                  {hasArabicInDraft && (
+                    <div className="bg-amber-100 border border-amber-300 text-amber-950 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>تم رصد حروف عربية! حوّل لوحة المفاتيح إلى الإنجليزية (Alt + Shift).</span>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-slate-500 font-semibold">
+                    سيتم حفظ هذا الاسم على فاتورة العميل ليظهر فوراً في ورقة طباعة بيانات الجوازات (A5) دون تعديل القاموس العام.
+                  </p>
+                </div>
+
+                {/* Live A5 Sheet English Row Preview */}
+                <div className="border-2 border-slate-900 rounded-xl p-3 bg-slate-50/50 space-y-1">
+                  <div className="text-[11px] font-black text-slate-700 flex items-center justify-between gap-2">
+                    <span>
+                      معاينة سطر الاسم الإنجليزي في ورقة الجوازات (A5):{" "}
+                      <span className="text-black">({getOptionLabel(activeRecord.englishNameOption)})</span>
+                    </span>
+                    <span className="text-[10px] font-bold text-slate-500">معاينة حية</span>
+                  </div>
+                  <div
+                    dir="ltr"
+                    className="border-2 border-black bg-white rounded-lg px-3 py-2 text-base sm:text-lg font-mono font-black uppercase tracking-wider text-black text-left break-words min-h-[42px] flex items-center"
+                  >
+                    {draftEnglish.trim() || (
+                      <span dir="rtl" className="font-cairo font-bold text-xs text-slate-400 ml-auto">
+                        سيظهر الاسم الإنجليزي هنا فور كتابته...
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Feedback Notice */}
+                {feedback && (
+                  <div
+                    className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                      feedback.type === "success"
+                        ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+                        : "bg-rose-50 border-rose-300 text-rose-900"
+                    }`}
+                  >
+                    {feedback.type === "success" ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    )}
+                    <span>{feedback.text}</span>
+                  </div>
+                )}
+
+                {/* Action Buttons */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={saving || !draftEnglish.trim() || hasArabicInDraft}
+                      onClick={() => void handleSaveTranslation(true)}
+                      className="px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-md disabled:opacity-50 cursor-pointer transition-all"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>{saving ? "جاري الحفظ..." : "حفظ والانتقال للعميل التالي"}</span>
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={saving || !draftEnglish.trim() || hasArabicInDraft}
+                      onClick={() => void handleSaveTranslation(false)}
+                      className="px-4 py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>حفظ فقط</span>
+                    </button>
+                  </div>
+
+                  <span className="text-[11px] text-slate-400 font-bold">
+                    اختصار سريع: اضغط <kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-300 rounded font-mono text-slate-700">Enter</kbd> للحفظ والانتقال للتالي
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -5,8 +5,8 @@ import { PotentialCustomer, DictionaryItem, DEFAULT_APPLICANT_CAPACITIES } from 
 import { breakdownArabicName } from "../lib/dictionary";
 import { extractBirthDateFromNationalId, normalizeDigits } from "../lib/fastCustomerParser";
 
-// Client-side image optimizer: keeps crisp ~1500px high-quality JPEG so small Arabic digits and two-line names remain sharp for OCR
-async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1500, quality = 0.9): Promise<string> {
+// Client-side image optimizer: keeps crisp ~1800px high-quality JPEG with gentle contrast boost so fine Arabic dots and digits stay sharp for OCR
+async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1800, quality = 0.93): Promise<string> {
   return new Promise((resolve) => {
     const processImg = (img: HTMLImageElement) => {
       try {
@@ -27,6 +27,9 @@ async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1
         if (!ctx) {
           resolve(typeof fileOrBase64 === "string" ? fileOrBase64 : "");
           return;
+        }
+        if ("filter" in ctx) {
+          ctx.filter = "contrast(1.06)";
         }
         ctx.drawImage(img, 0, 0, width, height);
         resolve(canvas.toDataURL("image/jpeg", quality));
@@ -124,6 +127,7 @@ export default function DocumentScannerModal({
   // Scanned Images previews (Front + Back captured BEFORE showing verify form)
   const [frontImage, setFrontImage] = useState<string | null>(null);
   const [backImage, setBackImage] = useState<string | null>(null);
+  const [zoomedPreview, setZoomedPreview] = useState<{ src: string; label: string } | null>(null);
 
   // Speculative background OCR promise for front side (runs silently while user flips card to back!)
   const frontScanIdRef = useRef<number>(0);
@@ -225,8 +229,8 @@ export default function DocumentScannerModal({
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const rawData = canvas.toDataURL("image/jpeg", 0.94);
-    return await optimizeImageForOcr(rawData, 1500, 0.9);
+    const rawData = canvas.toDataURL("image/jpeg", 0.95);
+    return await optimizeImageForOcr(rawData, 1800, 0.93);
   };
 
   // Auto-translate Arabic Name using Dictionary
@@ -306,20 +310,30 @@ export default function DocumentScannerModal({
         ...(backRes?.extracted?.profession ? { profession: backRes.extracted.profession } : {}),
       };
 
+      // Reset stale OCR values before applying fresh extraction results
       if (ext.arabicName) {
         setArabicName(ext.arabicName);
         autoTranslateName(ext.arabicName);
+      } else if (providerOverride) {
+        setArabicName("");
+        setEnglishName("");
       }
       if (ext.nationalId) {
         setNationalId(ext.nationalId);
+      } else if (providerOverride) {
+        setNationalId("");
       }
       if (ext.birthDate) {
         setBirthDate(ext.birthDate);
       } else if (ext.nationalId && ext.nationalId.length === 14) {
         const bd = extractBirthDateFromNationalId(ext.nationalId);
         if (bd) setBirthDate(bd);
+      } else if (providerOverride) {
+        setBirthDate("");
       }
-      if (ext.profession) {
+      if (backBase64) {
+        setProfession(ext.profession || "");
+      } else if (ext.profession) {
         setProfession(ext.profession);
       }
 
@@ -328,7 +342,9 @@ export default function DocumentScannerModal({
     } catch (err: any) {
       console.error(err);
       setErrorNotice(err.message || "حدث خطأ أثناء قراءة البطاقة.");
-      setIdStep("back");
+      if (idStep !== "verify") {
+        setIdStep("back");
+      }
     } finally {
       setIsScanning(false);
     }
@@ -369,7 +385,7 @@ export default function DocumentScannerModal({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const optimizedBase64 = await optimizeImageForOcr(file, 1500, 0.9);
+      const optimizedBase64 = await optimizeImageForOcr(file, 1800, 0.93);
       if (optimizedBase64) {
         await handleImageReceived(optimizedBase64);
       }
@@ -391,7 +407,7 @@ export default function DocumentScannerModal({
           const blob = items[i].getAsFile();
           if (blob) {
             e.preventDefault();
-            const optimized = await optimizeImageForOcr(blob, 1500, 0.9);
+            const optimized = await optimizeImageForOcr(blob, 1800, 0.93);
             if (optimized) {
               await handleImageReceived(optimized);
             }
@@ -427,6 +443,7 @@ export default function DocumentScannerModal({
     setIdStep("front");
     setFrontImage(null);
     setBackImage(null);
+    setZoomedPreview(null);
     setArabicName("");
     setEnglishName("");
     setNationalId("");
@@ -876,17 +893,38 @@ export default function DocumentScannerModal({
                 <div className="flex items-center gap-2 font-bold">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                   <span>
-                    تم استخراج بيانات البطاقة بنجاح{lastUsedProvider ? ` عبر ${lastUsedProvider === "gemini" ? "Gemini" : "OpenAI"}` : ""}! يمكنك مراجعتها وتعديلها أدناه.
+                    تم استخراج بيانات البطاقة بنجاح{lastUsedProvider ? ` عبر ${lastUsedProvider === "gemini" ? "Gemini" : "OpenAI"}` : ""}! يمكنك مراجعتها ومقارنتها مع صور البطاقة أدناه.
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className="text-slate-600 hover:text-slate-900 flex items-center gap-1 font-bold text-[11px] cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>إعادة التصوير</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {frontImage && (
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => {
+                        const altProvider: "openai" | "gemini" =
+                          (lastUsedProvider || ocrProvider) === "gemini" ? "openai" : "gemini";
+                        handleSelectOcrProvider(altProvider);
+                        runBatchOcr(frontImage, backImage, altProvider);
+                      }}
+                      className="px-2.5 py-1 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 rounded-lg flex items-center gap-1 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? "animate-spin" : ""}`} />
+                      <span>
+                        إعادة القراءة عبر {(lastUsedProvider || ocrProvider) === "gemini" ? "OpenAI" : "Gemini"}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={handleReset}
+                    className="text-slate-600 hover:text-slate-900 flex items-center gap-1 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>إعادة التصوير</span>
+                  </button>
+                </div>
               </div>
 
               {/* Form Fields Grid */}
@@ -963,7 +1001,7 @@ export default function DocumentScannerModal({
                   </label>
                   <input
                     type="text"
-                    maxLength={32}
+                    maxLength={90}
                     value={profession}
                     onChange={(e) => setProfession(e.target.value)}
                     placeholder="المهنة (مثال: محاسب، طالب، ربة منزل...)"
@@ -1002,21 +1040,59 @@ export default function DocumentScannerModal({
                 </div>
               </div>
 
-              {/* Scanned images preview strip */}
-              <div className="flex items-center gap-3 pt-1">
-                {frontImage && (
-                  <div className="relative border border-slate-200 rounded-xl p-1 bg-slate-50">
-                    <img src={frontImage} alt="وجه البطاقة" className="w-20 h-13 object-cover rounded-lg" />
-                    <span className="text-[9px] font-bold text-slate-500 block text-center mt-0.5">وجه البطاقة</span>
+              {/* Scanned images preview strip (click to zoom for easy verification) */}
+              {(frontImage || backImage) && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {frontImage && (
+                      <button
+                        type="button"
+                        onClick={() => setZoomedPreview({ src: frontImage, label: "وجه البطاقة" })}
+                        className="group relative border border-slate-200 hover:border-indigo-400 rounded-xl p-1.5 bg-slate-50 transition-all cursor-pointer text-center"
+                        title="اضغط لتكبير صورة وجه البطاقة والمراجعة"
+                      >
+                        <img src={frontImage} alt="وجه البطاقة" className="w-32 h-20 object-cover rounded-lg" />
+                        <span className="text-[10px] font-bold text-slate-600 group-hover:text-indigo-700 block mt-1">
+                          وجه البطاقة (اضغط للتكبير)
+                        </span>
+                      </button>
+                    )}
+                    {backImage && (
+                      <button
+                        type="button"
+                        onClick={() => setZoomedPreview({ src: backImage, label: "ظهر البطاقة" })}
+                        className="group relative border border-slate-200 hover:border-indigo-400 rounded-xl p-1.5 bg-slate-50 transition-all cursor-pointer text-center"
+                        title="اضغط لتكبير صورة ظهر البطاقة والمراجعة"
+                      >
+                        <img src={backImage} alt="ظهر البطاقة" className="w-32 h-20 object-cover rounded-lg" />
+                        <span className="text-[10px] font-bold text-slate-600 group-hover:text-indigo-700 block mt-1">
+                          ظهر البطاقة (اضغط للتكبير)
+                        </span>
+                      </button>
+                    )}
                   </div>
-                )}
-                {backImage && (
-                  <div className="relative border border-slate-200 rounded-xl p-1 bg-slate-50">
-                    <img src={backImage} alt="ظهر البطاقة" className="w-20 h-13 object-cover rounded-lg" />
-                    <span className="text-[9px] font-bold text-slate-500 block text-center mt-0.5">ظهر البطاقة</span>
-                  </div>
-                )}
-              </div>
+
+                  {zoomedPreview && (
+                    <div className="border border-indigo-200 bg-slate-900 rounded-2xl p-3 space-y-2">
+                      <div className="flex items-center justify-between text-xs text-white font-bold">
+                        <span>معاينة مكبّرة: {zoomedPreview.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => setZoomedPreview(null)}
+                          className="px-2.5 py-1 bg-white/15 hover:bg-white/25 rounded-lg text-[11px] cursor-pointer"
+                        >
+                          إغلاق التكبير
+                        </button>
+                      </div>
+                      <img
+                        src={zoomedPreview.src}
+                        alt={zoomedPreview.label}
+                        className="w-full max-h-[380px] object-contain rounded-xl bg-black"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

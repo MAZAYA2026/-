@@ -605,12 +605,12 @@ export default function AmanReport({
       setHasUnsavedChanges(false);
 
       if (!isSilent && processed.length > 0) {
-        setSaveStatus(`تم تحميل ${processed.length} عميل من ورقة كشف أمان المخصصة بنجاح 📊📥`);
+        setSaveStatus(`تم تحميل ${processed.length} عميل من ورقة كشف حركة مواطنين المخصصة بنجاح 📊📥`);
         setTimeout(() => setSaveStatus(null), 3500);
       }
     } catch (err: any) {
       console.warn("Load dedicated Aman sheet error:", err.message);
-      setSheetFetchError(err.message || "تعذر جلب بيانات كشف أمان");
+      setSheetFetchError(err.message || "تعذر جلب بيانات كشف حركة مواطنين");
     } finally {
       setIsLoadingSheets(false);
     }
@@ -757,10 +757,10 @@ export default function AmanReport({
       }
 
       setHasUnsavedChanges(false);
-      showSaveNotice(`تم حفظ وتحديث كشف أمان وقائمة الأسماء المرحلة في ورقة الشيت بنجاح (${activeRowsToRecord.length} عميل) 💾✅`);
+      showSaveNotice(`تم حفظ وتحديث كشف حركة مواطنين وقائمة الأسماء المرحلة في ورقة الشيت بنجاح (${activeRowsToRecord.length} عميل) 💾✅`);
     } catch (err: any) {
       console.error("Save aman sheet failed:", err);
-      showSaveNotice(`خطأ أثناء حفظ كشف أمان: ${err.message} ⚠️`);
+      showSaveNotice(`خطأ أثناء حفظ كشف حركة مواطنين: ${err.message} ⚠️`);
     } finally {
       setIsSaving(false);
     }
@@ -920,7 +920,7 @@ export default function AmanReport({
 
       setHasUnsavedChanges(false);
       showSaveNotice(
-        `تم تحديث كشف أمان مباشرة من بيانات الفواتير بنجاح! 🔄 (${updatedCount} اسم تم تحديث بياناتهم${newCount > 0 ? `، و ${newCount} اسم جديد أُضيف للكشف` : ""})`
+        `تم تحديث كشف حركة مواطنين مباشرة من بيانات الفواتير بنجاح! 🔄 (${updatedCount} اسم تم تحديث بياناتهم${newCount > 0 ? `، و ${newCount} اسم جديد أُضيف للكشف` : ""})`
       );
     } catch (err: any) {
       console.error("Refresh Aman from invoices failed:", err);
@@ -944,7 +944,7 @@ export default function AmanReport({
       },
     ]);
     setHasUnsavedChanges(true);
-    showSaveNotice("تمت إضافة سطر جديد للكشف. اكتب البيانات ثم اضغط 'حفظ التغييرات في كشف أمان' 💾");
+    showSaveNotice("تمت إضافة سطر جديد للكشف. اكتب البيانات ثم اضغط 'حفظ التغييرات في كشف حركة مواطنين' 💾");
   };
 
   // User explicit requirement:
@@ -993,7 +993,7 @@ export default function AmanReport({
     // User explicit requirement:
     // "فى كشف امان عايز لما اعمل قص وترحيل او استرجاع لاتقم بالتحديث اللحظى انما اظهر زرار حفظ التغيرات فى كشف زى بالظبط لما بضيف اسم او امسح اسم فى نهاية التعديلات اضغط باليد على زرار حفظ التغيرات فى كشف امان"
     setHasUnsavedChanges(true);
-    showSaveNotice(`تم قص (${cutName}) ونقله للمؤجلين مؤقتاً ✂️. اضغط "حفظ التغييرات في كشف أمان 💾" بعد الانتهاء لتثبيت الكشف والشيت.`);
+    showSaveNotice(`تم قص (${cutName}) ونقله للمؤجلين مؤقتاً ✂️. اضغط "حفظ التغييرات في كشف حركة مواطنين 💾" بعد الانتهاء لتثبيت الكشف والشيت.`);
   };
 
   // User explicit requirement:
@@ -1057,7 +1057,7 @@ export default function AmanReport({
     // User explicit requirement:
     // "فى كشف امان عايز لما اعمل قص وترحيل او استرجاع لاتقم بالتحديث اللحظى انما اظهر زرار حفظ التغيرات فى كشف زى بالظبط لما بضيف اسم او امسح اسم فى نهاية التعديلات اضغط باليد على زرار حفظ التغيرات فى كشف امان"
     setHasUnsavedChanges(true);
-    showSaveNotice(`تم استرجاع وإدراج (${item.arabicName}) في كشف أمان مؤقتاً 📥. اضغط "حفظ التغييرات في كشف أمان 💾" بعد الانتهاء لتثبيت الكشف والشيت.`);
+    showSaveNotice(`تم استرجاع وإدراج (${item.arabicName}) في كشف حركة مواطنين مؤقتاً 📥. اضغط "حفظ التغييرات في كشف حركة مواطنين 💾" بعد الانتهاء لتثبيت الكشف والشيت.`);
   };
 
   const handleDeletePostponedItem = async (id: string, name: string) => {
@@ -1097,7 +1097,7 @@ export default function AmanReport({
       return;
     }
     let csvContent = "\ufeff";
-    csvContent += "قسم جوازات طنطا - قائمة الأسماء المرحلة مؤقتاً من كشف أمان\r\n";
+    csvContent += "قسم جوازات طنطا - قائمة الأسماء المرحلة مؤقتاً من كشف حركة مواطنين\r\n";
     csvContent += `تاريخ التصدير: ${new Date().toLocaleDateString("ar-EG")}\r\n\r\n`;
     csvContent += "م,الاسم,تاريخ الميلاد,الملاحظات,تاريخ الكشف الأصلي,وقت الترحيل,رقم الفاتورة,الحالة,مسلسل الاستمارة\r\n";
 
@@ -1109,7 +1109,7 @@ export default function AmanReport({
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.setAttribute("href", url);
-    link.setAttribute("download", `الأسماء_المرحلة_أمان_${todayStr}.csv`);
+    link.setAttribute("download", `الأسماء_المرحلة_حركة_مواطنين_${todayStr}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1570,10 +1570,10 @@ export default function AmanReport({
             <div className="space-y-1.5">
               <h3 className="text-xl font-black text-slate-950">
                 {isSaving
-                  ? "جاري حفظ التغييرات في كشف أمان..."
+                  ? "جاري حفظ التغييرات في كشف حركة مواطنين..."
                   : isRefreshingFromInvoices
-                    ? "جاري تحديث بيانات كشف أمان من الفواتير..."
-                    : "جاري جلب وتحميل بيانات كشف أمان..."}
+                    ? "جاري تحديث بيانات كشف حركة مواطنين من الفواتير..."
+                    : "جاري جلب وتحميل بيانات كشف حركة مواطنين..."}
               </h3>
               <p className="text-sm font-bold text-slate-700 leading-relaxed">
                 {isSaving
@@ -1675,7 +1675,7 @@ export default function AmanReport({
                   </span>
                 </div>
                 <p className="text-sm sm:text-base font-extrabold text-amber-950 mt-2 leading-relaxed">
-                  تم إدخال حروف باللغة <span className="underline decoration-2 decoration-red-700 font-black">الإنجليزية</span> في خانة الاسم العربي (الأسطر: {englishRowsIndices.join("، ")}) بكشف أمان!
+                  تم إدخال حروف باللغة <span className="underline decoration-2 decoration-red-700 font-black">الإنجليزية</span> في خانة الاسم العربي (الأسطر: {englishRowsIndices.join("، ")}) بكشف حركة مواطنين!
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2.5 bg-amber-600/35 p-3 rounded-2xl border border-amber-600/50">
                   <span className="text-xs sm:text-sm font-black text-slate-950">
@@ -1786,10 +1786,10 @@ export default function AmanReport({
                   ? "bg-emerald-600 hover:bg-emerald-700 text-white ring-2 ring-emerald-400 shadow-md animate-pulse"
                   : "bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300"
               }`}
-              title="حفظ وتثبيت كافة التعديلات في ورقة كشف أمان وشيت الإكسيل"
+              title="حفظ وتثبيت كافة التعديلات في ورقة كشف حركة مواطنين وشيت الإكسيل"
             >
               <Save className={`w-4 h-4 ${isSaving ? "animate-spin text-emerald-300" : ""}`} />
-              <span>{isSaving ? "جاري الحفظ..." : "حفظ التغييرات في كشف أمان 💾"}</span>
+              <span>{isSaving ? "جاري الحفظ..." : "حفظ التغييرات في كشف حركة مواطنين 💾"}</span>
               {hasUnsavedChanges && (
                 <span className="bg-amber-300 text-amber-950 px-1.5 py-0.5 rounded-full text-[10px] font-black">
                   تعديلات غير محفوظة
@@ -1844,10 +1844,10 @@ export default function AmanReport({
               disabled={isLoadingSheets}
               onClick={() => loadDataFromDedicatedSheet(false)}
               className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-              title="إعادة تحميل البيانات مباشرة من ورقة كشف أمان"
+              title="إعادة تحميل البيانات مباشرة من ورقة كشف حركة مواطنين"
             >
               <RefreshCw className={`w-4 h-4 ${isLoadingSheets ? "animate-spin text-blue-600" : ""}`} />
-              {isLoadingSheets ? "جاري الجلب من شيت..." : "تحديث من شيت أمان 🔄"}
+              {isLoadingSheets ? "جاري الجلب من شيت..." : "تحديث من شيت الكشف 🔄"}
             </button>
 
             {/* User requirement: زر تحديث من الفواتير نفسها علشان يعمل تحديث لو حصل تغيير بالفاتورة */}
@@ -1856,7 +1856,7 @@ export default function AmanReport({
               disabled={isRefreshingFromInvoices}
               onClick={handleRefreshFromInvoices}
               className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs disabled:opacity-50"
-              title="تحديث كشف أمان مباشرة من أحدث بيانات الفواتير المسجلة ليعكس أي تعديل في الاسم أو تاريخ الميلاد أو الخدمة أو الغرامات"
+              title="تحديث كشف حركة مواطنين مباشرة من أحدث بيانات الفواتير المسجلة ليعكس أي تعديل في الاسم أو تاريخ الميلاد أو الخدمة أو الغرامات"
             >
               <RefreshCw className={`w-4 h-4 ${isRefreshingFromInvoices ? "animate-spin text-indigo-600" : "text-indigo-600"}`} />
               <span>{isRefreshingFromInvoices ? "جاري التحديث من الفواتير..." : "تحديث من الفواتير 🔄"}</span>
@@ -1882,7 +1882,7 @@ export default function AmanReport({
                   setSelectedPrintDateHeader(e.target.value.replace(/-/g, "/"));
                 }}
                 className="bg-transparent border-0 p-0 text-xs font-mono font-bold text-blue-900 focus:outline-none cursor-pointer"
-                title="تحديد التاريخ المراد ظهوره في أعلى كشف أمان المطبوع"
+                title="تحديد التاريخ المراد ظهوره في أعلى كشف حركة مواطنين المطبوع"
               />
             </div>
 
@@ -1902,9 +1902,9 @@ export default function AmanReport({
         {/* Tip & hint note */}
         <div className="bg-blue-50/70 border border-blue-100 rounded-xl px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-blue-900">
           <div className="flex items-center gap-2">
-            <span className="font-bold">💡 الحفظ والتعديل في كشف أمان:</span>
+            <span className="font-bold">💡 الحفظ والتعديل في كشف حركة مواطنين:</span>
             <span>
-              يتم استدعاء وحفظ بيانات كشف أمان من الورقة المخصصة لشيت أمان، ويمكنك التعديل والقص والإدراج بحرية ثم الضغط على زر &quot;حفظ التغييرات في كشف أمان&quot; 💾 لحفظ التعديلات في الإكسيل.
+              يتم استدعاء وحفظ بيانات كشف حركة مواطنين من الورقة المخصصة للشيت، ويمكنك التعديل والقص والإدراج بحرية ثم الضغط على زر &quot;حفظ التغييرات في كشف حركة مواطنين&quot; 💾 لحفظ التعديلات في الإكسيل.
             </span>
           </div>
           <span className="font-mono font-bold shrink-0 bg-blue-100 text-blue-800 px-2 py-0.5 rounded-md text-[11px]">
@@ -2400,7 +2400,7 @@ export default function AmanReport({
                 </span>
                 <div>
                   <h3 className="font-black text-base sm:text-lg">
-                    قائمة الأسماء المرحلة مؤقتاً من كشف أمان
+                    قائمة الأسماء المرحلة مؤقتاً من كشف حركة مواطنين
                   </h3>
                   <p className="text-xs text-amber-100 font-normal">
                     {targetInsertRowIndex !== null 
@@ -2610,8 +2610,8 @@ export default function AmanReport({
                   <Printer className="w-5 h-5 text-white" />
                 </span>
                 <div>
-                  <h3 className="font-black text-base sm:text-lg">تاريخ الطباعة لكشف أمان</h3>
-                  <p className="text-xs text-slate-300">حدد التاريخ المراد ظهوره أعلى كشف أمان المطبوع</p>
+                  <h3 className="font-black text-base sm:text-lg">تاريخ الطباعة لكشف حركة مواطنين</h3>
+                  <p className="text-xs text-slate-300">حدد التاريخ المراد ظهوره أعلى كشف حركة مواطنين المطبوع</p>
                 </div>
               </div>
               <button
@@ -2626,7 +2626,7 @@ export default function AmanReport({
             {/* Modal Body */}
             <div className="p-5 space-y-4">
               <p className="text-xs font-bold text-slate-700">
-                حدد التاريخ الذي ترغب في ظهوره أعلى كشف أمان قبل إتمام الطباعة:
+                حدد التاريخ الذي ترغب في ظهوره أعلى كشف حركة مواطنين قبل إتمام الطباعة:
               </p>
 
               <div className="space-y-2.5">

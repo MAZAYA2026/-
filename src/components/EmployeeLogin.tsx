@@ -471,7 +471,7 @@ export default function EmployeeLogin({ employees, activeEmployee, onLogin, onAd
 
                     <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
                       <input type="checkbox" checked={canViewAmanReport} onChange={(e) => setCanViewAmanReport(e.target.checked)} className="rounded text-blue-500 focus:ring-0 bg-slate-900 border-slate-700 w-4 h-4" />
-                      <span>عرض وطباعة كشف أمان للخدمات الجماهيرية (#)</span>
+                      <span>عرض وطباعة كشف حركة مواطنين</span>
                     </label>
                   </div>
                 )}
@@ -507,7 +507,7 @@ export default function EmployeeLogin({ employees, activeEmployee, onLogin, onAd
                   <span className="font-bold text-sm">نظام صلاحيات مزايا الجوازات</span>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  يضمن هذا النظام الفصل والتحقق من صلاحية مدخلات كل موظف. يمتلك المدير <span className="text-amber-300">SHERIF</span> صلاحيات كاملة لمتابعة الخزائن وتصدير كشوفات أمان لشرطة الجوازات والتحكم في إعدادات الخدمات العامة.
+                  يضمن هذا النظام الفصل والتحقق من صلاحية مدخلات كل موظف. يمتلك المدير <span className="text-amber-300">SHERIF</span> صلاحيات كاملة لمتابعة الخزائن وتصدير كشف حركة مواطنين لشرطة الجوازات والتحكم في إعدادات الخدمات العامة.
                 </p>
                 <div className="space-y-2 pt-1 text-[11px] text-slate-500 leading-tight">
                   <div className="flex justify-between border-b border-slate-700/40 pb-1.5">

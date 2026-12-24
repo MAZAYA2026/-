@@ -483,7 +483,7 @@ export async function syncAmanReportToGoogleSheets(payload: {
   });
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(errData.error || "فشل تسجيل كشف أمان في جوجل شيت");
+    throw new Error(errData.error || "فشل تسجيل كشف حركة مواطنين في جوجل شيت");
   }
   return response.json();
 }
@@ -513,7 +513,7 @@ export async function fetchAmanReportFromGoogleSheets(params?: {
   });
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(errData.error || "فشل جلب بيانات كشف أمان من جوجل شيت");
+    throw new Error(errData.error || "فشل جلب بيانات كشف حركة مواطنين من جوجل شيت");
   }
   return response.json();
 }
@@ -521,7 +521,7 @@ export async function fetchAmanReportFromGoogleSheets(params?: {
 export async function fetchLocalAmanReport(): Promise<any[]> {
   const response = await fetch("/api/db/aman");
   if (!response.ok) {
-    throw new Error("فشل جلب بيانات كشف أمان من الخادم");
+    throw new Error("فشل جلب بيانات كشف حركة مواطنين من الخادم");
   }
   const result = await response.json();
   return result.rows || [];
@@ -539,7 +539,7 @@ export async function saveLocalAmanReport(
   });
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(errData.error || "فشل حفظ بيانات كشف أمان");
+    throw new Error(errData.error || "فشل حفظ بيانات كشف حركة مواطنين");
   }
   return response.json();
 }
@@ -645,7 +645,7 @@ export async function insertPostponedAmanRow(params: {
   });
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(errData.error || "فشل إدراج الاسم في كشف أمان");
+    throw new Error(errData.error || "فشل إدراج الاسم في كشف حركة مواطنين");
   }
   return response.json();
 }

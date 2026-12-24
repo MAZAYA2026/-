@@ -25,8 +25,9 @@ export interface GovernmentFine {
 
 export interface CustomerInput {
   arabicName: string; // الاسم العربي (Mandatory)
-  englishName: string; // الاسم الإنجليزي (Optional, mandatory if service starts with # or ##)
-  englishNameOption: "dictionary" | "previous" | "gemini" | "different_from_previous" | "client_authorization"; // Translation choice (dictionary, previous passport, different from previous, or client authorization)
+  englishName: string; // الاسم الإنجليزي (أو اختيار الترجمة المسجل على الفاتورة)
+  englishNameOption?: "" | "dictionary" | "previous" | "gemini" | "different_from_previous" | "client_authorization"; // خيار الترجمة الإلزامي لخدمات الجوازات (# / ##)
+  translationCompleted?: boolean; // هل تم إدخال وحفظ الترجمة الإنجليزية المطلوبة في قسم ترجمة أسماء الجوازات
   nationalId: string; // الرقم القومى (Visible/mandatory if service starts with # or ##)
   birthDate: string; // تاريخ الميلاد (Automatically calculated from National ID)
   phone: string; // رقم الهاتف (Mandatory, validates as Egyptian (11 digits starting with 01) or general)

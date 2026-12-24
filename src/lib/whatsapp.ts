@@ -44,8 +44,23 @@ export function buildCustomersAndServicesWhatsAppBlock(
       : "1. ";
     custLines.push(`👤 *${custNumbering}${cust.arabicName}*`);
 
-    if (cust.englishName && cust.englishName.trim() && cust.englishName !== "N/A" && cust.englishName !== "نفس ترجمة الجواز السابق") {
-      custLines.push(`🔤 EN: ${cust.englishName.trim().toUpperCase()}`);
+    const resolvedEnChoice =
+      cust.englishName && cust.englishName.trim() && cust.englishName.trim() !== "N/A"
+        ? cust.englishName.trim()
+        : cust.englishNameOption === "previous"
+          ? "نفس ترجمة الجواز السابق"
+          : cust.englishNameOption === "different_from_previous"
+            ? "الترجمة مختلفة عن الجواز السابق"
+            : cust.englishNameOption === "client_authorization"
+              ? "من واقع تفويض العميل"
+              : "";
+    if (resolvedEnChoice) {
+      const isArabicChoice = /[\u0600-\u06FF]/.test(resolvedEnChoice);
+      custLines.push(
+        isArabicChoice
+          ? `🔤 الترجمة: ${resolvedEnChoice}`
+          : `🔤 EN: ${resolvedEnChoice.toUpperCase()}`
+      );
     }
     if (cust.nationalId) {
       const bDate = cust.birthDate ? ` | مواليد: ${cust.birthDate}` : "";
@@ -776,8 +791,18 @@ export function generateWhatsAppWelcomeMessage(
     : (inv.customers[0]?.arabicName || "");
 
   const englishNames = inv.customers
-    .filter(c => c.englishName && c.englishName.trim())
-    .map((c, i) => `${i + 1}. ${c.englishName.toUpperCase()}`)
+    .map((c) => {
+      if (c.englishName && c.englishName.trim() && c.englishName.trim() !== "N/A") {
+        const val = c.englishName.trim();
+        return /[\u0600-\u06FF]/.test(val) ? val : val.toUpperCase();
+      }
+      if (c.englishNameOption === "previous") return "نفس ترجمة الجواز السابق";
+      if (c.englishNameOption === "different_from_previous") return "الترجمة مختلفة عن الجواز السابق";
+      if (c.englishNameOption === "client_authorization") return "من واقع تفويض العميل";
+      return "";
+    })
+    .filter(Boolean)
+    .map((val, i) => `${i + 1}. ${val}`)
     .join(" | ");
   const nationalIds = inv.customers
     .filter(c => c.nationalId && c.nationalId.trim())
@@ -1157,8 +1182,22 @@ export function buildCompactTransactionDetailsForTemplate(
       detailsParts.push(servicesLine);
     }
 
-    if (cust.englishName && cust.englishName.trim()) {
-      detailsParts.push(`EN: ${cust.englishName.trim()}`);
+    const compactEnChoice =
+      cust.englishName && cust.englishName.trim() && cust.englishName.trim() !== "N/A"
+        ? cust.englishName.trim()
+        : cust.englishNameOption === "previous"
+          ? "نفس ترجمة الجواز السابق"
+          : cust.englishNameOption === "different_from_previous"
+            ? "الترجمة مختلفة عن الجواز السابق"
+            : cust.englishNameOption === "client_authorization"
+              ? "من واقع تفويض العميل"
+              : "";
+    if (compactEnChoice) {
+      detailsParts.push(
+        /[\u0600-\u06FF]/.test(compactEnChoice)
+          ? `الترجمة: ${compactEnChoice}`
+          : `EN: ${compactEnChoice}`
+      );
     }
     if (cust.profession && cust.profession.trim()) {
       detailsParts.push(`المهنة: ${cust.profession.trim()}`);
@@ -1237,7 +1276,17 @@ export function buildInvoiceTemplateVariables(
   const isMultiCustomer = (inv.customers || []).length > 1;
 
   (inv.customers || []).forEach((cust, cIdx) => {
-    if (cust.englishName?.trim()) englishNames.push(cust.englishName.trim());
+    const resolvedTemplateEn =
+      cust.englishName?.trim() && cust.englishName.trim() !== "N/A"
+        ? cust.englishName.trim()
+        : cust.englishNameOption === "previous"
+          ? "نفس ترجمة الجواز السابق"
+          : cust.englishNameOption === "different_from_previous"
+            ? "الترجمة مختلفة عن الجواز السابق"
+            : cust.englishNameOption === "client_authorization"
+              ? "من واقع تفويض العميل"
+              : "";
+    if (resolvedTemplateEn) englishNames.push(resolvedTemplateEn);
     if (cust.profession?.trim()) professions.push(cust.profession.trim());
     if (cust.applicantCapacity?.trim()) capacities.push(cust.applicantCapacity.trim());
     if (cust.nationalId?.trim()) nationalIds.push(cust.nationalId.trim());

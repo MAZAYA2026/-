@@ -393,7 +393,7 @@ export default function EmployeeManager({
             <span>إدارة حسابات الموظفين والأسماء وتعديل الصلاحيات والأرقام السرية:</span>
           </h3>
           <p className="text-xs text-slate-500 mt-1">
-            إمكانية تغيير أسماء الموظفين، ضبط صلاحيات إنشاء وتعديل الفواتير، التحصيل والخزينة، وكشف أمان
+            إمكانية تغيير أسماء الموظفين، ضبط صلاحيات إنشاء وتعديل الفواتير، التحصيل والخزينة، وكشف حركة مواطنين
           </p>
         </div>
 
@@ -711,7 +711,7 @@ export default function EmployeeManager({
                     }`}
                   >
                     {perms.canViewAmanReport ? <Check className="w-3 h-3 text-emerald-600" /> : <X className="w-3 h-3" />}
-                    <span>عرض كشف أمان والاستمارات</span>
+                    <span>عرض كشف حركة مواطنين والاستمارات</span>
                   </span>
                 </div>
               </div>
@@ -916,7 +916,7 @@ export default function EmployeeManager({
                       }
                       className="rounded text-blue-600 w-4 h-4"
                     />
-                    <span>عرض وطباعة كشف أمان وتفصيلته ومتابعة الاستمارات</span>
+                    <span>عرض وطباعة كشف حركة مواطنين وتفصيلته ومتابعة الاستمارات</span>
                   </label>
                 </div>
               </div>
@@ -1140,7 +1140,7 @@ export default function EmployeeManager({
                       }
                       className="rounded text-emerald-600 w-4 h-4"
                     />
-                    <span>عرض وطباعة كشف أمان وتفصيلته ومتابعة الاستمارات</span>
+                    <span>عرض وطباعة كشف حركة مواطنين وتفصيلته ومتابعة الاستمارات</span>
                   </label>
                 </div>
               </div>
