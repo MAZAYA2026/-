@@ -17,16 +17,24 @@ import {
   Phone,
   Briefcase,
   CreditCard,
+  Plus,
+  RotateCcw,
+  Eraser,
 } from "lucide-react";
 import { CustomerInput, DictionaryItem, Invoice, Service } from "../types";
-import { breakdownArabicName } from "../lib/dictionary";
-import { updateInvoiceOnServer } from "../lib/api";
+import {
+  analyzeArabicNameForTranslation,
+  normalizeArabic,
+  splitEnglishAcrossTokens,
+} from "../lib/dictionary";
+import { saveDictionaryBatch, updateInvoiceOnServer } from "../lib/api";
 
 interface PendingTranslationsPanelProps {
   invoices: Invoice[];
   services: Service[];
   dictionary: DictionaryItem[];
   onInvoiceUpdated: (updatedInv: Invoice) => void;
+  onDictionaryUpdated?: (updatedDict: DictionaryItem[]) => void;
   onOpenPassportSheets?: () => void;
 }
 
@@ -158,6 +166,7 @@ export default function PendingTranslationsPanel({
   services,
   dictionary,
   onInvoiceUpdated,
+  onDictionaryUpdated,
   onOpenPassportSheets,
 }: PendingTranslationsPanelProps) {
   const todayYMD = useMemo(() => formatLocalYMD(new Date()), []);
@@ -176,10 +185,15 @@ export default function PendingTranslationsPanel({
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [draftEnglish, setDraftEnglish] = useState<string>("");
+  const [slotValues, setSlotValues] = useState<string[]>([]);
+  const [lastEditSource, setLastEditSource] = useState<"slots" | "full">("slots");
+  const [overrideDictIndices, setOverrideDictIndices] = useState<Record<number, boolean>>({});
   const [saving, setSaving] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const slotInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const preserveFeedbackOnNextChangeRef = useRef<boolean>(false);
 
   const allRecords = useMemo(
     () => extractPassportTranslationRecords(invoices, services),
@@ -247,32 +261,63 @@ export default function PendingTranslationsPanel({
     [filteredRecords, selectedKey]
   );
 
-  // Sync draft input whenever active customer changes
+  const activeTokens = useMemo(
+    () => analyzeArabicNameForTranslation(activeRecord?.arabicName || "", dictionary),
+    [activeRecord?.arabicName, dictionary]
+  );
+
+  // Sync draft input & per-word slots whenever active customer changes
   useEffect(() => {
     if (!activeRecord) {
       setDraftEnglish("");
+      setSlotValues([]);
+      setOverrideDictIndices({});
       return;
     }
+
+    const tokens = analyzeArabicNameForTranslation(activeRecord.arabicName, dictionary);
     if (activeRecord.isCompleted) {
-      setDraftEnglish(activeRecord.englishName.toUpperCase());
+      const upper = activeRecord.englishName.toUpperCase();
+      setDraftEnglish(upper);
+      setSlotValues(splitEnglishAcrossTokens(upper, tokens.length));
+      setLastEditSource("full");
     } else {
       setDraftEnglish("");
+      setSlotValues(tokens.map(() => ""));
+      setLastEditSource("slots");
     }
-    setFeedback(null);
+    setOverrideDictIndices({});
+
+    if (preserveFeedbackOnNextChangeRef.current) {
+      preserveFeedbackOnNextChangeRef.current = false;
+    } else {
+      setFeedback(null);
+    }
+
     setTimeout(() => {
-      inputRef.current?.focus();
+      if (slotInputRefs.current[0]) {
+        slotInputRefs.current[0]?.focus();
+      } else {
+        inputRef.current?.focus();
+      }
     }, 30);
   }, [activeRecord?.key]);
 
-  const activeDictBreakdown = useMemo(() => {
-    if (!activeRecord?.arabicName) return null;
-    return breakdownArabicName(activeRecord.arabicName, dictionary);
-  }, [activeRecord?.arabicName, dictionary]);
+  // Keep slotValues array length aligned if dictionary changes token grouping while staying on same customer
+  useEffect(() => {
+    if (!activeRecord) return;
+    setSlotValues((prev) => {
+      if (prev.length === activeTokens.length) return prev;
+      return splitEnglishAcrossTokens(draftEnglish, activeTokens.length);
+    });
+  }, [activeTokens.length]);
 
-  const activeArabicWords = useMemo(
-    () => (activeRecord?.arabicName || "").trim().split(/\s+/).filter(Boolean),
-    [activeRecord?.arabicName]
+  const foundTokensCount = useMemo(
+    () => activeTokens.filter((t) => t.found).length,
+    [activeTokens]
   );
+
+  const missingTokensCount = activeTokens.length - foundTokensCount;
 
   const draftEnglishWords = useMemo(
     () => draftEnglish.trim().split(/\s+/).filter(Boolean),
@@ -280,6 +325,156 @@ export default function PendingTranslationsPanel({
   );
 
   const hasArabicInDraft = /[\u0600-\u06FF]/.test(draftEnglish);
+
+  // Determine which Arabic->English pairs will be newly added to the dictionary or updated
+  const dictionarySyncPlan = useMemo(() => {
+    const newWordsToSave: Array<{ arabic: string; english: string; tokenIndex: number }> = [];
+    const updatedWordsToSave: Array<{
+      arabic: string;
+      english: string;
+      oldEnglish: string;
+      tokenIndex: number;
+    }> = [];
+    const customerOnlyOverrides: Array<{
+      arabic: string;
+      english: string;
+      dictEnglish: string;
+      tokenIndex: number;
+    }> = [];
+
+    if (!activeTokens.length || hasArabicInDraft) {
+      return { newWordsToSave, updatedWordsToSave, customerOnlyOverrides };
+    }
+
+    // If user edited via full-name input directly, only map pairs when word count matches tokens
+    // to prevent misaligning words when skipping a middle segment
+    const rawWords = draftEnglish.trim().split(/\s+/).filter(Boolean);
+    const canMapFromFull = rawWords.length === activeTokens.length;
+    const shouldMap = lastEditSource === "slots" || canMapFromFull;
+
+    if (!shouldMap) {
+      return { newWordsToSave, updatedWordsToSave, customerOnlyOverrides };
+    }
+
+    const seenNorm = new Set<string>();
+
+    activeTokens.forEach((token, idx) => {
+      const rawSlot = (lastEditSource === "slots" ? slotValues[idx] : rawWords[idx]) || "";
+      const cleanEn = rawSlot.replace(/\s+/g, " ").trim().toUpperCase();
+      const lettersOnly = cleanEn.replace(/[^A-Z]/g, "");
+      if (!cleanEn || /[\u0600-\u06FF]/.test(cleanEn) || lettersOnly.length < 2) {
+        return;
+      }
+
+      const cleanAr = token.word.trim();
+      const normAr = normalizeArabic(cleanAr);
+      if (cleanAr.length < 2 || seenNorm.has(normAr)) {
+        return;
+      }
+      seenNorm.add(normAr);
+
+      if (!token.found) {
+        newWordsToSave.push({
+          arabic: cleanAr,
+          english: cleanEn,
+          tokenIndex: idx,
+        });
+      } else if (cleanEn !== token.english) {
+        if (overrideDictIndices[idx]) {
+          updatedWordsToSave.push({
+            arabic: cleanAr,
+            english: cleanEn,
+            oldEnglish: token.english,
+            tokenIndex: idx,
+          });
+        } else {
+          customerOnlyOverrides.push({
+            arabic: cleanAr,
+            english: cleanEn,
+            dictEnglish: token.english,
+            tokenIndex: idx,
+          });
+        }
+      }
+    });
+
+    return { newWordsToSave, updatedWordsToSave, customerOnlyOverrides };
+  }, [activeTokens, slotValues, draftEnglish, lastEditSource, hasArabicInDraft, overrideDictIndices]);
+
+  const handleSlotChange = (idx: number, value: string) => {
+    const upper = value.toUpperCase();
+    const nextSlots = activeTokens.map((_, i) => (i === idx ? upper : slotValues[i] || ""));
+    setSlotValues(nextSlots);
+    setLastEditSource("slots");
+    setDraftEnglish(nextSlots.map((s) => s.trim()).filter(Boolean).join(" "));
+    if (feedback) setFeedback(null);
+  };
+
+  const handleUseSuggestionForSlot = (idx: number, suggestedWord: string) => {
+    const clean = suggestedWord.trim().toUpperCase();
+    const nextSlots = activeTokens.map((_, i) => (i === idx ? clean : slotValues[i] || ""));
+    setSlotValues(nextSlots);
+    setLastEditSource("slots");
+    setDraftEnglish(nextSlots.map((s) => s.trim()).filter(Boolean).join(" "));
+    setOverrideDictIndices((prev) => {
+      if (!prev[idx]) return prev;
+      const copy = { ...prev };
+      delete copy[idx];
+      return copy;
+    });
+    if (feedback) setFeedback(null);
+
+    // Move focus to the next empty slot for fast keyboard entry
+    const nextEmptyIdx = nextSlots.findIndex((val, i) => i > idx && !val.trim());
+    const fallbackEmptyIdx = nextSlots.findIndex((val) => !val.trim());
+    const focusIdx = nextEmptyIdx >= 0 ? nextEmptyIdx : fallbackEmptyIdx;
+    if (focusIdx >= 0 && slotInputRefs.current[focusIdx]) {
+      setTimeout(() => slotInputRefs.current[focusIdx]?.focus(), 10);
+    }
+  };
+
+  const handleApplyAllSuggestions = () => {
+    const nextSlots = activeTokens.map((token, idx) =>
+      token.found ? token.english : slotValues[idx] || ""
+    );
+    setSlotValues(nextSlots);
+    setLastEditSource("slots");
+    setDraftEnglish(nextSlots.map((s) => s.trim()).filter(Boolean).join(" "));
+    setOverrideDictIndices({});
+    if (feedback) setFeedback(null);
+
+    const firstEmptyIdx = nextSlots.findIndex((s) => !s.trim());
+    setTimeout(() => {
+      if (firstEmptyIdx >= 0 && slotInputRefs.current[firstEmptyIdx]) {
+        slotInputRefs.current[firstEmptyIdx]?.focus();
+      } else {
+        inputRef.current?.focus();
+      }
+    }, 10);
+  };
+
+  const handleClearAllInputs = () => {
+    setSlotValues(activeTokens.map(() => ""));
+    setDraftEnglish("");
+    setLastEditSource("slots");
+    setOverrideDictIndices({});
+    if (feedback) setFeedback(null);
+    setTimeout(() => {
+      if (slotInputRefs.current[0]) {
+        slotInputRefs.current[0]?.focus();
+      } else {
+        inputRef.current?.focus();
+      }
+    }, 10);
+  };
+
+  const handleFullEnglishChange = (value: string) => {
+    const upper = value.toUpperCase();
+    setDraftEnglish(upper);
+    setLastEditSource("full");
+    setSlotValues(splitEnglishAcrossTokens(upper, activeTokens.length));
+    if (feedback) setFeedback(null);
+  };
 
   const getOptionLabel = (opt: "different_from_previous" | "client_authorization") =>
     opt === "different_from_previous"
@@ -321,6 +516,12 @@ export default function PendingTranslationsPanel({
       return;
     }
 
+    // Snapshot dictionary items to save BEFORE mutating invoice/selected record
+    const itemsToPersistToDict = [
+      ...dictionarySyncPlan.newWordsToSave.map((w) => ({ arabic: w.arabic, english: w.english })),
+      ...dictionarySyncPlan.updatedWordsToSave.map((w) => ({ arabic: w.arabic, english: w.english })),
+    ];
+
     // Find the next customer in the current filtered list BEFORE state mutates
     const currentIdx = filteredRecords.findIndex((r) => r.key === activeRecord.key);
     const nextRecord =
@@ -352,16 +553,32 @@ export default function PendingTranslationsPanel({
 
       onInvoiceUpdated(savedInvoice);
 
+      let dictNote = "";
+      if (itemsToPersistToDict.length > 0) {
+        try {
+          const updatedDict = await saveDictionaryBatch(itemsToPersistToDict);
+          onDictionaryUpdated?.(updatedDict);
+          const previewPairs = itemsToPersistToDict
+            .map((p) => `${p.arabic} ← ${p.english}`)
+            .join(" ، ");
+          dictNote = ` • وتم حفظ (${itemsToPersistToDict.length}) اسم بالقاموس: ${previewPairs}`;
+        } catch (dictErr) {
+          console.error("Failed to persist new names to dictionary:", dictErr);
+          dictNote = " • (تم حفظ الفاتورة، لكن تعذر تحديث القاموس حالياً)";
+        }
+      }
+
       if (advanceToNext && nextRecord && nextRecord.key !== activeRecord.key) {
+        preserveFeedbackOnNextChangeRef.current = true;
         setSelectedKey(nextRecord.key);
         setFeedback({
           type: "success",
-          text: `تم حفظ ترجمة (${activeRecord.arabicName}) → ${cleanEnglish} وتم الانتقال للعميل التالي.`,
+          text: `تم حفظ ترجمة (${activeRecord.arabicName}) → ${cleanEnglish}${dictNote}. وتم الانتقال للعميل التالي.`,
         });
       } else {
         setFeedback({
           type: "success",
-          text: `تم حفظ ترجمة (${activeRecord.arabicName}) → ${cleanEnglish} بنجاح. جاهز لطباعة ورقة الجوازات (A5).`,
+          text: `تم حفظ ترجمة (${activeRecord.arabicName}) → ${cleanEnglish}${dictNote}. جاهز لطباعة ورقة الجوازات (A5).`,
         });
       }
     } catch (err: any) {
@@ -736,20 +953,6 @@ export default function PendingTranslationsPanel({
                     </div>
                   </div>
 
-                  {/* Word-by-word Arabic segments for easy spelling check */}
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <span className="text-[11px] font-bold text-slate-500 ml-1">مقاطع الاسم ({activeArabicWords.length}):</span>
-                    {activeArabicWords.map((word, wIdx) => (
-                      <span
-                        key={`${word}-${wIdx}`}
-                        className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-extrabold text-slate-800"
-                      >
-                        <span className="text-[10px] font-mono text-slate-400 ml-1">{wIdx + 1}.</span>
-                        {word}
-                      </span>
-                    ))}
-                  </div>
-
                   {/* Reference info row */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-200/80 text-xs text-slate-700 font-bold">
                     <div className="flex items-center gap-1.5">
@@ -776,51 +979,228 @@ export default function PendingTranslationsPanel({
                   </div>
                 </div>
 
-                {/* Dictionary Auto-Suggestion Box */}
-                {activeDictBreakdown && (
-                  <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="text-[11px] font-extrabold text-blue-900 flex items-center gap-1.5">
-                        <BookOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                        <span>اقتراح القاموس المعتمد (للمساعدة في الكتابة):</span>
+                {/* Interactive Word-by-Word Dictionary Suggestions & Custom Input Grid */}
+                {activeTokens.length > 0 && (
+                  <div className="bg-blue-50/60 border border-blue-200 rounded-2xl p-3.5 sm:p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="space-y-1">
+                        <div className="text-xs sm:text-sm font-black text-blue-950 flex items-center gap-1.5">
+                          <BookOpen className="w-4 h-4 text-blue-600 shrink-0" />
+                          <span>مقترحات القاموس وتفصيل مقاطع الاسم ({activeTokens.length})</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                          {foundTokensCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-900 border border-blue-200">
+                              {foundTokensCount} مسجل بالقاموس (اضغط لاستخدامه أو عدّله لهذا العميل)
+                            </span>
+                          )}
+                          {missingTokensCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 border border-amber-300">
+                              {missingTokensCount} اسم جديد سيُحفظ تلقائياً في القاموس
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div dir="ltr" className="text-sm font-mono font-black text-blue-950 text-left break-words">
-                        {activeDictBreakdown.assembledEnglish || "— لا توجد ترجمة مسجلة بالقاموس —"}
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {foundTokensCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleApplyAllSuggestions}
+                            className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>استخدام مقترحات القاموس</span>
+                          </button>
+                        )}
+                        {draftEnglish.trim() && (
+                          <button
+                            type="button"
+                            onClick={handleClearAllInputs}
+                            className="px-2.5 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                            title="مسح الخانات للبدء من جديد"
+                          >
+                            <Eraser className="w-3.5 h-3.5" />
+                            <span>مسح</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    {activeDictBreakdown.assembledEnglish && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDraftEnglish(activeDictBreakdown.assembledEnglish.toUpperCase());
-                          inputRef.current?.focus();
-                        }}
-                        className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>نسخ من القاموس للتعديل</span>
-                      </button>
-                    )}
+                    {/* Word Cards */}
+                    <div
+                      className={`grid gap-2.5 ${
+                        activeTokens.length <= 2
+                          ? "grid-cols-1 sm:grid-cols-2"
+                          : activeTokens.length === 3
+                            ? "grid-cols-1 sm:grid-cols-3"
+                            : "grid-cols-1 sm:grid-cols-2 xl:grid-cols-4"
+                      }`}
+                    >
+                      {activeTokens.map((token, idx) => {
+                        const slotVal = slotValues[idx] || "";
+                        const cleanSlot = slotVal.replace(/\s+/g, " ").trim().toUpperCase();
+                        const slotHasArabic = /[\u0600-\u06FF]/.test(slotVal);
+                        const isUsingDictSuggestion = token.found && cleanSlot === token.english;
+                        const isModifiedFromDict =
+                          token.found && cleanSlot.length > 0 && cleanSlot !== token.english && !slotHasArabic;
+                        const isNewReadyToSave =
+                          !token.found &&
+                          !slotHasArabic &&
+                          cleanSlot.replace(/[^A-Z]/g, "").length >= 2;
+
+                        return (
+                          <div
+                            key={`${token.word}-${idx}`}
+                            className={`rounded-xl border p-2.5 space-y-2 transition-all ${
+                              slotHasArabic
+                                ? "bg-amber-50 border-amber-400"
+                                : isNewReadyToSave
+                                  ? "bg-emerald-50/70 border-emerald-300"
+                                  : isUsingDictSuggestion
+                                    ? "bg-white border-blue-300 ring-1 ring-blue-100"
+                                    : isModifiedFromDict
+                                      ? "bg-indigo-50/50 border-indigo-300"
+                                      : "bg-white border-slate-200"
+                            }`}
+                          >
+                            {/* Arabic Segment Header */}
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-xs sm:text-sm font-black text-slate-900 truncate">
+                                <span className="text-[10px] font-mono text-slate-400 ml-1">{idx + 1}.</span>
+                                {token.word}
+                              </span>
+                              {token.found ? (
+                                <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[10px] font-extrabold">
+                                  بالقاموس
+                                </span>
+                              ) : (
+                                <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                  جديد
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Dictionary Suggestion Chip(s) */}
+                            {token.found ? (
+                              <button
+                                type="button"
+                                onClick={() => handleUseSuggestionForSlot(idx, token.english)}
+                                className={`w-full px-2 py-1.5 rounded-lg border text-xs font-mono font-black flex items-center justify-between gap-1.5 cursor-pointer transition-all ${
+                                  isUsingDictSuggestion
+                                    ? "bg-blue-600 border-blue-600 text-white"
+                                    : "bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-900"
+                                }`}
+                                title={`اضغط لاستخدام مقترح القاموس: ${token.english}`}
+                              >
+                                <span className="text-[10px] font-cairo font-bold shrink-0">
+                                  {isUsingDictSuggestion ? "مُختار:" : "مقترح:"}
+                                </span>
+                                <span dir="ltr" className="truncate">
+                                  {token.english}
+                                </span>
+                                {isUsingDictSuggestion ? (
+                                  <Check className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <RotateCcw className="w-3 h-3 shrink-0 opacity-75" />
+                                )}
+                              </button>
+                            ) : token.relatedSuggestions.length > 0 ? (
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="text-[10px] font-bold text-slate-500">مقارب:</span>
+                                {token.relatedSuggestions.map((rel) => (
+                                  <button
+                                    key={rel}
+                                    type="button"
+                                    onClick={() => handleUseSuggestionForSlot(idx, rel)}
+                                    dir="ltr"
+                                    className="px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-blue-100 border border-slate-300 hover:border-blue-300 text-[11px] font-mono font-extrabold text-slate-800 hover:text-blue-900 cursor-pointer transition-colors"
+                                  >
+                                    {rel}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-2 py-1">
+                                غير مسجل — اكتب الترجمة ليُحفظ بالقاموس
+                              </div>
+                            )}
+
+                            {/* Direct Per-Word English Input */}
+                            <input
+                              ref={(el) => {
+                                slotInputRefs.current[idx] = el;
+                              }}
+                              type="text"
+                              dir="ltr"
+                              value={slotVal}
+                              onChange={(e) => handleSlotChange(idx, e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  void handleSaveTranslation(true);
+                                }
+                              }}
+                              placeholder={token.found ? token.english : "ENGLISH..."}
+                              className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono font-black tracking-wide uppercase focus:outline-hidden transition-colors ${
+                                slotHasArabic
+                                  ? "bg-amber-100/70 border-amber-500 text-amber-950"
+                                  : "bg-white border-slate-300 text-slate-950 placeholder:text-slate-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100"
+                              }`}
+                            />
+
+                            {/* Bottom Status / Optional Dictionary Update */}
+                            {isNewReadyToSave && (
+                              <div className="text-[10.5px] font-extrabold text-emerald-800 flex items-center gap-1">
+                                <Plus className="w-3 h-3 text-emerald-600 shrink-0" />
+                                <span>سيُحفظ جديداً في القاموس</span>
+                              </div>
+                            )}
+
+                            {isModifiedFromDict && (
+                              <div className="space-y-1">
+                                <div className="text-[10px] font-bold text-indigo-800">
+                                  مُعدّل لهذا العميل (عن {token.english})
+                                </div>
+                                <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-600 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(overrideDictIndices[idx])}
+                                    onChange={(e) =>
+                                      setOverrideDictIndices((prev) => ({
+                                        ...prev,
+                                        [idx]: e.target.checked,
+                                      }))
+                                    }
+                                    className="w-3.5 h-3.5 rounded accent-indigo-600 cursor-pointer"
+                                  />
+                                  <span>تحديث القاموس أيضاً إلى {cleanSlot}</span>
+                                </label>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
-                {/* Main English Name Input */}
+                {/* Main Full English Name Input (Synced Two-Way with Word Slots) */}
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-sm font-black text-slate-900">
-                      اكتب الترجمة الإنجليزية المتفق عليها مع العميل:
+                      الاسم الإنجليزي الكامل المعتمد للعميل (يمكنك الكتابة هنا مباشرة أو من المقاطع أعلاه):
                     </label>
                     <span
                       className={`text-xs font-bold px-2.5 py-0.5 rounded-lg border ${
                         draftEnglishWords.length === 0
                           ? "bg-slate-100 border-slate-200 text-slate-600"
-                          : draftEnglishWords.length === activeArabicWords.length
+                          : draftEnglishWords.length === activeTokens.length
                             ? "bg-emerald-50 border-emerald-200 text-emerald-800"
                             : "bg-amber-50 border-amber-300 text-amber-900"
                       }`}
                     >
-                      عدد المقاطع: {draftEnglishWords.length} إنجليزي / {activeArabicWords.length} عربي
+                      عدد المقاطع: {draftEnglishWords.length} إنجليزي / {activeTokens.length} عربي
                     </span>
                   </div>
 
@@ -829,10 +1209,7 @@ export default function PendingTranslationsPanel({
                     type="text"
                     dir="ltr"
                     value={draftEnglish}
-                    onChange={(e) => {
-                      setDraftEnglish(e.target.value.toUpperCase());
-                      if (feedback) setFeedback(null);
-                    }}
+                    onChange={(e) => handleFullEnglishChange(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
@@ -854,9 +1231,71 @@ export default function PendingTranslationsPanel({
                     </div>
                   )}
 
-                  <p className="text-[11px] text-slate-500 font-semibold">
-                    سيتم حفظ هذا الاسم على فاتورة العميل ليظهر فوراً في ورقة طباعة بيانات الجوازات (A5) دون تعديل القاموس العام.
-                  </p>
+                  {/* Live Dictionary Save Summary Strip */}
+                  {(dictionarySyncPlan.newWordsToSave.length > 0 ||
+                    dictionarySyncPlan.updatedWordsToSave.length > 0) && (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 space-y-1.5">
+                      <div className="text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
+                        <BookOpen className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          سيتم حفظ الأسماء الجديدة تلقائياً في القاموس عند الحفظ (
+                          {dictionarySyncPlan.newWordsToSave.length +
+                            dictionarySyncPlan.updatedWordsToSave.length}
+                          ):
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {dictionarySyncPlan.newWordsToSave.map((item) => (
+                          <span
+                            key={`new-${item.tokenIndex}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-xs font-bold text-emerald-950"
+                          >
+                            <span>{item.arabic}</span>
+                            <span className="text-emerald-500">←</span>
+                            <span dir="ltr" className="font-mono font-black text-emerald-700">
+                              {item.english}
+                            </span>
+                            <span className="text-[10px] px-1 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                              جديد
+                            </span>
+                          </span>
+                        ))}
+                        {dictionarySyncPlan.updatedWordsToSave.map((item) => (
+                          <span
+                            key={`upd-${item.tokenIndex}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-indigo-300 text-xs font-bold text-indigo-950"
+                          >
+                            <span>{item.arabic}</span>
+                            <span className="text-indigo-500">←</span>
+                            <span dir="ltr" className="font-mono font-black text-indigo-700">
+                              {item.english}
+                            </span>
+                            <span className="text-[10px] px-1 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                              تحديث
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {dictionarySyncPlan.customerOnlyOverrides.length > 0 && (
+                    <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl px-3.5 py-2 text-[11px] font-bold text-indigo-900">
+                      التعديل على (
+                      {dictionarySyncPlan.customerOnlyOverrides
+                        .map((o) => `${o.arabic}: ${o.english}`)
+                        .join(" ، ")}
+                      ) سيُسجَّل لفاتورة هذا العميل فقط مع بقاء المسجل بالقاموس كما هو (يمكنك تفعيل «تحديث القاموس أيضاً» أسفل المقطع إذا أردت تغييره للجميع).
+                    </div>
+                  )}
+
+                  {dictionarySyncPlan.newWordsToSave.length === 0 &&
+                    dictionarySyncPlan.updatedWordsToSave.length === 0 &&
+                    dictionarySyncPlan.customerOnlyOverrides.length === 0 && (
+                      <p className="text-[11px] text-slate-500 font-semibold">
+                        الأسماء الجديدة غير الموجودة بالقاموس تُحفظ تلقائياً في القاموس فور الضغط على حفظ لتظهر كمقترح جاهز في العملاء التاليين.
+                      </p>
+                    )}
                 </div>
 
                 {/* Live A5 Sheet English Row Preview */}

@@ -558,6 +558,7 @@ export default function App() {
               services={services}
               dictionary={dictionary}
               onInvoiceUpdated={handleInvoiceUpdated}
+              onDictionaryUpdated={(newDict) => setDictionary(newDict)}
               onOpenPassportSheets={() => setActiveTab("passport_sheets")}
             />
           )}
