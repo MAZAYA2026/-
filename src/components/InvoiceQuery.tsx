@@ -805,14 +805,30 @@ export default function InvoiceQuery({
               </div>
 
               {/* Card Body - Customer breakdowns */}
-              <div className="p-5 space-y-4 flex-1">
+              <div className={`p-5 flex-1 ${inv.customers.length > 1 ? "space-y-3.5" : "space-y-4"}`}>
                 {inv.customers.map((cust, cIdx) => {
-                  
+                  const isMultiCustomer = inv.customers.length > 1;
+                  const customerOrdinal = getArabicOrdinalLabel(cIdx);
                   return (
-                    <div key={cIdx} className="border-b border-slate-100 pb-3 last:border-0 last:pb-0 text-xs">
+                    <div
+                      key={cIdx}
+                      className={
+                        isMultiCustomer
+                          ? "border-2 border-black rounded-xl p-3 bg-white shadow-xs text-xs"
+                          : "border-b border-slate-100 pb-3 last:border-0 last:pb-0 text-xs"
+                      }
+                    >
+                      {isMultiCustomer && (
+                        <div className="mb-2 pb-1.5 border-b border-black/20 flex items-center justify-between">
+                          <span className="px-2 py-0.5 rounded bg-black text-white text-[10px] font-extrabold font-cairo">
+                            العميل {customerOrdinal}
+                          </span>
+                          <span className="font-mono font-bold text-black text-[11px]">{cust.phone}</span>
+                        </div>
+                      )}
                       <div className="flex justify-between font-extrabold text-black text-sm font-cairo">
                         <span>{cIdx + 1}. {cust.arabicName}</span>
-                        <span className="font-mono font-bold text-black">{cust.phone}</span>
+                        {!isMultiCustomer && <span className="font-mono font-bold text-black">{cust.phone}</span>}
                       </div>
                       
                       {cust.englishName && (
@@ -1246,22 +1262,29 @@ export default function InvoiceQuery({
               </button>
             </div>
 
-            <div className="p-6 space-y-6 overflow-y-auto flex-1">
+            <div className="p-6 space-y-5 overflow-y-auto flex-1">
               {editCustomers.map((cust, cIdx) => {
                 const theme = getCustomerTheme(cIdx);
                 const customerOrdinal = getArabicOrdinalLabel(cIdx);
+                const isMultiCustomer = editCustomers.length > 1;
                 return (
                 <React.Fragment key={cIdx}>
-                  {cIdx > 0 && (
-                    <div className="flex items-center gap-2 py-1 select-none">
-                      <div className={`flex-1 border-t-2 border-dashed ${theme.dividerLine}`} />
-                      <span className={`px-3 py-0.5 rounded-full text-[11px] font-extrabold font-cairo ${theme.dividerBadge}`}>
-                        ⬇️ العميل {customerOrdinal} (لون {theme.colorName})
+                  {isMultiCustomer && cIdx > 0 && (
+                    <div className="flex items-center gap-3 py-1 select-none">
+                      <div className="flex-1 border-t-[3px] border-black" />
+                      <span className="px-3.5 py-0.5 rounded-lg text-[11px] font-extrabold font-cairo bg-black text-white">
+                        العميل {customerOrdinal}
                       </span>
-                      <div className={`flex-1 border-t-2 border-dashed ${theme.dividerLine}`} />
+                      <div className="flex-1 border-t-[3px] border-black" />
                     </div>
                   )}
-                  <div className={`rounded-2xl p-4 space-y-4 bg-white ${theme.cardBorder}`}>
+                  <div
+                    className={`rounded-2xl p-4 space-y-4 bg-white ${
+                      isMultiCustomer
+                        ? "border-[3px] border-black ring-2 ring-black/15 shadow-md"
+                        : theme.cardBorder
+                    }`}
+                  >
                     <div className={`-mx-4 -mt-4 px-4 py-3 mb-2 rounded-t-xl flex items-center justify-between gap-2 ${theme.headerBg}`}>
                       <div className="flex items-center gap-2">
                         <span className={`w-6 h-6 rounded-lg text-xs font-black font-mono flex items-center justify-center ${theme.badgeBg}`}>

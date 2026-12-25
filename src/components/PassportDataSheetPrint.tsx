@@ -13,6 +13,9 @@ import {
   AlertTriangle,
   Grid3X3,
   Eye,
+  Languages,
+  X,
+  ShieldAlert,
 } from "lucide-react";
 import { AppSettings, CustomerInput, Invoice, Service } from "../types";
 
@@ -451,6 +454,11 @@ export default function PassportDataSheetPrint({
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const [printTargets, setPrintTargets] = useState<PassportCustomerSheetRecord[]>([]);
+  const [printBlockWarning, setPrintBlockWarning] = useState<{
+    mode: "single" | "batch";
+    missingRecords: PassportCustomerSheetRecord[];
+    totalRequested: number;
+  } | null>(null);
   const [printTimestamp, setPrintTimestamp] = useState<{ dateText: string; timeText: string }>(() =>
     formatArabicPrintDateTime(new Date())
   );
@@ -590,9 +598,58 @@ export default function PassportDataSheetPrint({
     setSelectedKeys(new Set());
   };
 
+  const isRecordPendingTranslation = (r: PassportCustomerSheetRecord) => {
+    const eng = (r.englishName || "").trim();
+    const needsCustom =
+      r.englishNameOption === "different_from_previous" ||
+      r.englishNameOption === "client_authorization" ||
+      eng === "الترجمة مختلفة عن الجواز السابق" ||
+      eng === "من واقع تفويض العميل";
+    if (!needsCustom) return false;
+    return !eng || /[\u0600-\u06FF]/.test(eng) || !/[A-Za-z]/.test(eng);
+  };
+
+  const isRecordMissingNationalId = (r: PassportCustomerSheetRecord) =>
+    (r.nationalId || "").replace(/\D/g, "").length !== 14;
+
+  const isRecordIncompleteForPrint = (r: PassportCustomerSheetRecord) =>
+    isRecordPendingTranslation(r) || isRecordMissingNationalId(r);
+
+  const getPendingReasonLabel = (r: PassportCustomerSheetRecord) => {
+    const missingNid = isRecordMissingNationalId(r);
+    const missingEng = isRecordPendingTranslation(r);
+    const eng = (r.englishName || "").trim();
+    const engLabel =
+      r.englishNameOption === "client_authorization" || eng === "من واقع تفويض العميل"
+        ? "من واقع تفويض العميل"
+        : "الترجمة مختلفة عن الجواز السابق";
+
+    if (missingNid && missingEng) {
+      return `ناقص الرقم القومي + ${engLabel}`;
+    }
+    if (missingNid) {
+      return "ناقص الرقم القومي (14 رقم)";
+    }
+    return engLabel;
+  };
+
   // Trigger exact A5 Landscape Print (210 x 148 mm) with a fixed 2 cm (20 mm) right-side stapling margin
-  const triggerPrintRecords = (recordsToPrint: PassportCustomerSheetRecord[]) => {
+  // Strictly enforces completed 14-digit National ID and English translation for all records before printing
+  const triggerPrintRecords = (
+    recordsToPrint: PassportCustomerSheetRecord[],
+    mode: "single" | "batch" = "batch"
+  ) => {
     if (recordsToPrint.length === 0) return;
+
+    const missingRecords = recordsToPrint.filter(isRecordIncompleteForPrint);
+    if (missingRecords.length > 0) {
+      setPrintBlockWarning({
+        mode,
+        missingRecords,
+        totalRequested: recordsToPrint.length,
+      });
+      return;
+    }
 
     const nowStamp = formatArabicPrintDateTime(new Date());
     setPrintTimestamp(nowStamp);
@@ -673,17 +730,8 @@ export default function PassportDataSheetPrint({
 
   const officeName = settings?.headerText?.trim() || "مكتب مزايا للجوازات";
   const over32Count = filteredRecords.filter((r) => Array.from(r.profession).length > 32).length;
-  const isRecordPendingTranslation = (r: PassportCustomerSheetRecord) => {
-    const needsCustom =
-      r.englishNameOption === "different_from_previous" ||
-      r.englishNameOption === "client_authorization" ||
-      r.englishName === "الترجمة مختلفة عن الجواز السابق" ||
-      r.englishName === "من واقع تفويض العميل";
-    if (!needsCustom) return false;
-    const eng = (r.englishName || "").trim();
-    return !eng || /[\u0600-\u06FF]/.test(eng) || !/[A-Za-z]/.test(eng);
-  };
-  const pendingTranslationInListCount = filteredRecords.filter(isRecordPendingTranslation).length;
+  const pendingTranslationInListCount = filteredRecords.filter(isRecordIncompleteForPrint).length;
+  const pendingTranslationInSelectedCount = selectedRecords.filter(isRecordIncompleteForPrint).length;
 
   return (
     <div dir="rtl" className="space-y-4 font-cairo">
@@ -702,12 +750,26 @@ export default function PassportDataSheetPrint({
         <button
           type="button"
           disabled={selectedRecords.length === 0}
-          onClick={() => triggerPrintRecords(selectedRecords)}
-          className="px-5 py-2.5 bg-amber-400 hover:bg-amber-300 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed"
+          onClick={() => triggerPrintRecords(selectedRecords, "batch")}
+          className={`px-5 py-2.5 disabled:bg-slate-700 disabled:text-slate-400 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed ${
+            pendingTranslationInSelectedCount > 0
+              ? "bg-rose-500 hover:bg-rose-400 text-white"
+              : "bg-amber-400 hover:bg-amber-300 text-slate-950"
+          }`}
+          title={
+            pendingTranslationInSelectedCount > 0
+              ? `يوجد ${pendingTranslationInSelectedCount} عميل ينقصه الرقم القومي أو الترجمة الإنجليزية`
+              : "طباعة الصفحات المحددة"
+          }
         >
-          <Printer className="w-4 h-4 shrink-0" />
+          {pendingTranslationInSelectedCount > 0 ? (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          ) : (
+            <Printer className="w-4 h-4 shrink-0" />
+          )}
           <span>
             طباعة المحدد ({selectedRecords.length} {selectedRecords.length === 1 ? "صفحة A5" : "صفحة A5"})
+            {pendingTranslationInSelectedCount > 0 ? ` · ${pendingTranslationInSelectedCount} ناقص بيانات` : ""}
           </span>
         </button>
       </div>
@@ -717,7 +779,7 @@ export default function PassportDataSheetPrint({
           <div className="flex items-center gap-2 font-bold">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
-              يوجد <strong className="font-mono">{pendingTranslationInListCount}</strong> عميل في هذه القائمة لم يتم كتابة ترجمته الإنجليزية بعد (مختلفة عن الجواز السابق / تفويض العميل).
+              يوجد <strong className="font-mono">{pendingTranslationInListCount}</strong> عميل في هذه القائمة لم يُستوفَ رقمه القومي (14 رقم) أو ترجمته الإنجليزية بعد.
             </span>
           </div>
           {onOpenTranslationsTab && (
@@ -726,7 +788,7 @@ export default function PassportDataSheetPrint({
               onClick={onOpenTranslationsTab}
               className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-black cursor-pointer transition-colors"
             >
-              الانتقال لقسم ترجمة أسماء الجوازات
+              الانتقال لقسم ترجمة واستكمال الجوازات
             </button>
           )}
         </div>
@@ -986,9 +1048,13 @@ export default function PassportDataSheetPrint({
                             <span className="text-indigo-900 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
                               {rec.serviceNamesClean.join(" + ")}
                             </span>
-                            {rec.nationalId && (
+                            {rec.nationalId.replace(/\D/g, "").length === 14 ? (
                               <span dir="ltr" className="font-mono text-slate-800 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
                                 {rec.nationalId}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-black bg-orange-100 text-orange-950 border border-orange-300 px-2 py-0.5 rounded-md">
+                                ناقص الرقم القومي
                               </span>
                             )}
                           </div>
@@ -1015,12 +1081,24 @@ export default function PassportDataSheetPrint({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            triggerPrintRecords([rec]);
+                            triggerPrintRecords([rec], "single");
                           }}
-                          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-black flex items-center gap-1.5 cursor-pointer transition-colors"
-                          title="طباعة صفحة A5 لهذا العميل فقط"
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-black flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            isRecordIncompleteForPrint(rec)
+                              ? "bg-rose-600 hover:bg-rose-700 text-white"
+                              : "bg-slate-900 hover:bg-slate-800 text-white"
+                          }`}
+                          title={
+                            isRecordIncompleteForPrint(rec)
+                              ? "بيانات العميل ناقصة (الرقم القومي أو الترجمة الإنجليزية) — يلزم الاستكمال قبل الطباعة"
+                              : "طباعة صفحة A5 لهذا العميل فقط"
+                          }
                         >
-                          <Printer className="w-3.5 h-3.5" />
+                          {isRecordIncompleteForPrint(rec) ? (
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                          ) : (
+                            <Printer className="w-3.5 h-3.5" />
+                          )}
                           <span>طباعة A5</span>
                         </button>
                         <button
@@ -1052,11 +1130,23 @@ export default function PassportDataSheetPrint({
               {activePreviewRecord && (
                 <button
                   type="button"
-                  onClick={() => triggerPrintRecords([activePreviewRecord])}
-                  className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-white rounded-lg text-[11px] font-black flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => triggerPrintRecords([activePreviewRecord], "single")}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-black flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    isRecordIncompleteForPrint(activePreviewRecord)
+                      ? "bg-rose-600 hover:bg-rose-700 text-white"
+                      : "bg-slate-950 hover:bg-slate-800 text-white"
+                  }`}
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>طباعة هذه الورقة</span>
+                  {isRecordIncompleteForPrint(activePreviewRecord) ? (
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                  ) : (
+                    <Printer className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isRecordIncompleteForPrint(activePreviewRecord)
+                      ? "يلزم استكمال البيانات قبل الطباعة"
+                      : "طباعة هذه الورقة"}
+                  </span>
                 </button>
               )}
             </div>
@@ -1085,6 +1175,126 @@ export default function PassportDataSheetPrint({
                 </span>
               </span>
               <span>صفحة لكل عميل</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Blocking Warning Modal when untranslated names exist */}
+      {printBlockWarning && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4 font-cairo"
+          onClick={() => setPrintBlockWarning(null)}
+        >
+          <div
+            className="bg-white border-2 border-rose-500 rounded-3xl shadow-2xl w-full max-w-xl overflow-hidden animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="bg-rose-600 text-white px-5 py-4 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-6 h-6 text-white" />
+                </div>
+                <div>
+                  <h3 className="text-base sm:text-lg font-black leading-tight">
+                    لا يمكن الطباعة — يلزم استكمال الرقم القومي والترجمة أولاً
+                  </h3>
+                  <p className="text-xs text-rose-100 font-bold mt-1">
+                    {printBlockWarning.mode === "single"
+                      ? "بيانات الرقم القومي أو الترجمة الإنجليزية لهذا العميل غير مكتملة بعد."
+                      : `تم إيقاف طباعة (${printBlockWarning.totalRequested}) صفحة لوجود (${printBlockWarning.missingRecords.length}) عميل بدون رقم قومي أو ترجمة إنجليزية مكتملة.`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintBlockWarning(null)}
+                className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer shrink-0"
+                title="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 space-y-4">
+              <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 text-xs sm:text-sm font-bold text-amber-950 leading-relaxed">
+                لضمان عدم طباعة ورقة بيانات الجوازات (A5) ببيانات ناقصة، يجب أولاً استكمال{" "}
+                <strong className="text-amber-900">الرقم القومي (14 رقماً)</strong> و{" "}
+                <strong className="text-amber-900">الاسم الإنجليزي</strong> المطلوب لجميع العملاء من شاشة ترجمة واستكمال الجوازات.
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-black text-slate-700 flex items-center justify-between">
+                  <span>العملاء المطلوب استكمال بياناتهم ({printBlockWarning.missingRecords.length}):</span>
+                </div>
+                <div className="max-h-60 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-2xl bg-slate-50">
+                  {printBlockWarning.missingRecords.map((rec, idx) => {
+                    const reasonText = getPendingReasonLabel(rec);
+                    const isAuth = reasonText === "من واقع تفويض العميل";
+                    return (
+                      <div
+                        key={rec.key}
+                        className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-black text-slate-900 flex items-center gap-1.5">
+                            <span className="text-[11px] font-mono font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
+                              #{rec.invoiceId}
+                            </span>
+                            <span className="truncate">
+                              {idx + 1}. {rec.arabicName || "عميل بدون اسم"}
+                            </span>
+                          </div>
+                          {rec.serviceNamesClean.length > 0 && (
+                            <div className="text-[11px] font-bold text-slate-500 mt-0.5 truncate">
+                              {rec.serviceNamesClean.join(" + ")} · {rec.invoiceDate}
+                            </div>
+                          )}
+                        </div>
+                        <span
+                          className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border ${
+                            isAuth
+                              ? "bg-indigo-50 border-indigo-200 text-indigo-900"
+                              : "bg-amber-50 border-amber-300 text-amber-950"
+                          }`}
+                        >
+                          {reasonText}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Footer Actions */}
+            <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+              {onOpenTranslationsTab ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintBlockWarning(null);
+                    onOpenTranslationsTab();
+                  }}
+                  className="flex-1 sm:flex-none px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
+                >
+                  <Languages className="w-4 h-4 shrink-0" />
+                  <span>الانتقال إلى قسم ترجمة واستكمال الجوازات</span>
+                </button>
+              ) : (
+                <div />
+              )}
+
+              <button
+                type="button"
+                onClick={() => setPrintBlockWarning(null)}
+                className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-colors"
+              >
+                إغلاق
+              </button>
             </div>
           </div>
         </div>

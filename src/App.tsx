@@ -399,7 +399,7 @@ export default function App() {
           >
             <span className="flex items-center gap-1.5">
               <Languages className="w-4 h-4 text-amber-500" />
-              ترجمة أسماء الجوازات
+              ترجمة واستكمال الجوازات
             </span>
             {pendingPassportTranslationsCount > 0 && (
               <span className="bg-amber-500 text-slate-950 text-[9px] px-1.5 py-0.5 rounded-full font-mono font-black">

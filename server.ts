@@ -3021,15 +3021,13 @@ app.post("/api/db/settings", async (req, res) => {
 // In-memory OCR model health caches to eliminate repeated 403/429 round-trips
 let lastWorkingOpenAiOcrModel: string | null = null;
 const openAiModelBlockedUntil = new Map<string, number>();
-const geminiModelCooldownUntil = new Map<string, number>();
 
-// 1. AI Document Scanner (Egyptian National ID — Ultra-Fast Parallel OpenAI Vision OCR)
+// 1. AI Document Scanner (Egyptian National ID — OpenAI Vision OCR Only)
 // Supports single-side ("national_id_front", "national_id_back") and dual-side ("national_id_both" in parallel).
-// Prioritizes OpenAI Vision API (server-side OPENAI_API_KEY), with automatic fallback to Gemini Vision.
+// Uses OpenAI Vision API exclusively (server-side OPENAI_API_KEY).
 app.post("/api/ocr/scan-document", async (req, res) => {
   const startedAt = Date.now();
-  const { image, frontImage, backImage, documentType, preferredProvider } = req.body || {};
-  const preferGemini = preferredProvider === "gemini";
+  const { image, frontImage, backImage, documentType } = req.body || {};
   const isBackOnly = documentType === "national_id_back" && !frontImage && !image && typeof backImage === "string" && backImage.trim().length > 0;
   const primaryImage = isBackOnly ? undefined : (frontImage || image);
 
@@ -3085,13 +3083,76 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   }
 
   const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
-  const preferredOpenAiModel = (process.env.OPENAI_OCR_MODEL || "gpt-4.1").trim() || "gpt-4.1";
+  const envPreferredOpenAiModel = (process.env.OPENAI_OCR_MODEL || "").trim();
+  const preferredOpenAiModel = envPreferredOpenAiModel || "gpt-5.4";
 
-  if (!openAiKey && !ai) {
+  if (!openAiKey) {
     return res.status(503).json({
-      error: "ميزة قراءة البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY أو GEMINI_API_KEY في إعدادات الخادم (Settings > Secrets)."
+      error: "ميزة قراءة البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم (Settings > Secrets)."
     });
   }
+
+  const EGYPT_GOV_CODES = new Set([
+    "01", "02", "03", "04",
+    "11", "12", "13", "14", "15", "16", "17", "18", "19",
+    "21", "22", "23", "24", "25", "26", "27", "28", "29",
+    "31", "32", "33", "34", "35",
+    "88",
+  ]);
+
+  const toLatinDigits = (value: unknown): string =>
+    String(value || "")
+      .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d).toString())
+      .replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d).toString());
+
+  const cleanNationalId = (value: unknown): string => {
+    const normalized = toLatinDigits(value).replace(/\D/g, "");
+    if (normalized.length === 14) return normalized;
+    const validSub = normalized.match(/[23]\d{13}/);
+    if (validSub) return validSub[0];
+    return normalized.slice(0, 14);
+  };
+
+  const isStructurallyValidEgyptianNationalId = (nid: string): boolean => {
+    if (!/^[23]\d{13}$/.test(nid)) return false;
+    const century = nid[0] === "2" ? 1900 : 2000;
+    const year = century + Number(nid.slice(1, 3));
+    const month = Number(nid.slice(3, 5));
+    const day = Number(nid.slice(5, 7));
+    const gov = nid.slice(7, 9);
+
+    if (!EGYPT_GOV_CODES.has(gov)) return false;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+
+    const currentYear = new Date().getFullYear();
+    if (year < 1900 || year > currentYear) return false;
+
+    const dt = new Date(year, month - 1, day);
+    if (
+      dt.getFullYear() !== year ||
+      dt.getMonth() !== month - 1 ||
+      dt.getDate() !== day
+    ) {
+      return false;
+    }
+    if (dt.getTime() > Date.now() + 86_400_000) return false;
+    return true;
+  };
+
+  const resolveBestNationalId = (...candidates: unknown[]): string => {
+    const cleaned = candidates
+      .map((c) => cleanNationalId(c))
+      .filter((c) => c.length > 0);
+    if (cleaned.length === 0) return "";
+    // Prefer any candidate that passes full Egyptian structural validation (14 digits + real date + valid governorate)
+    const strictValid = cleaned.find((c) => isStructurallyValidEgyptianNationalId(c));
+    if (strictValid) return strictValid;
+    // Next prefer any 14-digit candidate starting with 2 or 3
+    const valid14 = cleaned.find((c) => /^[23]\d{13}$/.test(c));
+    if (valid14) return valid14;
+    // Fallback to longest digit string
+    return cleaned.sort((a, b) => b.length - a.length)[0] || "";
+  };
 
   const parseJsonLoose = (raw: string): Record<string, any> => {
     try {
@@ -3111,14 +3172,27 @@ app.post("/api/ocr/scan-document", async (req, res) => {
       return {
         firstNameLine: pick("firstNameLine"),
         restOfNameLine: pick("restOfNameLine"),
+        fullArabicName: pick("fullArabicName"),
         arabicName: pick("arabicName"),
+        nationalIdArabicDigits: pick("nationalIdArabicDigits"),
         nationalId: pick("nationalId"),
+        nationalIdFromBackArabicDigits: pick("nationalIdFromBackArabicDigits"),
+        nationalIdFromBack: pick("nationalIdFromBack"),
         professionLine1: pick("professionLine1"),
         professionLine2: pick("professionLine2"),
+        fullProfession: pick("fullProfession"),
         profession: pick("profession"),
       };
     }
   };
+
+  const normalizeHamzasForCompare = (str: string): string =>
+    str
+      .replace(/[أإآ]/g, "ا")
+      .replace(/ة/g, "ه")
+      .replace(/ى/g, "ي")
+      .replace(/[\u064B-\u065F\u0670]/g, "")
+      .trim();
 
   const cleanArabicLine = (value: unknown): string => {
     if (!value) return "";
@@ -3137,13 +3211,18 @@ app.post("/api/ocr/scan-document", async (req, res) => {
 
   const assembleArabicName = (data: Record<string, any>): string => {
     const line1 = cleanArabicLine(data.firstNameLine);
-    const line2 = cleanArabicLine(data.restOfNameLine);
-    const full = cleanArabicLine(data.arabicName);
+    const restLinesRaw: string[] = Array.isArray(data.restOfNameLines)
+      ? data.restOfNameLines.map((l: unknown) => cleanArabicLine(l)).filter(Boolean)
+      : [cleanArabicLine(data.restOfNameLine)].filter(Boolean);
+    const line2 = restLinesRaw.join(" ").replace(/\s+/g, " ").trim();
+    const full = cleanArabicLine(data.fullArabicName || data.arabicName);
 
     let combined = "";
     if (line1 && line2) {
+      const norm1 = normalizeHamzasForCompare(line1);
+      const norm2 = normalizeHamzasForCompare(line2);
       combined =
-        line2 === line1 || line2.startsWith(`${line1} `)
+        norm2 === norm1 || norm2.startsWith(`${norm1} `)
           ? line2
           : `${line1} ${line2}`;
     } else {
@@ -3153,14 +3232,17 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     if (!combined) return full;
     if (!full) return combined;
 
-    // Prefer the combined structured 2-line result unless full has extra valid tokens starting with line1
     const combinedWords = combined.split(" ").filter(Boolean);
     const fullWords = full.split(" ").filter(Boolean);
+    const normCombined = normalizeHamzasForCompare(combined);
+    const normFull = normalizeHamzasForCompare(full);
+    const normLine1 = normalizeHamzasForCompare(line1);
+
+    // Prefer whichever captures MORE valid Arabic name words (never truncate a 4th or 5th name part)
     if (
-      line1 &&
-      full.startsWith(line1) &&
       fullWords.length > combinedWords.length &&
-      fullWords.length <= 7
+      fullWords.length <= 8 &&
+      (!normLine1 || normFull.startsWith(normLine1) || normFull.includes(normCombined))
     ) {
       return full;
     }
@@ -3175,17 +3257,34 @@ app.post("/api/ocr/scan-document", async (req, res) => {
         .replace(/\s+/g, " ")
         .trim();
 
+    const linesArr: string[] = Array.isArray(data.professionLines)
+      ? data.professionLines.map(sanitizePart).filter(Boolean)
+      : [];
     const p1 = sanitizePart(data.professionLine1);
     const p2 = sanitizePart(data.professionLine2);
-    const pFull = sanitizePart(data.profession);
+    const pFull = sanitizePart(data.fullProfession || data.profession);
 
-    let raw = "";
-    if (p1 && p2) {
-      raw = p1.includes(p2) ? p1 : `${p1} ${p2}`;
+    let fromLines = "";
+    if (linesArr.length > 0) {
+      const deduped: string[] = [];
+      for (const l of linesArr) {
+        if (!deduped.some((prev) => prev.includes(l))) {
+          deduped.push(l);
+        }
+      }
+      fromLines = deduped.join(" ");
+    } else if (p1 && p2) {
+      fromLines = p1.includes(p2) ? p1 : `${p1} ${p2}`;
     } else {
-      raw = p1 || p2 || pFull;
+      fromLines = p1 || p2 || "";
     }
-    if (!raw && pFull) raw = pFull;
+
+    // Choose whichever of fromLines or pFull is more complete (never drop line 2 or line 3)
+    let raw =
+      pFull && pFull.length > fromLines.length + 2
+        ? pFull
+        : fromLines || pFull;
+
     if (!raw) return "";
 
     // Cut off anything belonging to expiry line, husband line, or ID labels
@@ -3236,10 +3335,8 @@ app.post("/api/ocr/scan-document", async (req, res) => {
         const cleanTok = tok.replace(/^[:\-،؛./]+|[:\-،؛./]+$/g, "");
         if (!cleanTok) return false;
         if (forbiddenStatusTokens.has(cleanTok)) return false;
-        // Drop isolated 9+ digit serial/ID numbers if accidentally included
-        const latinDigits = cleanTok
-          .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d).toString())
-          .replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d).toString());
+        // Drop isolated 7+ digit serial/ID numbers if accidentally included
+        const latinDigits = toLatinDigits(cleanTok);
         if (/^\d{7,}$/.test(latinDigits)) return false;
         return true;
       });
@@ -3249,31 +3346,32 @@ app.post("/api/ocr/scan-document", async (req, res) => {
       .replace(/\s+/g, " ")
       .replace(/^[\-–—:,،؛./\s]+|[\-–—:,،؛./\s]+$/g, "")
       .trim()
-      .slice(0, 90);
+      .slice(0, 120);
   };
 
-  const cleanNationalId = (value: unknown): string => {
-    const normalized = String(value || "")
-      .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d).toString())
-      .replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d).toString())
-      .replace(/\D/g, "");
-    if (normalized.length === 14) return normalized;
-    const validSub = normalized.match(/[23]\d{13}/);
-    if (validSub) return validSub[0];
-    return normalized.slice(0, 14);
-  };
-
+  // Flagship-first OpenAI Vision + Reasoning model chain:
+  // Prioritizes gpt-5.4 (supports Responses API detail:"original" + reasoning), then gpt-5.2, gpt-5, gpt-4.1, gpt-4o.
   const buildOpenAiCandidateModels = (): string[] => {
     const now = Date.now();
-    // Prefer full high-accuracy vision models (gpt-4.1 / gpt-4o) over mini models to prevent Arabic letter/dot hallucinations
-    const rawList = [
-      preferredOpenAiModel,
-      lastWorkingOpenAiOcrModel,
+    const flagshipOrder = [
+      ...(envPreferredOpenAiModel ? [envPreferredOpenAiModel] : []),
+      "gpt-5.4",
+      "gpt-5.2",
+      "gpt-5",
       "gpt-4.1",
       "gpt-4o",
+      "gpt-5-mini",
       "gpt-4.1-mini",
       "gpt-4o-mini",
-      "gpt-5-mini",
+    ];
+
+    // If lastWorkingOpenAiOcrModel is a flagship model (not mini), try it right after env override
+    const rawList = [
+      ...(envPreferredOpenAiModel ? [envPreferredOpenAiModel] : []),
+      ...(lastWorkingOpenAiOcrModel && !/mini/i.test(lastWorkingOpenAiOcrModel)
+        ? [lastWorkingOpenAiOcrModel]
+        : []),
+      ...flagshipOrder,
     ].filter((m): m is string => Boolean(m && m.trim()));
 
     const unique = Array.from(new Set(rawList));
@@ -3281,97 +3379,261 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     return available.length > 0 ? available : [preferredOpenAiModel];
   };
 
-  const runSingleSideOcr = async (
-    img: { mimeType: string; data: string },
-    side: "front" | "back"
-  ): Promise<{ data: Record<string, any>; provider: "openai" | "gemini"; modelUsed?: string; errorMessage?: string }> => {
-    const systemInstruction =
-      side === "front"
-        ? [
-            "You are a forensic-precision Arabic OCR specialist for Egyptian National ID cards (بطاقة الرقم القومي المصرية - الوجه الأمامي).",
-            "Before reading, mentally orient the card upright so 'جمهورية مصر العربية' is at the top-right and the portrait photo is on the left.",
-            "Read EVERY Arabic character literally from the printed pixels, carefully checking every dot (ب/ت/ث/ن/ي، ج/ح/خ، د/ذ، ر/ز، س/ش، ص/ض، ط/ظ، ع/غ، ف/ق، ه/ة). NEVER guess, autocorrect, or substitute a common Egyptian name if the printed letters say something else.",
-            "NEVER include the header ('جمهورية مصر العربية' / 'بطاقة تحقيق الشخصية') or the address lines below the name inside the name fields.",
-            "Output strict JSON only matching the requested schema.",
-          ].join(" ")
-        : [
-            "You are a forensic-precision Arabic OCR specialist for Egyptian National ID cards (بطاقة الرقم القومي المصرية - الوجه الخلفي).",
-            "Before reading, mentally orient the card upright so the 14-digit National ID & barcode/issue date are at the top and 'البطاقة سارية حتى' is at the bottom.",
-            "Locate the horizontal Gender/Religion/Marital-Status row (containing ذكر/أنثى + مسلم/مسيحي + أعزب/آنسة/متزوج/متزوجة/أرمل/مطلق). The profession is STRICTLY the 1 or 2 Arabic lines located IMMEDIATELY ABOVE that row and BELOW the top National ID number.",
-            "Read every Arabic letter and its exact dots literally without guessing or truncating. Keep exact Egyptian ID wording (e.g., 'حاصل على بكالوريوس تجارة', 'طالب بكلية الهندسة', 'ربة منزل', 'بدون عمل', 'عامل زراعي', 'سائق').",
-            "NEVER include gender, religion, marital status, husband's name ('زوجة ...'), serial numbers, or expiry dates in the profession.",
-            "Output strict JSON only matching the requested schema.",
-          ].join(" ");
-
-    const prompt =
-      side === "front"
-        ? `استخرج بيانات وجه بطاقة الرقم القومي المصرية بدقة حرفية تامة (حرفاً بحرف ونقطة بنقطة) وأرجع JSON فقط بالصيغة:
-{"firstNameLine":"","restOfNameLine":"","arabicName":"","addressIgnored":"","nationalId":""}
-القواعد الإلزامية:
-1) firstNameLine: السطر الأول من الاسم العربي فقط (أسفل عنوان "بطاقة تحقيق الشخصية" مباشرة، جهة اليمين).
-2) restOfNameLine: السطر الثاني من الاسم العربي فقط (اسم الأب والجد والعائلة). يُمنع تماماً إدراج أي جزء من العنوان هنا.
-3) arabicName: الاسم الرباعي أو الخماسي الكامل بدمج firstNameLine + مسافة + restOfNameLine بدون حذف أو تعديل أو تخمين أي حرف.
-4) addressIgnored: سطرا العنوان أسفل الاسم (الشارع/القرية والمركز/المحافظة) لفصلهما تماماً عن الاسم.
-5) nationalId: الرقم القومي كاملاً أسفل يمين البطاقة والمكون من 14 رقماً بالضبط، محوّلاً من الأرقام العربية (٠١٢٣٤٥٦٧٨٩) إلى أرقام إنجليزية (0123456789) بدون أي مسافات، ويبدأ بـ 2 أو 3.`
-        : `استخرج المهنة من ظهر بطاقة الرقم القومي المصرية بدقة حرفية تامة (حرفاً بحرف ونقطة بنقطة) وأرجع JSON فقط بالصيغة:
-{"professionLine1":"","professionLine2":"","profession":"","statusRowIgnored":""}
-القواعد الإلزامية:
-1) حدد أولاً سطر (النوع والديانة والحالة الاجتماعية مثل: ذكر مسلم متزوج، أو أنثى مسلمة متزوجة، أو ذكر مسيحي أعزب) واكتبه في statusRowIgnored فقط كمرجع فاصل.
-2) professionLine1: السطر الأول للمهنة أو المؤهل أو الوظيفة الواقع مباشرة أعلى سطر statusRowIgnored وأسفل الرقم القومي العلوي.
-3) professionLine2: السطر الثاني لتكملة المهنة إن وُجد (مثل اسم الجامعة أو التخصص أو جهة العمل) بشرط أن يكون أعلى سطر statusRowIgnored؛ وإلا اتركه فارغاً "".
-4) profession: النص الكامل للمهنة بدمج professionLine1 و professionLine2 بمسافة واحدة دون اختصار أو بتر.
-5) يُمنع تماماً إدراج النوع (ذكر/أنثى) أو الديانة (مسلم/مسيحي) أو الحالة الاجتماعية (أعزب/متزوج/آنسة/أرمل/مطلق) أو اسم الزوج ("زوجة ...") أو تاريخ الصلاحية ("سارية حتى...") داخل profession. وإذا كانت المهنة "ربة منزل" أو "بدون عمل" أو "طالب..." فاكتبها كما هي تماماً.`;
-
-    let rawText = "";
-    let provider: "openai" | "gemini" = preferGemini ? "gemini" : (openAiKey ? "openai" : "gemini");
-    let modelUsed = "";
-    let openAiFailureMessage = "";
-    let geminiFailureMessage = "";
-
-    const tryOpenAi = async () => {
-      if (!openAiKey || rawText) return;
-      const openAiCandidates = buildOpenAiCandidateModels();
-      let hadModelAccessError = false;
-
-      for (const candidateModel of openAiCandidates) {
-        const isReasoningModel = /^(o1|o3|o4|gpt-5)/i.test(candidateModel);
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 25000);
-
-        try {
-          const requestBody: Record<string, any> = {
-            model: candidateModel,
-            max_completion_tokens: isReasoningModel
-              ? (side === "front" ? 900 : 700)
-              : (side === "front" ? 450 : 350),
-            response_format: { type: "json_object" },
-            messages: [
-              {
-                role: "system",
-                content: systemInstruction,
+  const buildStrictSchema = (side: "front" | "back") =>
+    side === "front"
+      ? {
+          name: "egyptian_id_front_ocr",
+          schema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              orientationDetected: {
+                type: "string",
+                enum: ["upright", "rotated_90", "rotated_180", "rotated_270"],
               },
+              allVisibleLinesTopToBottom: {
+                type: "array",
+                items: { type: "string" },
+              },
+              firstNameLine: { type: "string" },
+              restOfNameLines: {
+                type: "array",
+                items: { type: "string" },
+              },
+              fullArabicName: { type: "string" },
+              addressLines: {
+                type: "array",
+                items: { type: "string" },
+              },
+              nationalIdArabicDigits: { type: "string" },
+              nationalId: { type: "string" },
+              confidenceNotes: { type: "string" },
+            },
+            required: [
+              "orientationDetected",
+              "allVisibleLinesTopToBottom",
+              "firstNameLine",
+              "restOfNameLines",
+              "fullArabicName",
+              "addressLines",
+              "nationalIdArabicDigits",
+              "nationalId",
+              "confidenceNotes",
+            ],
+          },
+        }
+      : {
+          name: "egyptian_id_back_ocr",
+          schema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              orientationDetected: {
+                type: "string",
+                enum: ["upright", "rotated_90", "rotated_180", "rotated_270"],
+              },
+              allVisibleLinesTopToBottom: {
+                type: "array",
+                items: { type: "string" },
+              },
+              nationalIdFromBackArabicDigits: { type: "string" },
+              nationalIdFromBack: { type: "string" },
+              professionLines: {
+                type: "array",
+                items: { type: "string" },
+              },
+              fullProfession: { type: "string" },
+              statusRowIgnored: { type: "string" },
+              confidenceNotes: { type: "string" },
+            },
+            required: [
+              "orientationDetected",
+              "allVisibleLinesTopToBottom",
+              "nationalIdFromBackArabicDigits",
+              "nationalIdFromBack",
+              "professionLines",
+              "fullProfession",
+              "statusRowIgnored",
+              "confidenceNotes",
+            ],
+          },
+        };
+
+  const extractResponsesApiText = (respJson: any): string => {
+    if (typeof respJson?.output_text === "string" && respJson.output_text.trim()) {
+      return respJson.output_text.trim();
+    }
+    if (Array.isArray(respJson?.output)) {
+      const parts: string[] = [];
+      for (const item of respJson.output) {
+        if (item?.type === "message" && Array.isArray(item.content)) {
+          for (const c of item.content) {
+            if (
+              (c?.type === "output_text" || c?.type === "text") &&
+              typeof c?.text === "string"
+            ) {
+              parts.push(c.text);
+            }
+          }
+        }
+      }
+      if (parts.length > 0) return parts.join("").trim();
+    }
+    return "";
+  };
+
+  const extractNationalIdFromRawTranscript = (rawText: string): string => {
+    if (!rawText) return "";
+    const candidates: string[] = [];
+    const lines = rawText.split(/\r?\n/);
+    for (const line of lines) {
+      const latinLine = toLatinDigits(line);
+      // Match 14 digits possibly separated by spaces/dashes/dots on the same line
+      const matches = latinLine.match(/[23](?:[\s\-–—.]*\d){13}/g);
+      if (matches) {
+        for (const m of matches) {
+          const digits = m.replace(/\D/g, "");
+          if (digits.length === 14) candidates.push(digits);
+        }
+      }
+      const lineDigits = latinLine.replace(/\D/g, "");
+      if (lineDigits.length >= 14) {
+        const sub = lineDigits.match(/[23]\d{13}/);
+        if (sub) candidates.push(sub[0]);
+      }
+    }
+    const wholeDigits = toLatinDigits(rawText).replace(/\D/g, "");
+    const wholeMatch = wholeDigits.match(/[23]\d{13}/g);
+    if (wholeMatch) {
+      candidates.push(...wholeMatch);
+    }
+    return resolveBestNationalId(...candidates);
+  };
+
+  // Unified OpenAI engine supporting both pure image-to-text OCR and strict structured JSON parsing
+  // via Responses API (/v1/responses) with automatic fallback to Chat Completions (/v1/chat/completions).
+  const callOpenAiEngine = async (params: {
+    systemInstruction: string;
+    prompt: string;
+    img?: { mimeType: string; data: string };
+    strictSchema?: { name: string; schema: Record<string, any> };
+    reasoningEffort?: "low" | "medium" | "high";
+    forceModel?: string;
+    timeoutMs?: number;
+  }): Promise<{ text: string; modelUsed: string; errorMessage?: string }> => {
+    const openAiCandidates = params.forceModel
+      ? [params.forceModel]
+      : buildOpenAiCandidateModels();
+    let hadModelAccessError = false;
+    let failureMessage = "";
+    const dataUrl = params.img ? `data:${params.img.mimeType};base64,${params.img.data}` : null;
+    const effortLevel = params.reasoningEffort || "medium";
+    const timeoutMs = params.timeoutMs || (effortLevel === "high" ? 45000 : 32000);
+
+    for (const candidateModel of openAiCandidates) {
+      const isReasoningModel = /^(o1|o3|o4|gpt-5)/i.test(candidateModel);
+      const supportsOriginalDetail = Boolean(dataUrl) && /^gpt-5\.4/i.test(candidateModel);
+
+      const callResponsesApi = async (imageDetail: "original" | "high") => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const userContent: any[] = [{ type: "input_text", text: params.prompt }];
+          if (dataUrl) {
+            userContent.push({
+              type: "input_image",
+              image_url: dataUrl,
+              detail: imageDetail,
+            });
+          }
+
+          const respBody: Record<string, any> = {
+            model: candidateModel,
+            store: false,
+            instructions: params.systemInstruction,
+            max_output_tokens: isReasoningModel ? 4096 : 1800,
+            input: [
               {
                 role: "user",
-                content: [
-                  { type: "text", text: prompt },
-                  {
-                    type: "image_url",
-                    image_url: {
-                      url: `data:${img.mimeType};base64,${img.data}`,
-                      detail: "high",
-                    },
-                  },
-                ],
+                content: userContent,
               },
             ],
           };
 
+          if (params.strictSchema) {
+            respBody.text = {
+              format: {
+                type: "json_schema",
+                name: params.strictSchema.name,
+                strict: true,
+                schema: params.strictSchema.schema,
+              },
+            };
+          }
+
           if (isReasoningModel) {
-            if (/^gpt-5/i.test(candidateModel)) {
-              requestBody.reasoning_effort = "low";
-            }
+            respBody.reasoning = { effort: effortLevel };
           } else {
-            requestBody.temperature = 0;
+            respBody.temperature = 0;
+          }
+
+          const oaResponse = await fetch("https://api.openai.com/v1/responses", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Authorization": `Bearer ${openAiKey}`,
+            },
+            body: JSON.stringify(respBody),
+            signal: controller.signal,
+          });
+          const oaJson: any = await oaResponse.json().catch(() => ({}));
+          return { ok: oaResponse.ok, status: oaResponse.status, json: oaJson };
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      };
+
+      const callChatCompletionsApi = async () => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const userContent: any = dataUrl
+            ? [
+                { type: "text", text: params.prompt },
+                {
+                  type: "image_url",
+                  image_url: {
+                    url: dataUrl,
+                    detail: "high",
+                  },
+                },
+              ]
+            : params.prompt;
+
+          const chatBody: Record<string, any> = {
+            model: candidateModel,
+            max_completion_tokens: isReasoningModel ? 4096 : 1800,
+            messages: [
+              { role: "system", content: params.systemInstruction },
+              { role: "user", content: userContent },
+            ],
+          };
+
+          if (params.strictSchema) {
+            chatBody.response_format = {
+              type: "json_schema",
+              json_schema: {
+                name: params.strictSchema.name,
+                strict: true,
+                schema: params.strictSchema.schema,
+              },
+            };
+          }
+
+          if (isReasoningModel) {
+            chatBody.reasoning_effort = effortLevel;
+          } else {
+            chatBody.temperature = 0;
           }
 
           const oaResponse = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -3380,253 +3642,468 @@ app.post("/api/ocr/scan-document", async (req, res) => {
               "Content-Type": "application/json",
               "Authorization": `Bearer ${openAiKey}`,
             },
-            body: JSON.stringify(requestBody),
+            body: JSON.stringify(chatBody),
             signal: controller.signal,
           });
-
           const oaJson: any = await oaResponse.json().catch(() => ({}));
-          if (oaResponse.ok && oaJson?.choices?.[0]?.message?.content) {
-            rawText = String(oaJson.choices[0].message.content);
-            provider = "openai";
-            modelUsed = candidateModel;
-            lastWorkingOpenAiOcrModel = candidateModel;
-            openAiModelBlockedUntil.delete(candidateModel);
-            break;
-          }
-
-          const oaErrCode = String(oaJson?.error?.code || oaJson?.error?.type || `HTTP_${oaResponse.status}`);
-          if (
-            oaResponse.status === 403 ||
-            oaResponse.status === 404 ||
-            oaErrCode === "model_not_found"
-          ) {
-            hadModelAccessError = true;
-            openAiModelBlockedUntil.set(candidateModel, Date.now() + 15 * 60 * 1000);
-            if (lastWorkingOpenAiOcrModel === candidateModel) {
-              lastWorkingOpenAiOcrModel = null;
-            }
-            continue;
-          }
-
-          if (oaResponse.status === 401) {
-            openAiFailureMessage = "مفتاح OpenAI API غير صالح، يرجى التحقق من OPENAI_API_KEY في الإعدادات.";
-            break;
-          }
-          if (oaResponse.status === 429) {
-            openAiFailureMessage = "تم تجاوز رصيد أو حد استخدام OpenAI API حالياً، يرجى مراجعة الرصيد في حساب OpenAI.";
-            break;
-          }
-
-          openAiFailureMessage = `تعذر قراءة البطاقة عبر OpenAI حالياً (${oaErrCode}).`;
-          break;
-        } catch (oaErr: any) {
-          const isAbort = oaErr?.name === "AbortError";
-          openAiFailureMessage = isAbort
-            ? "انتهت مهلة الاتصال بخدمة OpenAI، يرجى إعادة المحاولة."
-            : "تعذر الاتصال بخدمة OpenAI حالياً.";
-          break;
+          return { ok: oaResponse.ok, status: oaResponse.status, json: oaJson };
         } finally {
           clearTimeout(timeoutId);
         }
-      }
+      };
 
-      if (!rawText && !openAiFailureMessage && hadModelAccessError) {
-        openAiFailureMessage =
-          "مفتاح OpenAI المستخدم لا يملك صلاحية الوصول لموديلات الرؤية (مثل gpt-4.1 أو gpt-4o أو gpt-4o-mini). يمكنك التبديل للقراءة عبر Gemini من أعلى النافذة.";
-      }
-    };
+      try {
+        let respResult = await callResponsesApi(supportsOriginalDetail ? "original" : "high");
 
-    const tryGemini = async () => {
-      if (!ai || rawText) return;
+        if (!respResult.ok && respResult.status === 400 && supportsOriginalDetail) {
+          respResult = await callResponsesApi("high");
+        }
 
-      const ocrJsonSchema =
-        side === "front"
-          ? {
-              type: "object",
-              properties: {
-                firstNameLine: { type: "string" },
-                restOfNameLine: { type: "string" },
-                arabicName: { type: "string" },
-                addressIgnored: { type: "string" },
-                nationalId: { type: "string" },
-              },
-              required: ["firstNameLine", "restOfNameLine", "arabicName", "nationalId"],
-            }
-          : {
-              type: "object",
-              properties: {
-                professionLine1: { type: "string" },
-                professionLine2: { type: "string" },
-                profession: { type: "string" },
-                statusRowIgnored: { type: "string" },
-              },
-              required: ["professionLine1", "professionLine2", "profession"],
+        if (respResult.ok) {
+          const extractedText = extractResponsesApiText(respResult.json);
+          if (extractedText) {
+            lastWorkingOpenAiOcrModel = candidateModel;
+            openAiModelBlockedUntil.delete(candidateModel);
+            return { text: extractedText, modelUsed: candidateModel };
+          }
+        }
+
+        if (!respResult.ok && respResult.status === 400) {
+          const chatResult = await callChatCompletionsApi();
+          if (chatResult.ok && chatResult.json?.choices?.[0]?.message?.content) {
+            lastWorkingOpenAiOcrModel = candidateModel;
+            openAiModelBlockedUntil.delete(candidateModel);
+            return {
+              text: String(chatResult.json.choices[0].message.content).trim(),
+              modelUsed: candidateModel,
             };
+          }
+          respResult = chatResult;
+        }
 
-      // Primary: gemini-helium (high-accuracy multimodal Flash with medium thinking for exact Arabic glyphs/dots)
-      // Fallback: gemini-3.5-flash-lite if gemini-helium is temporarily rate-limited or unavailable
-      const candidateModels = ["gemini-helium", "gemini-3.5-flash-lite"];
-      let outputText = "";
-      const now = Date.now();
-      let allGeminiCoolingDown = true;
-
-      for (const modelName of candidateModels) {
-        if ((geminiModelCooldownUntil.get(modelName) || 0) > now) {
+        const oaErrCode = String(
+          respResult.json?.error?.code ||
+            respResult.json?.error?.type ||
+            `HTTP_${respResult.status}`
+        );
+        if (
+          respResult.status === 403 ||
+          respResult.status === 404 ||
+          oaErrCode === "model_not_found"
+        ) {
+          hadModelAccessError = true;
+          openAiModelBlockedUntil.set(candidateModel, Date.now() + 15 * 60 * 1000);
+          if (lastWorkingOpenAiOcrModel === candidateModel) {
+            lastWorkingOpenAiOcrModel = null;
+          }
           continue;
         }
-        allGeminiCoolingDown = false;
-        try {
-          for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-              const interaction: any = await (ai as any).interactions.create({
-                model: modelName,
-                store: false,
-                system_instruction: systemInstruction,
-                input: [
-                  {
-                    type: "image",
-                    mime_type: img.mimeType || "image/jpeg",
-                    data: img.data,
-                  },
-                  {
-                    type: "text",
-                    text: prompt,
-                  },
-                ],
-                ...(modelName === "gemini-helium"
-                  ? { generation_config: { thinking_level: "medium" } }
-                  : {}),
-                response_format: {
-                  type: "text",
-                  mime_type: "application/json",
-                  schema: ocrJsonSchema,
-                },
-              });
-              const textOut =
-                typeof interaction?.output_text === "string"
-                  ? interaction.output_text
-                  : Array.isArray(interaction?.outputs)
-                    ? interaction.outputs
-                        .map((o: any) => (o?.type === "text" && typeof o?.text === "string" ? o.text : ""))
-                        .join("")
-                    : "";
-              if (textOut && textOut.trim()) {
-                outputText = textOut.trim();
-                modelUsed = modelName;
-              }
-              break;
-            } catch (innerErr: any) {
-              const innerStatus = typeof innerErr?.status === "number" ? innerErr.status : undefined;
-              const innerMsg = String(innerErr?.message || innerErr || "");
-              const isTransient =
-                innerStatus === 503 ||
-                innerStatus === 500 ||
-                innerMsg.includes("UNAVAILABLE") ||
-                innerMsg.includes("503");
-              if (isTransient && attempt === 0) {
-                await new Promise((r) => setTimeout(r, 600));
-                continue;
-              }
-              throw innerErr;
-            }
-          }
-          if (outputText) {
-            break;
-          }
-        } catch (err: any) {
-          const errStr = String(err?.message || err || "");
-          const errStatus = typeof err?.status === "number" ? err.status : undefined;
-          const isQuota =
-            errStatus === 429 ||
-            errStr.includes("RESOURCE_EXHAUSTED") ||
-            errStr.includes("429");
-          const isAuth =
-            errStatus === 401 ||
-            errStatus === 403 ||
-            errStr.includes("PERMISSION_DENIED") ||
-            errStr.includes("API_KEY_INVALID");
-          const isOverloaded =
-            errStatus === 503 ||
-            errStr.includes("UNAVAILABLE") ||
-            errStr.includes("503");
-          const isNotFound =
-            errStatus === 404 ||
-            errStr.includes("NOT_FOUND");
 
-          if (isQuota) {
-            geminiModelCooldownUntil.set(modelName, Date.now() + 10 * 60 * 1000);
-            geminiFailureMessage =
-              "تم استنفاد الحصة المجانية اليومية لمحرك Gemini حالياً. يرجى التبديل إلى OpenAI أو ربط مفتاح Gemini مدفوع في الإعدادات.";
-          } else if (isAuth) {
-            geminiFailureMessage =
-              "مفتاح Gemini API غير صالح أو يفتقر للصلاحيات المطلوبة، يرجى التحقق منه في إعدادات المفاتيح (Settings > Secrets).";
-          } else if (isOverloaded) {
-            if (!geminiFailureMessage) {
-              geminiFailureMessage =
-                "خوادم Gemini مزدحمة مؤقتاً (503)، يرجى إعادة المحاولة بعد ثوانٍ أو التبديل إلى OpenAI.";
-            }
-          } else if (!geminiFailureMessage) {
-            const codeHint = errStatus ? ` (HTTP ${errStatus})` : isNotFound ? " (404)" : "";
-            geminiFailureMessage = `تعذر قراءة البطاقة عبر محرك Gemini حالياً${codeHint}.`;
-          }
+        if (respResult.status === 401) {
+          failureMessage = "مفتاح OpenAI API غير صالح، يرجى التحقق من OPENAI_API_KEY في الإعدادات.";
+          break;
         }
-      }
+        if (respResult.status === 429) {
+          failureMessage = "تم تجاوز رصيد أو حد استخدام OpenAI API حالياً، يرجى مراجعة الرصيد في حساب OpenAI.";
+          break;
+        }
 
-      if (!outputText && allGeminiCoolingDown && !geminiFailureMessage) {
-        geminiFailureMessage =
-          "تم استنفاد الحصة المجانية اليومية لمحرك Gemini مؤقتاً. يرجى المحاولة لاحقاً أو التبديل إلى OpenAI.";
-      }
-
-      if (outputText) {
-        rawText = outputText;
-        provider = "gemini";
-      }
-    };
-
-    if (preferGemini) {
-      await tryGemini();
-      if (!rawText && openAiKey) {
-        await tryOpenAi();
-      }
-    } else {
-      await tryOpenAi();
-      if (!rawText && ai) {
-        await tryGemini();
+        failureMessage = `تعذر قراءة البطاقة عبر OpenAI حالياً (${oaErrCode}).`;
+        break;
+      } catch (oaErr: any) {
+        const isAbort = oaErr?.name === "AbortError";
+        failureMessage = isAbort
+          ? "انتهت مهلة الاتصال بخدمة OpenAI، يرجى إعادة المحاولة."
+          : "تعذر الاتصال بخدمة OpenAI حالياً.";
+        break;
       }
     }
 
-    if (!rawText) {
+    if (!failureMessage && hadModelAccessError) {
+      failureMessage =
+        "مفتاح OpenAI المستخدم لا يملك صلاحية الوصول لموديلات الرؤية المتقدمة (مثل gpt-5.4 أو gpt-5 أو gpt-4.1 أو gpt-4o). يرجى مراجعة صلاحيات المفتاح في حساب OpenAI.";
+    }
+
+    return {
+      text: "",
+      modelUsed: "",
+      errorMessage: failureMessage || "تعذر قراءة البطاقة عبر OpenAI حالياً، يرجى إعادة المحاولة.",
+    };
+  };
+
+  // STAGE 1: Pure Verbatim Image-to-Text Extraction via OpenAI Vision (zero JSON overhead, zero truncation)
+  const extractRawTextFromIdImage = async (
+    img: { mimeType: string; data: string },
+    side: "front" | "back"
+  ): Promise<{ rawText: string; modelUsed: string; errorMessage?: string }> => {
+    const systemInstruction =
+      side === "front"
+        ? [
+            "You are a forensic-grade Arabic OCR transcriber for Egyptian National ID cards (الوجه الأمامي لبطاقة الرقم القومي المصرية).",
+            "Your ONLY task is to transcribe EVERY SINGLE visible printed Arabic word and digit on the card verbatim, line by line, from top to bottom.",
+            "First mentally rotate the card upright so 'جمهورية مصر العربية / بطاقة تحقيق الشخصية' is at top-right and the photo is on the left.",
+            "Do NOT summarize, do NOT skip any word of the full name (first line + second line + third line if any), do NOT skip any address line, and do NOT skip any of the 14 Arabic-Indic digits of the National ID at bottom-right.",
+            "Inspect Arabic dots closely (ب/ت/ث/ن/ي، ج/ح/خ، د/ذ، ر/ز، س/ش، ص/ض، ط/ظ، ع/غ، ف/ق، ه/ة) and output ONLY the raw transcribed lines with no markdown, no bullets, and no explanations.",
+          ].join(" ")
+        : [
+            "You are a forensic-grade Arabic OCR transcriber for Egyptian National ID cards (الوجه الخلفي لبطاقة الرقم القومي المصرية).",
+            "Your ONLY task is to transcribe EVERY SINGLE visible printed Arabic word and digit on the back of the card verbatim, line by line, from top to bottom.",
+            "First mentally rotate the card upright so the 14-digit National ID & issue date are at the top and 'البطاقة سارية حتى' is at the bottom.",
+            "Do NOT summarize or truncate ANY line of the profession/qualification/workplace (capture all 1, 2, or 3 lines completely!), keep the Gender/Religion/Marital-Status line verbatim, and transcribe all 14 Arabic-Indic digits at the top accurately.",
+            "Output ONLY the raw transcribed lines with no markdown, no bullets, and no explanations.",
+          ].join(" ");
+
+    const prompt =
+      side === "front"
+        ? "استخرج كل النصوص والأرقام المطبوعة على وجه بطاقة الرقم القومي المصرية سطراً بسطر من أعلى لأسفل حرفياً بدون حذف أي كلمة من الاسم أو العنوان أو أي رقم من الأرقام الـ 14 للرقم القومي. اكتب النص المستخرج فقط بدون أي مقدمات أو تعليقات."
+        : "استخرج كل النصوص والأرقام المطبوعة على ظهر بطاقة الرقم القومي المصرية سطراً بسطر من أعلى لأسفل حرفياً بدون حذف أو اختصار أي كلمة من أسطر المهنة أو المؤهل أو الرقم القومي العلوي (14 رقماً) أو سطر النوع والديانة والحالة الاجتماعية. اكتب النص المستخرج فقط بدون أي مقدمات أو تعليقات.";
+
+    const res = await callOpenAiEngine({
+      systemInstruction,
+      prompt,
+      img,
+      reasoningEffort: "medium",
+    });
+
+    const cleanedRawText = res.text
+      .replace(/^```(?:\w+)?\n?/g, "")
+      .replace(/\n?```$/g, "")
+      .trim();
+
+    return {
+      rawText: cleanedRawText,
+      modelUsed: res.modelUsed,
+      errorMessage: res.errorMessage,
+    };
+  };
+
+  // STAGE 2: Parse Verbatim Extracted Transcript into Strict Structured Egyptian ID Fields via OpenAI
+  const parseTranscriptWithOpenAi = async (
+    rawTranscript: string,
+    side: "front" | "back",
+    forceModel?: string
+  ): Promise<{ data: Record<string, any>; modelUsed: string; errorMessage?: string }> => {
+    const strictSchema = buildStrictSchema(side);
+    const systemInstruction =
+      side === "front"
+        ? [
+            "You are an expert parser for raw OCR transcripts extracted from the FRONT of an Egyptian National ID card.",
+            "Extract the fields STRICTLY from the provided transcript without dropping, shortening, or inventing any words.",
+            "The citizen's full name (usually 4 or 5 Arabic words) appears across 2 (or 3) lines immediately below 'بطاقة تحقيق الشخصية' and immediately ABOVE the address (street/village/district/governorate).",
+            "Put the first name line into firstNameLine, ALL remaining name lines into restOfNameLines, and the complete full name into fullArabicName. Never put address words inside the name.",
+            "Extract the exact 14-digit National ID verbatim into nationalIdArabicDigits and convert every digit to Latin 0-9 into nationalId (must be 14 digits starting with 2 or 3).",
+          ].join(" ")
+        : [
+            "You are an expert parser for raw OCR transcripts extracted from the BACK of an Egyptian National ID card.",
+            "Extract the fields STRICTLY from the provided transcript without shortening or dropping any words.",
+            "Put the 14-digit National ID from the top into nationalIdFromBackArabicDigits and its Latin 0-9 version into nationalIdFromBack.",
+            "Locate the Gender/Religion/Marital-Status line (e.g. 'ذكر مسلم متزوج' / 'أنثى مسلمة متزوجة') and put it in statusRowIgnored.",
+            "Capture EVERY line (1, 2, or 3 lines) printed ABOVE statusRowIgnored and BELOW the top National ID/date into professionLines, and join all of them completely into fullProfession.",
+            "NEVER include gender, religion, marital status, husband's name ('زوجة ...'), expiry date ('البطاقة سارية حتى ...'), or factory serial numbers inside professionLines or fullProfession.",
+          ].join(" ");
+
+    const prompt =
+      side === "front"
+        ? `فيما يلي النص الكامل المستخرج حرفياً من وجه بطاقة الرقم القومي المصرية:\n"""\n${rawTranscript}\n"""\n\nقسّم النص أعلاه بدقة تامة إلى الحقول المطلوبة بدون حذف أي مقطع من الاسم الرباعي/الخماسي وبدون نقص أي رقم من الرقم القومي الـ 14 رقماً.`
+        : `فيما يلي النص الكامل المستخرج حرفياً من ظهر بطاقة الرقم القومي المصرية:\n"""\n${rawTranscript}\n"""\n\nقسّم النص أعلاه بدقة تامة إلى الحقول المطلوبة مع استخراج كامل أسطر المهنة/المؤهل بدون بتر واستخراج الرقم القومي العلوي (14 رقماً).`;
+
+    const res = await callOpenAiEngine({
+      systemInstruction,
+      prompt,
+      strictSchema,
+      reasoningEffort: "low",
+      forceModel,
+      timeoutMs: 25000,
+    });
+
+    if (res.errorMessage || !res.text) {
+      return { data: {}, modelUsed: res.modelUsed, errorMessage: res.errorMessage };
+    }
+
+    const parsed = parseJsonLoose(res.text);
+    // Deterministic cross-check against raw transcript so a valid 14-digit ID in the transcript is never lost
+    const transcriptNid = extractNationalIdFromRawTranscript(rawTranscript);
+    if (side === "front" && transcriptNid) {
+      const mergedNid = resolveBestNationalId(parsed.nationalId, parsed.nationalIdArabicDigits, transcriptNid);
+      if (mergedNid) parsed.nationalId = mergedNid;
+    } else if (side === "back" && transcriptNid) {
+      const mergedBackNid = resolveBestNationalId(
+        parsed.nationalIdFromBack,
+        parsed.nationalIdFromBackArabicDigits,
+        transcriptNid
+      );
+      if (mergedBackNid) parsed.nationalIdFromBack = mergedBackNid;
+    }
+
+    return { data: parsed, modelUsed: res.modelUsed };
+  };
+
+  // STAGE 3 (Conditional Visual Verification): Runs ONLY when Stage 1+2 still shows missing/incomplete fields
+  const runTargetedVisualVerify = async (
+    img: { mimeType: string; data: string },
+    side: "front" | "back",
+    rawTranscript: string,
+    verificationHint: string,
+    forceModel?: string
+  ): Promise<{ data: Record<string, any>; modelUsed: string; errorMessage?: string }> => {
+    const strictSchema = buildStrictSchema(side);
+    const systemInstruction =
+      side === "front"
+        ? "You are a forensic-grade Arabic OCR verifier for the FRONT of Egyptian National ID cards. Re-inspect the actual card image at pixel level alongside the initial transcript, fix any missing name words or misread/missing digits of the 14-digit National ID, and output strict complete JSON."
+        : "You are a forensic-grade Arabic OCR verifier for the BACK of Egyptian National ID cards. Re-inspect the actual card image at pixel level alongside the initial transcript, capture ALL lines (1-3 lines) of the profession above the gender/religion/marital-status line without truncation, verify the top 14-digit National ID, and output strict complete JSON.";
+
+    const prompt = `النص الأولي المستخرج من الصورة كان:\n"""\n${rawTranscript}\n"""\n\nملاحظات التدقيق الإلزامي (افحص الصورة الأصلية بدقة عالية وأصلح النقص بالكامل):\n${verificationHint}`;
+
+    const res = await callOpenAiEngine({
+      systemInstruction,
+      prompt,
+      img,
+      strictSchema,
+      reasoningEffort: "high",
+      forceModel,
+      timeoutMs: 45000,
+    });
+
+    if (res.errorMessage || !res.text) {
+      return { data: {}, modelUsed: res.modelUsed, errorMessage: res.errorMessage };
+    }
+
+    return { data: parseJsonLoose(res.text), modelUsed: res.modelUsed };
+  };
+
+  // Complete 2-Stage (+ Self-Healing Stage 3) Pipeline per card side
+  const runTextFirstVerifiedSideOcr = async (
+    img: { mimeType: string; data: string },
+    side: "front" | "back"
+  ): Promise<{
+    data: Record<string, any>;
+    rawText: string;
+    provider: "openai";
+    modelUsed?: string;
+    errorMessage?: string;
+  }> => {
+    // Stage 1: Pure verbatim text extraction from image via OpenAI Vision
+    const stage1 = await extractRawTextFromIdImage(img, side);
+    if (stage1.errorMessage || !stage1.rawText) {
       return {
         data: {},
-        provider,
-        errorMessage: preferGemini
-          ? (geminiFailureMessage || openAiFailureMessage || "تعذر قراءة البطاقة عبر Gemini حالياً، يرجى إعادة المحاولة.")
-          : (openAiFailureMessage || geminiFailureMessage || "تعذر قراءة البطاقة حالياً، يرجى إعادة المحاولة."),
+        rawText: "",
+        provider: "openai",
+        modelUsed: stage1.modelUsed,
+        errorMessage: stage1.errorMessage || "تعذر استخراج النص من صورة البطاقة عبر OpenAI.",
       };
     }
 
-    return { data: parseJsonLoose(rawText), provider, modelUsed };
+    // Stage 2: Dedicated OpenAI structured parsing from the extracted text
+    const stage2 = await parseTranscriptWithOpenAi(stage1.rawText, side, stage1.modelUsed || undefined);
+    const baseData: Record<string, any> = stage2.data || {};
+    const activeModel = stage2.modelUsed || stage1.modelUsed;
+    let finalRawText = stage1.rawText;
+
+    if (side === "front") {
+      const name1 = assembleArabicName(baseData);
+      const name1Words = name1.split(/\s+/).filter(Boolean);
+      const nid1 = resolveBestNationalId(
+        baseData.nationalId,
+        baseData.nationalIdArabicDigits,
+        extractNationalIdFromRawTranscript(stage1.rawText)
+      );
+      const nid1Valid = isStructurallyValidEgyptianNationalId(nid1);
+
+      const issues: string[] = [];
+      if (name1Words.length < 4) {
+        issues.push(
+          `الاستخراج الأول أعطى الاسم ("${name1 || "فارغ"}") بعدد (${name1Words.length}) مقاطع فقط! بطاقة الرقم القومي المصرية تحتوي على 4 أو 5 مقاطع للاسم على سطرين أعلى يمين البطاقة. اقرأ السطر الأول والسطر الثاني (والثالث إن وجد) بالكامل دون حذف أي مقطع.`
+        );
+      }
+      if (!nid1Valid) {
+        issues.push(
+          `الاستخراج الأول أعطى الرقم القومي ("${nid1 || "فارغ"}") وهو غير مكتمل أو غير صالح (يجب أن يكون 14 رقماً بالضبط تبدأ بـ 2 أو 3 مع تاريخ ميلاد وكود محافظة صحيح). أعد قراءة الأرقام الـ 14 المطبوعة أسفل يمين البطاقة رقماً برقم بدقة.`
+        );
+      }
+
+      if (issues.length > 0) {
+        const stage3 = await runTargetedVisualVerify(
+          img,
+          "front",
+          stage1.rawText,
+          issues.join("\n"),
+          activeModel || undefined
+        );
+        if (!stage3.errorMessage && Object.keys(stage3.data).length > 0) {
+          const name2 = assembleArabicName(stage3.data);
+          const name2Words = name2.split(/\s+/).filter(Boolean);
+          const nid2 = resolveBestNationalId(
+            stage3.data.nationalId,
+            stage3.data.nationalIdArabicDigits
+          );
+          const nid2Valid = isStructurallyValidEgyptianNationalId(nid2);
+
+          const bestName =
+            name2Words.length > name1Words.length || (!name1 && name2)
+              ? name2
+              : name1;
+          const bestNid = nid2Valid
+            ? nid2
+            : nid1Valid
+              ? nid1
+              : nid2.length > nid1.length
+                ? nid2
+                : nid1;
+
+          if (
+            Array.isArray(stage3.data.allVisibleLinesTopToBottom) &&
+            stage3.data.allVisibleLinesTopToBottom.length > 0
+          ) {
+            const v3Text = stage3.data.allVisibleLinesTopToBottom.join("\n").trim();
+            if (v3Text.length > finalRawText.length) {
+              finalRawText = v3Text;
+            }
+          }
+
+          return {
+            data: {
+              ...baseData,
+              ...stage3.data,
+              fullArabicName: bestName,
+              arabicName: bestName,
+              nationalId: bestNid,
+            },
+            rawText: finalRawText,
+            provider: "openai",
+            modelUsed: stage3.modelUsed || activeModel,
+          };
+        }
+      }
+
+      return {
+        data: {
+          ...baseData,
+          fullArabicName: name1,
+          arabicName: name1,
+          nationalId: nid1,
+        },
+        rawText: finalRawText,
+        provider: "openai",
+        modelUsed: activeModel,
+      };
+    } else {
+      const prof1 = cleanProfessionText(baseData);
+      const nidBack1 = resolveBestNationalId(
+        baseData.nationalIdFromBack,
+        baseData.nationalIdFromBackArabicDigits,
+        extractNationalIdFromRawTranscript(stage1.rawText)
+      );
+      const nidBack1Valid = isStructurallyValidEgyptianNationalId(nidBack1);
+
+      const issues: string[] = [];
+      if (!prof1 || prof1.length < 3) {
+        issues.push(
+          `الاستخراج الأول لم يلتقط المهنة كاملة ("${prof1 || "فارغ"}"). افحص ظهر البطاقة بدقة: المهنة تقع مباشرة أعلى سطر (ذكر/أنثى + مسلم/مسيحي + الحالة الاجتماعية) وتحت الرقم القومي العلوي، وقد تكون سطراً أو سطرين أو ثلاثة أسطر. استخرجها كاملة بدون اختصار.`
+        );
+      }
+      if (nidBack1 && !nidBack1Valid) {
+        issues.push(
+          `الرقم القومي المقروء من أعلى ظهر البطاقة ("${nidBack1}") غير مكتمل (يجب أن يكون 14 رقماً صالحاً). أعد قراءته بدقة.`
+        );
+      }
+
+      if (issues.length > 0) {
+        const stage3 = await runTargetedVisualVerify(
+          img,
+          "back",
+          stage1.rawText,
+          issues.join("\n"),
+          activeModel || undefined
+        );
+        if (!stage3.errorMessage && Object.keys(stage3.data).length > 0) {
+          const prof2 = cleanProfessionText(stage3.data);
+          const nidBack2 = resolveBestNationalId(
+            stage3.data.nationalIdFromBack,
+            stage3.data.nationalIdFromBackArabicDigits
+          );
+          const nidBack2Valid = isStructurallyValidEgyptianNationalId(nidBack2);
+
+          const bestProf = prof2.length > prof1.length ? prof2 : prof1;
+          const bestNidBack = nidBack2Valid
+            ? nidBack2
+            : nidBack1Valid
+              ? nidBack1
+              : nidBack2.length > nidBack1.length
+                ? nidBack2
+                : nidBack1;
+
+          if (
+            Array.isArray(stage3.data.allVisibleLinesTopToBottom) &&
+            stage3.data.allVisibleLinesTopToBottom.length > 0
+          ) {
+            const v3Text = stage3.data.allVisibleLinesTopToBottom.join("\n").trim();
+            if (v3Text.length > finalRawText.length) {
+              finalRawText = v3Text;
+            }
+          }
+
+          return {
+            data: {
+              ...baseData,
+              ...stage3.data,
+              fullProfession: bestProf,
+              profession: bestProf,
+              nationalIdFromBack: bestNidBack,
+            },
+            rawText: finalRawText,
+            provider: "openai",
+            modelUsed: stage3.modelUsed || activeModel,
+          };
+        }
+      }
+
+      return {
+        data: {
+          ...baseData,
+          fullProfession: prof1,
+          profession: prof1,
+          nationalIdFromBack: nidBack1,
+        },
+        rawText: finalRawText,
+        provider: "openai",
+        modelUsed: activeModel,
+      };
+    }
   };
 
   try {
-    // Run front and back concurrently when both are supplied (cuts vision prefill latency in half!)
+    // Run front and back concurrently: Stage 1 (Verbatim Image-to-Text via OpenAI) -> Stage 2 (Structured Parsing via OpenAI) -> Stage 3 (Targeted Visual Verification if needed)
     const tasks: Promise<{
       side: "front" | "back";
-      res: { data: Record<string, any>; provider: "openai" | "gemini"; modelUsed?: string; errorMessage?: string };
+      res: {
+        data: Record<string, any>;
+        rawText: string;
+        provider: "openai";
+        modelUsed?: string;
+        errorMessage?: string;
+      };
     }>[] = [];
     if (frontParsed) {
-      tasks.push(runSingleSideOcr(frontParsed, "front").then((r) => ({ side: "front" as const, res: r })));
+      tasks.push(
+        runTextFirstVerifiedSideOcr(frontParsed, "front").then((r) => ({ side: "front" as const, res: r }))
+      );
     }
     if (backParsed) {
-      tasks.push(runSingleSideOcr(backParsed, "back").then((r) => ({ side: "back" as const, res: r })));
+      tasks.push(
+        runTextFirstVerifiedSideOcr(backParsed, "back").then((r) => ({ side: "back" as const, res: r }))
+      );
     }
 
     const results = await Promise.all(tasks);
     const extracted: any = {};
-    let provider: "openai" | "gemini" = preferGemini ? "gemini" : (openAiKey ? "openai" : "gemini");
+    const rawTextResult: { front?: string; back?: string } = {};
+    const provider: "openai" = "openai";
     let modelUsed = "";
     let anySuccess = false;
     let firstError = "";
+    let frontNationalId = "";
+    let backNationalId = "";
 
     for (const item of results) {
       if (item.res.errorMessage) {
@@ -3634,16 +4111,29 @@ app.post("/api/ocr/scan-document", async (req, res) => {
         continue;
       }
       anySuccess = true;
-      provider = item.res.provider;
       if (item.res.modelUsed) modelUsed = item.res.modelUsed;
       if (item.side === "front") {
+        if (item.res.rawText) rawTextResult.front = item.res.rawText;
         const cleanedName = assembleArabicName(item.res.data);
         if (cleanedName) extracted.arabicName = cleanedName;
-        const cleanedNid = cleanNationalId(item.res.data.nationalId);
-        if (cleanedNid) extracted.nationalId = cleanedNid;
+        frontNationalId = resolveBestNationalId(
+          item.res.data.nationalId,
+          item.res.data.nationalIdArabicDigits,
+          extractNationalIdFromRawTranscript(item.res.rawText)
+        );
+        if (frontNationalId) extracted.nationalId = frontNationalId;
       } else {
+        if (item.res.rawText) rawTextResult.back = item.res.rawText;
         const cleanedProf = cleanProfessionText(item.res.data);
         if (cleanedProf) extracted.profession = cleanedProf;
+        backNationalId = resolveBestNationalId(
+          item.res.data.nationalIdFromBack,
+          item.res.data.nationalIdFromBackArabicDigits,
+          extractNationalIdFromRawTranscript(item.res.rawText)
+        );
+        if (backNationalId) {
+          extracted.nationalIdFromBack = backNationalId;
+        }
       }
     }
 
@@ -3651,6 +4141,20 @@ app.post("/api/ocr/scan-document", async (req, res) => {
       return res.status(502).json({
         error: firstError || "تعذر قراءة البطاقة حالياً، يرجى إعادة المحاولة.",
       });
+    }
+
+    // Cross-side National ID reconciliation when both front & back are present in one call
+    if (backNationalId) {
+      if (!frontNationalId) {
+        extracted.nationalId = backNationalId;
+      } else if (
+        !isStructurallyValidEgyptianNationalId(frontNationalId) &&
+        isStructurallyValidEgyptianNationalId(backNationalId)
+      ) {
+        extracted.nationalId = backNationalId;
+      } else if (frontNationalId === backNationalId && isStructurallyValidEgyptianNationalId(frontNationalId)) {
+        extracted.nationalIdVerifiedBothSides = true;
+      }
     }
 
     if (extracted.nationalId && extracted.nationalId.length === 14) {
@@ -3663,21 +4167,172 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     }
 
     const elapsedMs = Date.now() - startedAt;
+    const finalModelLabel = modelUsed || lastWorkingOpenAiOcrModel || preferredOpenAiModel;
     console.log(
-      `[OCR] Done in ${elapsedMs}ms via ${provider} (${modelUsed || (provider === "openai" ? (lastWorkingOpenAiOcrModel || preferredOpenAiModel) : "gemini-helium")}) type=${documentType || (isBackOnly ? "national_id_back" : hasBack ? "national_id_both" : "national_id_front")}`
+      `[OCR 2-Stage Text->Parse] Done in ${elapsedMs}ms via ${provider} (${finalModelLabel}) type=${documentType || (isBackOnly ? "national_id_back" : hasBack ? "national_id_both" : "national_id_front")} nameWords=${(extracted.arabicName || "").split(/\s+/).filter(Boolean).length} nidLen=${(extracted.nationalId || "").length} profLen=${(extracted.profession || "").length}`
     );
 
     res.json({
       status: "success",
       provider,
+      model: finalModelLabel,
+      pipeline: "openai_text_extract_then_parse",
+      rawText: rawTextResult,
       extracted,
       documentType: documentType || (isBackOnly ? "national_id_back" : hasBack ? "national_id_both" : "national_id_front"),
-      message: "تم استخراج بيانات البطاقة بنجاح"
+      message: "تم استخراج النص وبيانات البطاقة بنجاح عبر OpenAI"
     });
   } catch (err: any) {
     console.error("AI OCR Document Scanner Error:", err?.message || err);
     res.status(500).json({ error: "فشل استخراج البيانات من البطاقة، يرجى إعادة المحاولة." });
   }
+});
+
+// 1A-1B. Re-parse Edited/Extracted Egyptian National ID Text via OpenAI
+app.post("/api/ocr/parse-text", async (req, res) => {
+  const { frontText, backText } = req.body || {};
+  const cleanFrontText = typeof frontText === "string" ? frontText.trim().slice(0, 6000) : "";
+  const cleanBackText = typeof backText === "string" ? backText.trim().slice(0, 6000) : "";
+
+  if (!cleanFrontText && !cleanBackText) {
+    return res.status(400).json({ error: "يرجى إدخال نص البطاقة لتحليله." });
+  }
+
+  const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+  if (!openAiKey) {
+    return res.status(503).json({
+      error: "ميزة تحليل نص البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم."
+    });
+  }
+
+  const toLatinDigits = (value: unknown): string =>
+    String(value || "")
+      .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d).toString())
+      .replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d).toString());
+
+  const extractNidFromText = (raw: string): string => {
+    const latin = toLatinDigits(raw);
+    const match = latin.match(/[23](?:[\s\-–—.]*\d){13}/);
+    if (match) return match[0].replace(/\D/g, "");
+    const digits = latin.replace(/\D/g, "");
+    const sub = digits.match(/[23]\d{13}/);
+    return sub ? sub[0] : "";
+  };
+
+  const preferredModel = (process.env.OPENAI_OCR_MODEL || "").trim() || lastWorkingOpenAiOcrModel || "gpt-5.4";
+  const candidateModels = Array.from(
+    new Set([preferredModel, "gpt-5.4", "gpt-5.2", "gpt-5", "gpt-4.1", "gpt-4o", "gpt-4o-mini"])
+  );
+
+  const schema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      fullArabicName: { type: "string" },
+      nationalId: { type: "string" },
+      nationalIdFromBack: { type: "string" },
+      fullProfession: { type: "string" },
+    },
+    required: ["fullArabicName", "nationalId", "nationalIdFromBack", "fullProfession"],
+  };
+
+  const prompt = [
+    "استخرج بيانات بطاقة الرقم القومي المصرية بدقة تامة من النص التالي بدون حذف أي مقطع من الاسم الرباعي/الخماسي وبدون بتر أي كلمة من المهنة:",
+    cleanFrontText ? `\n[نص وجه البطاقة]:\n${cleanFrontText}` : "",
+    cleanBackText ? `\n[نص ظهر البطاقة]:\n${cleanBackText}` : "",
+    "\nقواعد صارمة:\n- fullArabicName: الاسم بالكامل بالعربية فقط بدون عنوان أو أرقام.\n- nationalId: الرقم القومي الـ 14 رقماً بالأرقام الإنجليزية (0-9) من الوجه.\n- nationalIdFromBack: الرقم القومي الـ 14 رقماً بالأرقام الإنجليزية من الظهر إن وجد.\n- fullProfession: المهنة أو المؤهل الكامل من الظهر بدون النوع أو الديانة أو الحالة الاجتماعية أو اسم الزوج أو تاريخ الانتهاء.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  for (const model of candidateModels) {
+    const isReasoning = /^(o1|o3|o4|gpt-5)/i.test(model);
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 25000);
+      try {
+        const body: Record<string, any> = {
+          model,
+          max_completion_tokens: isReasoning ? 2048 : 800,
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "egyptian_id_text_parse",
+              strict: true,
+              schema,
+            },
+          },
+          messages: [
+            {
+              role: "system",
+              content:
+                "You extract structured Egyptian National ID fields (fullArabicName, 14-digit nationalId, nationalIdFromBack, fullProfession) verbatim from Arabic OCR text without dropping any words or digits.",
+            },
+            { role: "user", content: prompt },
+          ],
+        };
+        if (isReasoning) {
+          body.reasoning_effort = "low";
+        } else {
+          body.temperature = 0;
+        }
+
+        const oaResp = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${openAiKey}`,
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+        const oaJson: any = await oaResp.json().catch(() => ({}));
+        if (!oaResp.ok) {
+          if (oaResp.status === 403 || oaResp.status === 404) continue;
+          return res.status(502).json({ error: "تعذر تحليل النص عبر OpenAI حالياً، يرجى إعادة المحاولة." });
+        }
+
+        const content = String(oaJson?.choices?.[0]?.message?.content || "").trim();
+        const parsed = JSON.parse(content || "{}");
+        const frontNid =
+          toLatinDigits(parsed.nationalId || "").replace(/\D/g, "").slice(0, 14) ||
+          extractNidFromText(cleanFrontText);
+        const backNid =
+          toLatinDigits(parsed.nationalIdFromBack || "").replace(/\D/g, "").slice(0, 14) ||
+          extractNidFromText(cleanBackText);
+        const resolvedNid = frontNid.length === 14 ? frontNid : backNid.length === 14 ? backNid : frontNid || backNid;
+
+        const extracted: Record<string, any> = {
+          arabicName: String(parsed.fullArabicName || "").replace(/\s+/g, " ").trim(),
+          nationalId: resolvedNid,
+          nationalIdFromBack: backNid,
+          profession: String(parsed.fullProfession || "").replace(/\s+/g, " ").trim(),
+        };
+
+        if (resolvedNid.length === 14) {
+          const nidInfo = parseEgyptianNationalId(resolvedNid);
+          if (nidInfo) {
+            extracted.birthDate = nidInfo.birthDate;
+            extracted.calculatedAge = nidInfo.age;
+            extracted.gender = nidInfo.gender;
+          }
+        }
+
+        return res.json({
+          status: "success",
+          provider: "openai",
+          model,
+          extracted,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return res.status(502).json({ error: "تعذر تحليل النص عبر OpenAI حالياً." });
 });
 
 // 1A-2. Customer Passport Portrait Studio — OpenAI + Artguru Pipeline

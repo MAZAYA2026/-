@@ -285,6 +285,7 @@ export default function ThermalReceipt({
             {/* Customers & Services */}
             <div className="space-y-4">
               {invoice.customers.map((customer, cIdx) => {
+                const isMultiCustomer = invoice.customers.length > 1;
                 // Determine if this customer has passport services (# or ##)
                 // We'll examine the actual names of the services inside invoice customers
                 const hasPassportService = customer.services.some(s => {
@@ -292,11 +293,19 @@ export default function ThermalReceipt({
                 });
 
                 return (
-                  <div key={cIdx} className="bg-white p-2.5 rounded-xs border-2 border-black">
-                    {/* Customer Info */}
-                    <div className="font-bold text-[13px] text-black">
-                      {cIdx + 1}. {customer.arabicName}
-                    </div>
+                  <React.Fragment key={cIdx}>
+                    {isMultiCustomer && cIdx > 0 && (
+                      <div className="border-t-[3px] border-black my-2.5" />
+                    )}
+                    <div
+                      className={`bg-white p-2.5 rounded-xs ${
+                        isMultiCustomer ? "border-[3px] border-black" : "border-2 border-black"
+                      }`}
+                    >
+                      {/* Customer Info */}
+                      <div className="font-bold text-[13px] text-black">
+                        {cIdx + 1}. {customer.arabicName}
+                      </div>
                     {(() => {
                       const rawEn = (customer.englishName || "").trim();
                       const resolvedText =
@@ -462,6 +471,7 @@ export default function ThermalReceipt({
                       );
                     })()}
                   </div>
+                  </React.Fragment>
                 );
               })}
             </div>

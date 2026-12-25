@@ -706,13 +706,21 @@ export async function scanDocumentWithAI(params: {
   frontImage?: string;
   backImage?: string;
   documentType: "national_id_both" | "national_id_front" | "national_id_back";
-  preferredProvider?: "openai" | "gemini";
+  preferredProvider?: "openai";
 }): Promise<{
   status: string;
-  provider?: "openai" | "gemini";
+  provider?: "openai";
+  model?: string;
+  pipeline?: string;
+  rawText?: {
+    front?: string;
+    back?: string;
+  };
   extracted: {
     arabicName?: string;
     nationalId?: string;
+    nationalIdFromBack?: string;
+    nationalIdVerifiedBothSides?: boolean;
     birthDate?: string;
     profession?: string;
     gender?: string;
@@ -793,6 +801,39 @@ export async function scanDocumentWithAI(params: {
   }
 
   throw new Error("تعذر قراءة استجابة مسح البطاقة من الخادم، يرجى إعادة المحاولة.");
+}
+
+export async function parseExtractedIdTextWithAI(params: {
+  frontText?: string;
+  backText?: string;
+}): Promise<{
+  status: string;
+  provider?: "openai";
+  model?: string;
+  extracted: {
+    arabicName?: string;
+    nationalId?: string;
+    nationalIdFromBack?: string;
+    birthDate?: string;
+    profession?: string;
+    gender?: string;
+    calculatedAge?: number;
+  };
+}> {
+  const response = await fetch("/api/ocr/parse-text", {
+    method: "POST",
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || "تعذر تحليل النص المستخرج عبر OpenAI، يرجى إعادة المحاولة.");
+  }
+  return data;
 }
 
 export type PassportPhotoSuitStyle = "mens_suit_tie" | "mens_suit_open" | "womens_blazer" | "keep_original";

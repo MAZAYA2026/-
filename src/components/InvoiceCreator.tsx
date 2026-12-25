@@ -44,6 +44,7 @@ export default function InvoiceCreator({
   // Master form state: list of customers on this invoice
   const [customers, setCustomers] = useState<CustomerInput[]>([createEmptyCustomer()]);
   const [collapsedCustomers, setCollapsedCustomers] = useState<Record<number, boolean>>({});
+  const [collapsedServices, setCollapsedServices] = useState<Record<string, boolean>>({});
   const [expandedServiceDetails, setExpandedServiceDetails] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<{ [key: string]: string }>({});
@@ -185,6 +186,7 @@ export default function InvoiceCreator({
     );
     setCustomers(newCustomers);
     setCollapsedCustomers({});
+    setCollapsedServices({});
     setIsSelectProspectModalOpen(false);
     setSelectedProspectIds([]);
   };
@@ -203,6 +205,7 @@ export default function InvoiceCreator({
       );
       setCustomers(prefilledList);
       setCollapsedCustomers({});
+      setCollapsedServices({});
     }
   }, [initialCustomersToCreate, initialCustomerToCreate]);
 
@@ -625,12 +628,19 @@ export default function InvoiceCreator({
 
     setCustomers(updated);
 
-    // Smooth counter workflow: once the first valid service is selected, auto-focus customer Arabic name
+    // Automatically collapse this service card once a valid service is selected so it doesn't occupy vertical space
+    const serviceKey = `${cIdx}-${sIdx}`;
+    setCollapsedServices((prev) => ({
+      ...prev,
+      [serviceKey]: Boolean(matched),
+    }));
+
+    // Smooth counter workflow: once the first valid service is selected, auto-focus customer Arabic name after Step 2 mounts
     if (!wasUnlocked && nowUnlocked) {
       setTimeout(() => {
         const nameInput = document.getElementById(`customer-arabic-name-${cIdx}`) as HTMLInputElement | null;
         nameInput?.focus();
-      }, 40);
+      }, 60);
     }
   };
 
@@ -868,11 +878,13 @@ export default function InvoiceCreator({
     const updated = customers.filter((_, idx) => idx !== cIdx);
     setCustomers(updated);
     setCollapsedCustomers({});
+    setCollapsedServices({});
     setScanFeedbackByCustomer({});
   };
 
   const addServiceToCustomer = (cIdx: number) => {
     const updated = [...customers];
+    const newSIdx = updated[cIdx].services.length;
     updated[cIdx].services.push({
       serviceId: "",
       quantity: 1,
@@ -880,6 +892,14 @@ export default function InvoiceCreator({
       deliveryDate: ""
     });
     setCustomers(updated);
+    setCollapsedServices((prev) => ({
+      ...prev,
+      [`${cIdx}-${newSIdx}`]: false,
+    }));
+    setTimeout(() => {
+      const selectEl = document.getElementById(`customer-service-select-${cIdx}-${newSIdx}`) as HTMLSelectElement | null;
+      selectEl?.focus();
+    }, 30);
   };
 
   const removeServiceFromCustomer = (cIdx: number, sIdx: number) => {
@@ -904,6 +924,21 @@ export default function InvoiceCreator({
     );
 
     setCustomers(updated);
+    setCollapsedServices((prev) => {
+      const next: Record<string, boolean> = {};
+      Object.entries(prev).forEach(([key, val]) => {
+        const [kC, kS] = key.split("-").map(Number);
+        const isCol = Boolean(val);
+        if (kC !== cIdx) {
+          next[key] = isCol;
+        } else if (kS < sIdx) {
+          next[key] = isCol;
+        } else if (kS > sIdx) {
+          next[`${kC}-${kS - 1}`] = isCol;
+        }
+      });
+      return next;
+    });
   };
 
   // Form Validation
@@ -937,10 +972,7 @@ export default function InvoiceCreator({
             "إلزامي: اختر حالة الترجمة (نفس الجواز السابق، أم الترجمة مختلفة عن الجواز السابق، أم من واقع تفويض العميل).";
           isValid = false;
         }
-        if (!cust.nationalId.trim()) {
-          newErrors[`c-${cIdx}-nationalId`] = "الرقم القومي إلزامي لخدمات الجوازات.";
-          isValid = false;
-        } else if (cust.nationalId.length !== 14) {
+        if (cust.nationalId.trim() && cust.nationalId.trim().length !== 14) {
           newErrors[`c-${cIdx}-nationalId`] = "الرقم القومي يجب أن يتكون من 14 رقماً بالكامل.";
           isValid = false;
         }
@@ -1114,6 +1146,7 @@ export default function InvoiceCreator({
       // Clear Form
       setCustomers([createEmptyCustomer()]);
       setCollapsedCustomers({});
+      setCollapsedServices({});
       setExpandedServiceDetails({});
       setScanFeedbackByCustomer({});
       setErrors({});
@@ -1519,7 +1552,7 @@ export default function InvoiceCreator({
         )}
 
         {/* Horizontal Widescreen Customer Cards */}
-        <div className="space-y-3">
+        <div className={customers.length > 1 ? "space-y-5" : "space-y-3"}>
           {customers.map((customer, cIdx) => {
             const isPass = isPassportRelated(customer);
             const customerAgeInfo = isPass
@@ -1532,15 +1565,29 @@ export default function InvoiceCreator({
             const customerTotal = customer.services.reduce((sum, s) => sum + (s.price || 0), 0);
             const customerOrdinal = getArabicOrdinalLabel(cIdx);
             const isCollapsed = customers.length > 1 && Boolean(collapsedCustomers[cIdx]);
+            const isMultiCustomer = customers.length > 1;
 
             return (
-              <div
-                key={cIdx}
-                id={`invoice-customer-card-${cIdx}`}
-                className={`bg-white rounded-2xl shadow-sm overflow-hidden relative transition-all ${theme.cardBorder}`}
-              >
-                {/* Compact Customer Header Strip */}
-                <div className={`px-5 py-2.5 flex flex-wrap justify-between items-center gap-2 ${theme.headerBg}`}>
+              <React.Fragment key={cIdx}>
+                {isMultiCustomer && cIdx > 0 && (
+                  <div className="flex items-center gap-3 py-1 select-none" aria-hidden="true">
+                    <div className="flex-1 border-t-[3px] border-black" />
+                    <span className="px-4 py-1 rounded-lg bg-black text-white text-xs font-extrabold shadow-xs whitespace-nowrap">
+                      العميل {customerOrdinal}
+                    </span>
+                    <div className="flex-1 border-t-[3px] border-black" />
+                  </div>
+                )}
+                <div
+                  id={`invoice-customer-card-${cIdx}`}
+                  className={`bg-white rounded-2xl overflow-hidden relative transition-all ${
+                    isMultiCustomer
+                      ? "border-[3px] border-black ring-2 ring-black/15 shadow-md"
+                      : `shadow-sm ${theme.cardBorder}`
+                  }`}
+                >
+                  {/* Compact Customer Header Strip */}
+                  <div className={`px-5 py-2.5 flex flex-wrap justify-between items-center gap-2 ${theme.headerBg}`}>
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span className={`w-7 h-7 rounded-lg text-sm font-black font-mono flex items-center justify-center shrink-0 ${theme.badgeBg}`}>
                       {cIdx + 1}
@@ -1632,8 +1679,25 @@ export default function InvoiceCreator({
                     {/* =================================================================== */}
                     {/* STEP 1 (TOP): Requested Services for this Customer (Full Width)     */}
                     {/* =================================================================== */}
-                    <div className={`p-4 sm:p-6 space-y-4 min-w-0 ${theme.servicesBoxBg}`}>
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-3">
+                    {(() => {
+                      const allServicesCollapsed =
+                        customer.services.length > 0 &&
+                        customer.services.every((srv, sIdx) => {
+                          const hasObj = services.some((s) => s.id === srv.serviceId || s.name === srv.serviceId);
+                          return hasObj && Boolean(collapsedServices[`${cIdx}-${sIdx}`]) && !errors[`c-${cIdx}-s-${sIdx}-id`];
+                        });
+
+                      return (
+                    <div
+                      className={`${
+                        allServicesCollapsed ? "px-4 py-3 sm:px-5 sm:py-3 space-y-2.5" : "p-4 sm:p-6 space-y-4"
+                      } min-w-0 transition-all ${theme.servicesBoxBg}`}
+                    >
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-2.5 ${
+                          allServicesCollapsed ? "pb-1.5" : "border-b border-slate-200/80 pb-3"
+                        }`}
+                      >
                         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
                           <span className="w-7 h-7 rounded-lg bg-slate-900 text-white text-xs font-black font-mono flex items-center justify-center shrink-0">
                             1
@@ -1650,39 +1714,107 @@ export default function InvoiceCreator({
                         <button
                           type="button"
                           onClick={() => addServiceToCustomer(cIdx)}
-                          className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap shrink-0 ${theme.addServiceBtn}`}
+                          className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap shrink-0 ${theme.addServiceBtn}`}
                         >
                           <Plus className="w-4 h-4" />
                           <span>إضافة خدمة أخرى</span>
                         </button>
                       </div>
 
-                      <div className="space-y-3.5">
+                      <div className={allServicesCollapsed ? "space-y-2" : "space-y-3.5"}>
                         {customer.services.map((srv, sIdx) => {
                           const selectedServiceObj = services.find((s) => s.id === srv.serviceId || s.name === srv.serviceId);
                           const sTheme = getServiceItemTheme(sIdx);
+                          const serviceKey = `${cIdx}-${sIdx}`;
+                          const isServiceCollapsed =
+                            Boolean(selectedServiceObj) &&
+                            Boolean(collapsedServices[serviceKey]) &&
+                            !errors[`c-${cIdx}-s-${sIdx}-id`];
+                          const serviceFinesTotal = (srv.fineAmount || 0) * srv.quantity;
 
                           return (
                             <div key={sIdx} className={`rounded-2xl overflow-hidden transition-all ${sTheme.wrapper}`}>
-                              {/* Service Sub-Header */}
-                              <div className={`px-4 py-2.5 flex items-center justify-between gap-2 ${sTheme.headerBg}`}>
-                                <div className="flex items-center gap-2.5 min-w-0">
+                              {/* Service Sub-Header (Clickable to expand/collapse once a service is selected) */}
+                              <div
+                                onClick={() => {
+                                  if (!selectedServiceObj) return;
+                                  setCollapsedServices((prev) => ({
+                                    ...prev,
+                                    [serviceKey]: !prev[serviceKey],
+                                  }));
+                                }}
+                                className={`px-4 ${
+                                  isServiceCollapsed ? "py-2.5" : "py-2.5"
+                                } flex flex-wrap items-center justify-between gap-2 ${sTheme.headerBg} ${
+                                  selectedServiceObj ? "cursor-pointer select-none hover:brightness-[0.98] transition-all" : ""
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
                                   <span className={`px-2.5 py-0.5 rounded-md text-xs font-black shrink-0 ${sTheme.badge}`}>
                                     خدمة {sIdx + 1}
                                   </span>
-                                  <span className={`text-sm sm:text-base font-extrabold truncate ${sTheme.title}`}>
+                                  <span className={`text-sm sm:text-base font-black truncate ${sTheme.title}`}>
                                     {selectedServiceObj ? selectedServiceObj.name : "اختر الخدمة من القائمة"}
                                   </span>
+
+                                  {isServiceCollapsed && selectedServiceObj && (
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+                                      {srv.quantity > 1 && (
+                                        <span className="px-2 py-0.5 rounded-md bg-white/90 border border-slate-300 text-slate-900 font-mono font-black">
+                                          ×{srv.quantity}
+                                        </span>
+                                      )}
+                                      {srv.deliveryDate && (
+                                        <span className="px-2 py-0.5 rounded-md bg-white/90 border border-amber-300 text-amber-900 inline-flex items-center gap-1">
+                                          <Calendar className="w-3.5 h-3.5 shrink-0" />
+                                          <span>
+                                            الاستلام: {getArabicDayName(srv.deliveryDate) ? `${getArabicDayName(srv.deliveryDate)} ` : ""}{srv.deliveryDate}
+                                          </span>
+                                        </span>
+                                      )}
+                                      {serviceFinesTotal > 0 && (
+                                        <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-950 font-mono font-extrabold">
+                                          + غرامات {serviceFinesTotal} ج.م
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
 
-                                <div className="flex items-center gap-2.5 shrink-0">
+                                <div className="flex items-center gap-2 shrink-0">
                                   <span className="text-base sm:text-lg font-mono font-black tabular-nums text-slate-900">
                                     {srv.price.toFixed(0)} ج.م
                                   </span>
+
+                                  {selectedServiceObj && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setCollapsedServices((prev) => ({
+                                          ...prev,
+                                          [serviceKey]: !prev[serviceKey],
+                                        }));
+                                      }}
+                                      className="px-2.5 py-1 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                      title={isServiceCollapsed ? "فتح الخدمة لتعديل البيانات أو إضافة غرامة" : "طي الخدمة لتوفير المساحة"}
+                                    >
+                                      <span>{isServiceCollapsed ? "تعديل" : "طي"}</span>
+                                      {isServiceCollapsed ? (
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  )}
+
                                   {customer.services.length > 1 && (
                                     <button
                                       type="button"
-                                      onClick={() => removeServiceFromCustomer(cIdx, sIdx)}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        removeServiceFromCustomer(cIdx, sIdx);
+                                      }}
                                       className="p-1.5 bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                                       title="حذف هذه الخدمة"
                                       aria-label="حذف هذه الخدمة"
@@ -1693,7 +1825,8 @@ export default function InvoiceCreator({
                                 </div>
                               </div>
 
-                              {/* Full-Width Single-Row Service Selector + Qty + Total */}
+                              {/* Full-Width Single-Row Service Selector + Qty + Total (Hidden when collapsed) */}
+                              {!isServiceCollapsed && (
                               <div className="p-4 space-y-3">
                                 <div className="grid grid-cols-12 gap-3 items-end">
                                   {/* Service Dropdown */}
@@ -1939,6 +2072,7 @@ export default function InvoiceCreator({
                                   </div>
                                 )}
                               </div>
+                              )}
                             </div>
                           );
                         })}
@@ -1973,11 +2107,14 @@ export default function InvoiceCreator({
                         </button>
                       )}
                     </div>
+                      );
+                    })()}
 
                     {/* =================================================================== */}
-                    {/* STEP 2 (BELOW SERVICES): Customer Info, ID Card Data & Translation  */}
+                    {/* STEP 2 (BELOW SERVICES): Shown only after a service is selected     */}
                     {/* =================================================================== */}
-                    <div className="p-4 sm:p-6 space-y-5 bg-white min-w-0">
+                    {hasSelectedService && (
+                    <div className="p-4 sm:p-6 space-y-5 bg-white min-w-0 animate-fade-in">
                       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-3">
                         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
                           <span className="w-7 h-7 rounded-lg bg-indigo-600 text-white text-xs font-black font-mono flex items-center justify-center shrink-0">
@@ -2040,29 +2177,7 @@ export default function InvoiceCreator({
                         </div>
                       )}
 
-                      {/* Service-First Gate Banner: Locks customer fields until a valid service is selected */}
-                      {!hasSelectedService && (
-                        <div className="bg-amber-50 border-2 border-amber-300 text-amber-950 rounded-xl px-4 py-3 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Lock className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span className="font-extrabold leading-snug">
-                              اختر الخدمة المطلوبة من القسم أعلاه أولاً لفتح خانات بيانات العميل.
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const selectEl = document.getElementById(`customer-service-select-${cIdx}-0`) as HTMLSelectElement | null;
-                              selectEl?.focus();
-                            }}
-                            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                          >
-                            الانتقال لاختيار الخدمة ↑
-                          </button>
-                        </div>
-                      )}
-
-                      <fieldset disabled={!hasSelectedService} className="space-y-5 disabled:opacity-55">
+                      <fieldset className="space-y-5">
                       {!isPass ? (
                         /* Standard Non-Passport Services: Arabic Name & Phone spaciously side by side */
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2144,14 +2259,25 @@ export default function InvoiceCreator({
                         /* Passport Services (# / ##): Strict Vertical 3-Row Flow */
                         <div className="space-y-5 animate-fade-in">
 
-                          {/* ROW 1: 3 Fields Side-by-Side (Arabic Name + National ID + Birth Date) */}
+                          {/* ROW 1: Arabic Name (National ID is completed in Passport Translation & Completion screen) */}
                           <div className="rounded-2xl border-2 border-indigo-200/90 bg-indigo-50/35 p-4 sm:p-5 space-y-4">
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div className="grid grid-cols-1 gap-4">
                               {/* 1. Arabic Name */}
                               <div className="space-y-1.5">
-                                <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-sm sm:text-base font-extrabold text-black flex items-center gap-1">
-                                  <span>الاسم العربي</span>
-                                  <span className="text-rose-500 font-mono">*</span>
+                                <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-sm sm:text-base font-extrabold text-black flex items-center justify-between gap-2">
+                                  <span className="flex items-center gap-1">
+                                    <span>الاسم العربي</span>
+                                    <span className="text-rose-500 font-mono">*</span>
+                                  </span>
+                                  {customer.nationalId.trim().length === 14 ? (
+                                    <span className="text-xs font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
+                                      الرقم القومي مسجل: {customer.nationalId}
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs font-bold text-indigo-700 bg-white/80 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
+                                      يُستكمل الرقم القومي لاحقاً من شاشة ترجمة الجوازات
+                                    </span>
+                                  )}
                                 </label>
                                 <input
                                   id={`customer-arabic-name-${cIdx}`}
@@ -2180,80 +2306,6 @@ export default function InvoiceCreator({
                                     <span>{errors[`c-${cIdx}-arabicName`]}</span>
                                   </p>
                                 )}
-                              </div>
-
-                              {/* 2. National ID */}
-                              <div className="space-y-1.5">
-                                <label className="text-sm sm:text-base font-extrabold text-black flex justify-between items-center">
-                                  <span>الرقم القومي <span className="text-rose-500">*</span></span>
-                                  <span className={`text-xs sm:text-sm font-mono tabular-nums ${customer.nationalId.length === 14 ? "text-emerald-700 font-black" : "text-slate-500"}`}>
-                                    {customer.nationalId.length}/14
-                                  </span>
-                                </label>
-                                <input
-                                  name={`c-${cIdx}-nationalId`}
-                                  type="text"
-                                  value={customer.nationalId}
-                                  onChange={(e) => handleNationalIdChange(cIdx, e.target.value)}
-                                  placeholder="14 رقماً"
-                                  dir="ltr"
-                                  className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-mono font-extrabold text-black placeholder:text-slate-400 text-right tracking-wider focus:outline-hidden focus:ring-2 focus:ring-indigo-100 focus:border-indigo-500 ${
-                                    errors[`c-${cIdx}-nationalId`] ? "border-rose-400 bg-rose-50/20" : "border-indigo-200"
-                                  }`}
-                                />
-                                {errors[`c-${cIdx}-nationalId`] && (
-                                  <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
-                                    <AlertCircle className="w-4 h-4 shrink-0" />
-                                    <span>{errors[`c-${cIdx}-nationalId`]}</span>
-                                  </p>
-                                )}
-                              </div>
-
-                              {/* 3. Birth Date & Auto-Calculated Age */}
-                              <div className="space-y-1.5">
-                                <label className="text-sm sm:text-base font-extrabold text-black flex items-center justify-between gap-2">
-                                  <span>تاريخ الميلاد</span>
-                                  {customerAgeInfo ? (
-                                    <span
-                                      className={`text-xs font-black px-2.5 py-0.5 rounded-md border whitespace-nowrap ${
-                                        customerAgeInfo.isMinor
-                                          ? "bg-amber-100 text-amber-900 border-amber-300"
-                                          : "bg-emerald-50 text-emerald-800 border-emerald-200"
-                                      }`}
-                                    >
-                                      السن: {customerAgeInfo.label}
-                                      {customerAgeInfo.isMinor ? " (قاصر)" : ""}
-                                    </span>
-                                  ) : (
-                                    <span className="text-xs text-slate-500 font-normal">تلقائي من القومي</span>
-                                  )}
-                                </label>
-                                <div className="flex items-center gap-2">
-                                  <input
-                                    type="text"
-                                    value={customer.birthDate}
-                                    onChange={(e) => {
-                                      const updated = [...customers];
-                                      updated[cIdx].birthDate = e.target.value;
-                                      setCustomers(updated);
-                                    }}
-                                    placeholder="YYYY/MM/DD"
-                                    dir="ltr"
-                                    className="flex-1 min-w-0 bg-white border-2 border-indigo-200 text-black placeholder:text-slate-400 rounded-xl px-4 py-3 text-base sm:text-lg font-mono font-extrabold text-right focus:outline-hidden focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-                                  />
-                                  {customerAgeInfo && (
-                                    <div
-                                      className={`shrink-0 px-3 py-3 rounded-xl border-2 text-xs sm:text-sm font-black whitespace-nowrap ${
-                                        customerAgeInfo.isMinor
-                                          ? "bg-amber-100 text-amber-950 border-amber-300"
-                                          : "bg-slate-900 text-white border-slate-900"
-                                      }`}
-                                      title="سن العميل محسوب تلقائياً من تاريخ الميلاد / الرقم القومي"
-                                    >
-                                      {customerAgeInfo.label}
-                                    </div>
-                                  )}
-                                </div>
                               </div>
                             </div>
 
@@ -2389,51 +2441,8 @@ export default function InvoiceCreator({
                             </div>
                           </div>
 
-                          {/* ROW 3 (BELOW): Translation Options & Automatic Dictionary Reference */}
-                          <div className="rounded-2xl border-2 border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-3.5">
-                            {/* Automatic Dictionary Reference Preview (Always visible, non-blocking) */}
-                            {(() => {
-                              const hasArabic = Boolean(customer.arabicName.trim());
-                              const breakdown = hasArabic
-                                ? breakdownArabicName(customer.arabicName, dictionary)
-                                : null;
-                              const autoDictText = breakdown?.assembledEnglish?.trim() || "";
-
-                              return (
-                                <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 space-y-1.5">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-xs sm:text-sm font-extrabold text-slate-700 flex items-center gap-1.5">
-                                      <BookOpen className="w-4 h-4 text-blue-600 shrink-0" />
-                                      <span>الترجمة التلقائية من القاموس (للاسترشاد فقط):</span>
-                                    </span>
-                                    {breakdown && breakdown.allFound && autoDictText ? (
-                                      <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md">
-                                        مكتمل بالقاموس ✓
-                                      </span>
-                                    ) : breakdown && breakdown.missingWords.length > 0 ? (
-                                      <span className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-md">
-                                        بعض المقاطع غير مسجلة بالقاموس (لا يمنع حفظ الفاتورة)
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                  <div
-                                    dir="ltr"
-                                    className="font-mono font-black text-base sm:text-lg tracking-wider text-slate-950 text-left break-words min-h-[24px]"
-                                  >
-                                    {autoDictText ? (
-                                      autoDictText
-                                    ) : (
-                                      <span dir="rtl" className="font-cairo font-normal text-xs sm:text-sm text-slate-400 block text-right">
-                                        {hasArabic
-                                          ? "لا توجد ترجمة مسجلة لهذا الاسم في القاموس حالياً"
-                                          : "اكتب الاسم العربي لتظهر ترجمته التلقائية من القاموس هنا..."}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })()}
-
+                          {/* ROW 3 (BELOW): Translation Options */}
+                          <div className="rounded-2xl border-2 border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-3">
                             {/* Mandatory 3-Choice Selection */}
                             <div className="space-y-2.5">
                               <label className="text-sm sm:text-base font-black text-black flex items-center gap-1.5">
@@ -2577,10 +2586,12 @@ export default function InvoiceCreator({
                       )}
                       </fieldset>
                     </div>
+                    )}
 
                   </div>
                 )}
               </div>
+              </React.Fragment>
             );
           })}
         </div>

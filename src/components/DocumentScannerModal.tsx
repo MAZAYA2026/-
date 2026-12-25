@@ -1,12 +1,12 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Camera, Upload, RefreshCw, CheckCircle2, AlertCircle, X, User, ArrowRight, Video, Zap, Clipboard } from "lucide-react";
-import { scanDocumentWithAI } from "../lib/api";
+import { Camera, Upload, RefreshCw, CheckCircle2, AlertCircle, X, User, ArrowRight, Video, Zap, Clipboard, FileText, Copy, ChevronDown, ChevronUp } from "lucide-react";
+import { scanDocumentWithAI, parseExtractedIdTextWithAI } from "../lib/api";
 import { PotentialCustomer, DictionaryItem, DEFAULT_APPLICANT_CAPACITIES } from "../types";
 import { breakdownArabicName } from "../lib/dictionary";
 import { extractBirthDateFromNationalId, normalizeDigits } from "../lib/fastCustomerParser";
 
-// Client-side image optimizer: keeps crisp ~1800px high-quality JPEG with gentle contrast boost so fine Arabic dots and digits stay sharp for OCR
-async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1800, quality = 0.93): Promise<string> {
+// Client-side image optimizer: keeps crisp high-resolution JPEG (up to 2200px, quality 0.96) without destructive contrast clipping so OpenAI Vision original-detail OCR reads every Arabic dot, hamza, and digit accurately
+async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 2200, quality = 0.96): Promise<string> {
   return new Promise((resolve) => {
     const processImg = (img: HTMLImageElement) => {
       try {
@@ -28,9 +28,8 @@ async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 1
           resolve(typeof fileOrBase64 === "string" ? fileOrBase64 : "");
           return;
         }
-        if ("filter" in ctx) {
-          ctx.filter = "contrast(1.06)";
-        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
         ctx.drawImage(img, 0, 0, width, height);
         resolve(canvas.toDataURL("image/jpeg", quality));
       } catch (e) {
@@ -89,29 +88,14 @@ export default function DocumentScannerModal({
 }: DocumentScannerModalProps) {
   const [idStep, setIdStep] = useState<IdStep>("front");
 
-  // Preferred OCR AI Engine toggle (persisted so employee can switch to Gemini anytime OpenAI is down)
-  const [ocrProvider, setOcrProvider] = useState<"openai" | "gemini">(() => {
-    try {
-      const saved = localStorage.getItem("mazaya_ocr_provider");
-      return saved === "gemini" ? "gemini" : "openai";
-    } catch {
-      return "openai";
-    }
-  });
-  const [lastUsedProvider, setLastUsedProvider] = useState<"openai" | "gemini" | null>(null);
-
-  const handleSelectOcrProvider = (nextProvider: "openai" | "gemini") => {
-    setOcrProvider(nextProvider);
-    try {
-      localStorage.setItem("mazaya_ocr_provider", nextProvider);
-    } catch {}
-    // Invalidate any in-flight background scan started under the previous provider
-    frontScanIdRef.current++;
-    frontScanPromiseRef.current = null;
-    if (frontImage && idStep === "back" && !isScanning) {
-      startBackgroundFrontScan(frontImage, nextProvider);
-    }
-  };
+  const [lastUsedModel, setLastUsedModel] = useState<string | null>(null);
+  const [nidVerificationState, setNidVerificationState] = useState<"matched" | "from_back" | "mismatch" | null>(null);
+  const [mismatchBackNid, setMismatchBackNid] = useState<string>("");
+  const [rawFrontText, setRawFrontText] = useState<string>("");
+  const [rawBackText, setRawBackText] = useState<string>("");
+  const [showRawTextPanel, setShowRawTextPanel] = useState<boolean>(false);
+  const [isReparsingText, setIsReparsingText] = useState<boolean>(false);
+  const [copiedRawText, setCopiedRawText] = useState<boolean>(false);
 
   // Media / Camera State
   const [useCamera, setUseCamera] = useState<boolean>(false);
@@ -167,17 +151,28 @@ export default function DocumentScannerModal({
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: "environment" },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
+            width: { ideal: 2560 },
+            height: { ideal: 1440 },
           },
           audio: false,
         });
       } catch (err1) {
-        console.warn("HD environment camera failed, falling back to generic video:", err1);
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: false,
-        });
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
+            audio: false,
+          });
+        } catch (err2) {
+          console.warn("HD environment camera failed, falling back to generic video:", err1, err2);
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
       }
 
       streamRef.current = stream;
@@ -229,8 +224,8 @@ export default function DocumentScannerModal({
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const rawData = canvas.toDataURL("image/jpeg", 0.95);
-    return await optimizeImageForOcr(rawData, 1800, 0.93);
+    const rawData = canvas.toDataURL("image/jpeg", 0.97);
+    return await optimizeImageForOcr(rawData, 2200, 0.96);
   };
 
   // Auto-translate Arabic Name using Dictionary
@@ -245,13 +240,12 @@ export default function DocumentScannerModal({
   };
 
   // Start silent background OCR on the front photo immediately while user flips the card (zero UI blocking)
-  const startBackgroundFrontScan = (frontBase64: string, providerOverride?: "openai" | "gemini") => {
-    const activeProvider = providerOverride || ocrProvider;
+  const startBackgroundFrontScan = (frontBase64: string) => {
     const scanId = ++frontScanIdRef.current;
     frontScanPromiseRef.current = scanDocumentWithAI({
       frontImage: frontBase64,
       documentType: "national_id_front",
-      preferredProvider: activeProvider,
+      preferredProvider: "openai",
     })
       .then((res) => (frontScanIdRef.current === scanId ? res : null))
       .catch((err) => {
@@ -260,25 +254,25 @@ export default function DocumentScannerModal({
       });
   };
 
-  // Batch OCR: Merge already-running Front scan with fast Back-only scan in parallel
+  // Batch OCR: Merge already-running Front scan with fast Back-only scan in parallel via OpenAI
   const runBatchOcr = async (
     frontBase64: string,
     backBase64: string | null,
-    providerOverride?: "openai" | "gemini"
+    forceFreshRetry: boolean = false
   ) => {
-    const activeProvider = providerOverride || ocrProvider;
-    const providerLabel = activeProvider === "gemini" ? "Gemini" : "OpenAI";
     stopCamera();
     setIsScanning(true);
     setErrorNotice(null);
+    setNidVerificationState(null);
+    setMismatchBackNid("");
     setScanMessage(
       backBase64
-        ? `جاري قراءة بيانات البطاقة عبر ${providerLabel} بسرعة...`
-        : `جاري قراءة وجه البطاقة عبر ${providerLabel}...`
+        ? "المرحلة 1: استخراج النص الكامل من وجه وظهر البطاقة ثم تعبئة الخانات عبر OpenAI..."
+        : "المرحلة 1: استخراج النص الكامل من وجه البطاقة ثم تعبئة الخانات عبر OpenAI..."
     );
 
     try {
-      const existingFrontPromise = providerOverride ? null : frontScanPromiseRef.current;
+      const existingFrontPromise = forceFreshRetry ? null : frontScanPromiseRef.current;
       const frontPromise = existingFrontPromise
         ? existingFrontPromise.then((res) =>
             res
@@ -286,25 +280,60 @@ export default function DocumentScannerModal({
               : scanDocumentWithAI({
                   frontImage: frontBase64,
                   documentType: "national_id_front",
-                  preferredProvider: activeProvider,
+                  preferredProvider: "openai",
                 })
           )
         : scanDocumentWithAI({
             frontImage: frontBase64,
             documentType: "national_id_front",
-            preferredProvider: activeProvider,
+            preferredProvider: "openai",
           });
 
       const backPromise = backBase64
         ? scanDocumentWithAI({
             backImage: backBase64,
             documentType: "national_id_back",
-            preferredProvider: activeProvider,
+            preferredProvider: "openai",
           })
         : Promise.resolve(null);
 
       const [frontRes, backRes] = await Promise.all([frontPromise, backPromise]);
-      setLastUsedProvider(frontRes?.provider || backRes?.provider || activeProvider);
+      setLastUsedModel(frontRes?.model || backRes?.model || null);
+      setRawFrontText(frontRes?.rawText?.front || "");
+      setRawBackText(backRes?.rawText?.back || "");
+
+      const isValidEgyptianId = (nid: string) =>
+        /^[23]\d{13}$/.test(nid) && Boolean(extractBirthDateFromNationalId(nid));
+
+      const frontNid = normalizeDigits(frontRes?.extracted?.nationalId || "").replace(/\D/g, "");
+      const backNid = normalizeDigits(backRes?.extracted?.nationalIdFromBack || "").replace(/\D/g, "");
+      const frontNidValid = isValidEgyptianId(frontNid);
+      const backNidValid = isValidEgyptianId(backNid);
+
+      let resolvedNid = frontNid;
+      let resolvedNidState: "matched" | "from_back" | "mismatch" | null = null;
+      let resolvedMismatchBack = "";
+
+      if (frontNidValid && backNidValid) {
+        if (frontNid === backNid) {
+          resolvedNid = frontNid;
+          resolvedNidState = "matched";
+        } else {
+          resolvedNid = frontNid;
+          resolvedNidState = "mismatch";
+          resolvedMismatchBack = backNid;
+        }
+      } else if (!frontNidValid && backNidValid) {
+        resolvedNid = backNid;
+        resolvedNidState = "from_back";
+      } else if (!frontNid && backNid) {
+        resolvedNid = backNid;
+        resolvedNidState = "from_back";
+      }
+
+      setNidVerificationState(resolvedNidState);
+      setMismatchBackNid(resolvedMismatchBack);
+
       const ext = {
         ...(frontRes?.extracted || {}),
         ...(backRes?.extracted?.profession ? { profession: backRes.extracted.profession } : {}),
@@ -314,23 +343,26 @@ export default function DocumentScannerModal({
       if (ext.arabicName) {
         setArabicName(ext.arabicName);
         autoTranslateName(ext.arabicName);
-      } else if (providerOverride) {
+      } else if (forceFreshRetry) {
         setArabicName("");
         setEnglishName("");
       }
-      if (ext.nationalId) {
-        setNationalId(ext.nationalId);
-      } else if (providerOverride) {
+
+      if (resolvedNid) {
+        setNationalId(resolvedNid);
+      } else if (forceFreshRetry) {
         setNationalId("");
       }
-      if (ext.birthDate) {
+
+      const derivedBirthDate = resolvedNid.length === 14 ? extractBirthDateFromNationalId(resolvedNid) : "";
+      if (derivedBirthDate) {
+        setBirthDate(derivedBirthDate);
+      } else if (ext.birthDate) {
         setBirthDate(ext.birthDate);
-      } else if (ext.nationalId && ext.nationalId.length === 14) {
-        const bd = extractBirthDateFromNationalId(ext.nationalId);
-        if (bd) setBirthDate(bd);
-      } else if (providerOverride) {
+      } else if (forceFreshRetry) {
         setBirthDate("");
       }
+
       if (backBase64) {
         setProfession(ext.profession || "");
       } else if (ext.profession) {
@@ -385,7 +417,7 @@ export default function DocumentScannerModal({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const optimizedBase64 = await optimizeImageForOcr(file, 1800, 0.93);
+      const optimizedBase64 = await optimizeImageForOcr(file, 2200, 0.96);
       if (optimizedBase64) {
         await handleImageReceived(optimizedBase64);
       }
@@ -407,7 +439,7 @@ export default function DocumentScannerModal({
           const blob = items[i].getAsFile();
           if (blob) {
             e.preventDefault();
-            const optimized = await optimizeImageForOcr(blob, 1800, 0.93);
+            const optimized = await optimizeImageForOcr(blob, 2200, 0.96);
             if (optimized) {
               await handleImageReceived(optimized);
             }
@@ -452,7 +484,67 @@ export default function DocumentScannerModal({
     setPhone("");
     setApplicantCapacity("");
     setErrorNotice(null);
+    setLastUsedModel(null);
+    setNidVerificationState(null);
+    setMismatchBackNid("");
+    setRawFrontText("");
+    setRawBackText("");
+    setShowRawTextPanel(false);
+    setIsReparsingText(false);
+    setCopiedRawText(false);
     setIsScanning(false);
+  };
+
+  // Re-parse structured ID fields directly from the extracted/edited text via OpenAI
+  const handleReparseFromRawText = async () => {
+    if ((!rawFrontText.trim() && !rawBackText.trim()) || isReparsingText) return;
+    setIsReparsingText(true);
+    setErrorNotice(null);
+    try {
+      const res = await parseExtractedIdTextWithAI({
+        frontText: rawFrontText.trim() || undefined,
+        backText: rawBackText.trim() || undefined,
+      });
+      const ext = res.extracted || {};
+      if (ext.arabicName) {
+        setArabicName(ext.arabicName);
+        autoTranslateName(ext.arabicName);
+      }
+      if (ext.nationalId) {
+        const cleanNid = normalizeDigits(ext.nationalId).replace(/\D/g, "").slice(0, 14);
+        setNationalId(cleanNid);
+        const derivedBd = cleanNid.length === 14 ? extractBirthDateFromNationalId(cleanNid) : "";
+        if (derivedBd) setBirthDate(derivedBd);
+        else if (ext.birthDate) setBirthDate(ext.birthDate);
+      } else if (ext.birthDate) {
+        setBirthDate(ext.birthDate);
+      }
+      if (ext.profession) {
+        setProfession(ext.profession);
+      }
+      if (res.model) {
+        setLastUsedModel(res.model);
+      }
+    } catch (err: any) {
+      setErrorNotice(err?.message || "تعذر إعادة تحليل النص المستخرج عبر OpenAI.");
+    } finally {
+      setIsReparsingText(false);
+    }
+  };
+
+  const handleCopyRawText = async () => {
+    const combined = [
+      rawFrontText.trim() ? `— وجه البطاقة —\n${rawFrontText.trim()}` : "",
+      rawBackText.trim() ? `— ظهر البطاقة —\n${rawBackText.trim()}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (!combined) return;
+    try {
+      await navigator.clipboard.writeText(combined);
+      setCopiedRawText(true);
+      setTimeout(() => setCopiedRawText(false), 1800);
+    } catch {}
   };
 
   // Handle Save
@@ -518,36 +610,9 @@ export default function DocumentScannerModal({
           </div>
 
           <div className="flex items-center gap-2.5">
-            {/* OCR Engine Switcher: OpenAI vs Gemini */}
-            <div
-              className="flex items-center gap-1 bg-slate-950/70 border border-white/15 rounded-xl p-1 text-xs font-extrabold"
-              title="اختر محرك الذكاء الاصطناعي لقراءة البطاقة (بدّل إلى Gemini مباشرة إذا توقف OpenAI)"
-            >
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={() => handleSelectOcrProvider("openai")}
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer disabled:opacity-60 ${
-                  ocrProvider === "openai"
-                    ? "bg-emerald-500 text-slate-950 shadow-xs"
-                    : "text-slate-300 hover:text-white hover:bg-white/10"
-                }`}
-              >
-                OpenAI
-              </button>
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={() => handleSelectOcrProvider("gemini")}
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer disabled:opacity-60 ${
-                  ocrProvider === "gemini"
-                    ? "bg-blue-500 text-white shadow-xs"
-                    : "text-slate-300 hover:text-white hover:bg-white/10"
-                }`}
-              >
-                Gemini
-              </button>
-            </div>
+            <span className="px-3 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-xs font-extrabold">
+              OpenAI Vision
+            </span>
 
             <button
               type="button"
@@ -650,15 +715,11 @@ export default function DocumentScannerModal({
                 <button
                   type="button"
                   onClick={() => {
-                    const alternate: "openai" | "gemini" = ocrProvider === "openai" ? "gemini" : "openai";
-                    handleSelectOcrProvider(alternate);
-                    void runBatchOcr(frontImage, backImage, alternate);
+                    void runBatchOcr(frontImage, backImage, true);
                   }}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-extrabold whitespace-nowrap cursor-pointer shadow-xs transition-colors self-end sm:self-center"
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-extrabold whitespace-nowrap cursor-pointer shadow-xs transition-colors self-end sm:self-center"
                 >
-                  {ocrProvider === "openai"
-                    ? "التبديل والقراءة عبر Gemini الآن"
-                    : "التبديل والقراءة عبر OpenAI الآن"}
+                  إعادة القراءة عبر OpenAI الآن
                 </button>
               )}
             </div>
@@ -890,11 +951,21 @@ export default function DocumentScannerModal({
             <div className="space-y-4">
 
               <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
-                <div className="flex items-center gap-2 font-bold">
+                <div className="flex flex-wrap items-center gap-2 font-bold">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                   <span>
-                    تم استخراج بيانات البطاقة بنجاح{lastUsedProvider ? ` عبر ${lastUsedProvider === "gemini" ? "Gemini" : "OpenAI"}` : ""}! يمكنك مراجعتها ومقارنتها مع صور البطاقة أدناه.
+                    تم استخراج بيانات البطاقة بنجاح عبر OpenAI{lastUsedModel ? ` (${lastUsedModel})` : ""}!
                   </span>
+                  {nidVerificationState === "matched" && (
+                    <span className="inline-flex items-center gap-1 bg-emerald-600 text-white px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold">
+                      الرقم القومي مطابق بين الوجه والظهر ✓
+                    </span>
+                  )}
+                  {nidVerificationState === "from_back" && (
+                    <span className="inline-flex items-center gap-1 bg-teal-600 text-white px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold">
+                      تم استكمال الرقم القومي من ظهر البطاقة تلقائياً
+                    </span>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {frontImage && (
@@ -902,17 +973,12 @@ export default function DocumentScannerModal({
                       type="button"
                       disabled={isScanning}
                       onClick={() => {
-                        const altProvider: "openai" | "gemini" =
-                          (lastUsedProvider || ocrProvider) === "gemini" ? "openai" : "gemini";
-                        handleSelectOcrProvider(altProvider);
-                        runBatchOcr(frontImage, backImage, altProvider);
+                        void runBatchOcr(frontImage, backImage, true);
                       }}
                       className="px-2.5 py-1 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 rounded-lg flex items-center gap-1 font-bold text-[11px] cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? "animate-spin" : ""}`} />
-                      <span>
-                        إعادة القراءة عبر {(lastUsedProvider || ocrProvider) === "gemini" ? "OpenAI" : "Gemini"}
-                      </span>
+                      <span>إعادة القراءة عبر OpenAI</span>
                     </button>
                   )}
                   <button
@@ -926,6 +992,57 @@ export default function DocumentScannerModal({
                   </button>
                 </div>
               </div>
+
+              {/* Cross-side National ID mismatch alert (lets employee compare front vs back in 1 click) */}
+              {nidVerificationState === "mismatch" && mismatchBackNid && (
+                <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>
+                      تنبيه مراجعة: قراءة الرقم القومي في الوجه (<span className="font-mono">{nationalId}</span>) تختلف عن الظهر (<span className="font-mono">{mismatchBackNid}</span>). راجع الصورة أو اعتمد رقم الظهر.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNationalId(mismatchBackNid);
+                      const bd = extractBirthDateFromNationalId(mismatchBackNid);
+                      if (bd) setBirthDate(bd);
+                      setNidVerificationState("from_back");
+                      setMismatchBackNid("");
+                    }}
+                    className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+                  >
+                    اعتماد رقم الظهر ({mismatchBackNid})
+                  </button>
+                </div>
+              )}
+
+              {/* Quick completeness check banner when any extracted field looks partial */}
+              {(() => {
+                const nameWordCount = arabicName.trim() ? arabicName.trim().split(/\s+/).length : 0;
+                const issues: string[] = [];
+                if (frontImage && nameWordCount > 0 && nameWordCount < 4) {
+                  issues.push("الاسم أقل من 4 مقاطع — يرجى التأكد من عدم نقص مقطع من السطر الأول أو الثاني");
+                }
+                if (frontImage && nationalId.trim().length > 0 && nationalId.trim().length !== 14) {
+                  issues.push(`الرقم القومي يحتوي على ${nationalId.trim().length} أرقام فقط بدلاً من 14`);
+                }
+                if (backImage && !profession.trim()) {
+                  issues.push("لم يتم التقاط المهنة من ظهر البطاقة — راجع صورة الظهر أو أعد التصوير بإضاءة أوضح");
+                }
+                if (issues.length === 0) return null;
+                return (
+                  <div className="bg-amber-50/90 border border-amber-200 rounded-2xl px-3.5 py-2.5 text-xs text-amber-900 space-y-1">
+                    {issues.map((issue, idx) => (
+                      <div key={idx} className="flex items-center gap-2 font-bold">
+                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>{issue}</span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
 
               {/* Form Fields Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1001,7 +1118,7 @@ export default function DocumentScannerModal({
                   </label>
                   <input
                     type="text"
-                    maxLength={90}
+                    maxLength={160}
                     value={profession}
                     onChange={(e) => setProfession(e.target.value)}
                     placeholder="المهنة (مثال: محاسب، طالب، ربة منزل...)"
@@ -1089,6 +1206,85 @@ export default function DocumentScannerModal({
                         alt={zoomedPreview.label}
                         className="w-full max-h-[380px] object-contain rounded-xl bg-black"
                       />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Extracted Raw Text Panel (Stage 1 OpenAI OCR Transcript + Re-parse Action) */}
+              {(rawFrontText || rawBackText) && (
+                <div className="border border-slate-200 rounded-2xl bg-slate-50/80 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowRawTextPanel((prev) => !prev)}
+                    className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-extrabold text-slate-800 hover:bg-slate-100/80 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileText className="w-4 h-4 text-indigo-600" />
+                      <span>النص الكامل المستخرج من البطاقة عبر OpenAI (اضغط للعرض أو التعديل)</span>
+                    </span>
+                    {showRawTextPanel ? (
+                      <ChevronUp className="w-4 h-4 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-500" />
+                    )}
+                  </button>
+
+                  {showRawTextPanel && (
+                    <div className="p-3.5 pt-1 border-t border-slate-200 space-y-3 bg-white">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {rawFrontText && (
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-extrabold text-slate-700 block">
+                              نص وجه البطاقة المستخرج:
+                            </label>
+                            <textarea
+                              rows={5}
+                              value={rawFrontText}
+                              onChange={(e) => setRawFrontText(e.target.value)}
+                              className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs font-bold text-slate-900 leading-relaxed focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                            />
+                          </div>
+                        )}
+                        {rawBackText && (
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-extrabold text-slate-700 block">
+                              نص ظهر البطاقة المستخرج:
+                            </label>
+                            <textarea
+                              rows={5}
+                              value={rawBackText}
+                              onChange={(e) => setRawBackText(e.target.value)}
+                              className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-xs font-bold text-slate-900 leading-relaxed focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={handleCopyRawText}
+                          className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>{copiedRawText ? "تم نسخ النص ✓" : "نسخ النص المستخرج"}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isReparsingText}
+                          onClick={handleReparseFromRawText}
+                          className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isReparsingText ? "animate-spin" : ""}`} />
+                          <span>
+                            {isReparsingText
+                              ? "جاري تحديث الخانات..."
+                              : "إعادة استخراج الخانات من النص عبر OpenAI"}
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
