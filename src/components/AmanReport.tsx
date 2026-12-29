@@ -719,7 +719,7 @@ export default function AmanReport({
   };
 
   // Dedicated Save Aman Sheet Handler:
-  const handleSaveAmanSheet = async () => {
+  const handleSaveAmanSheet = async (): Promise<boolean> => {
     setIsSaving(true);
     try {
       const activeRowsToRecord = tableRows
@@ -758,9 +758,11 @@ export default function AmanReport({
 
       setHasUnsavedChanges(false);
       showSaveNotice(`تم حفظ وتحديث كشف حركة مواطنين وقائمة الأسماء المرحلة في ورقة الشيت بنجاح (${activeRowsToRecord.length} عميل) 💾✅`);
+      return true;
     } catch (err: any) {
       console.error("Save aman sheet failed:", err);
       showSaveNotice(`خطأ أثناء حفظ كشف حركة مواطنين: ${err.message} ⚠️`);
+      return false;
     } finally {
       setIsSaving(false);
     }
@@ -1208,11 +1210,23 @@ export default function AmanReport({
 
   // User explicit requirement:
   // "عايز قبل الضغط على زرار طباعه يسألنى عايز تظهر فى الورقة تاريخ اليوم فى الطباعه ام بتاريخ اخر لان اوقات بنحتاج طباعه الكشف وسنستخدمة بعد يوم او يومين"
-  const handleOpenPrintModal = () => {
+  // + "فى كشف حركة المواطنين عند الضغط على طباعه قم بحفظ التغيرات ان كانت لم تحفظ"
+  const handleOpenPrintModal = async () => {
+    if (isSaving) return;
+    if (hasUnsavedChanges) {
+      const saved = await handleSaveAmanSheet();
+      if (!saved) return;
+    }
     setIsPrintDateModalOpen(true);
   };
 
-  const handleConfirmPrint = (mode: "today" | "custom", customDateValue?: string) => {
+  const handleConfirmPrint = async (mode: "today" | "custom", customDateValue?: string) => {
+    if (isSaving) return;
+    if (hasUnsavedChanges) {
+      const saved = await handleSaveAmanSheet();
+      if (!saved) return;
+    }
+
     let headerValue = todayStr.replace(/-/g, "/");
     if (mode === "custom") {
       const selected = customDateValue || customPrintDate || todayStr;
@@ -1888,12 +1902,17 @@ export default function AmanReport({
 
             <button
               type="button"
+              disabled={isSaving}
               onClick={handleOpenPrintModal}
-              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
-              title="طباعة الكشف مع التاريخ المحدد أعلى الورقة"
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+              title={
+                hasUnsavedChanges
+                  ? "سيتم حفظ التغييرات غير المحفوظة تلقائياً ثم فتح نافذة الطباعة"
+                  : "طباعة الكشف مع التاريخ المحدد أعلى الورقة"
+              }
             >
               <Printer className="w-4 h-4" />
-              طباعة الكشف A4 (35 صف)
+              {hasUnsavedChanges ? "حفظ وطباعة الكشف A4 (35 صف)" : "طباعة الكشف A4 (35 صف)"}
             </button>
           </div>
 
@@ -2718,11 +2737,12 @@ export default function AmanReport({
               </button>
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => handleConfirmPrint(printDateMode, customPrintDate)}
-                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
               >
                 <Printer className="w-4 h-4" />
-                <span>متابعة للطباعة الآن</span>
+                <span>{isSaving ? "جاري الحفظ..." : "متابعة للطباعة الآن"}</span>
               </button>
             </div>
 
