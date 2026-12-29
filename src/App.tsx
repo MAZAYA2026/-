@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { Invoice, Service, AppSettings, Employee, CollectionClosing, DictionaryItem, GovernmentFine, PotentialCustomer } from "./types";
 import { fetchDB, saveDB, updateEmployeesOnServer } from "./lib/api";
 import { countDueUnsentPassportReminders } from "./lib/whatsapp";
+import { countUnpaidDeferredInvoices } from "./lib/deferred";
 import EmployeeLogin from "./components/EmployeeLogin";
 import InvoiceCreator from "./components/InvoiceCreator";
 import InvoiceQuery from "./components/InvoiceQuery";
@@ -12,8 +13,7 @@ import ServicesConfig from "./components/ServicesConfig";
 import SettingsConfig from "./components/SettingsConfig";
 import PotentialCustomersPanel from "./components/PotentialCustomersPanel";
 import CustomerPhotoStudio from "./components/CustomerPhotoStudio";
-import PassportDataSheetPrint from "./components/PassportDataSheetPrint";
-import PendingTranslationsPanel, { countPendingPassportTranslations } from "./components/PendingTranslationsPanel";
+import PassportDataSheetPrint, { countPendingPassportRecords } from "./components/PassportDataSheetPrint";
 import FirstContactWhatsAppModal, { FirstContactPreset } from "./components/FirstContactWhatsAppModal";
 import { 
   PlusCircle, 
@@ -32,8 +32,7 @@ import {
   Users,
   MessageCircle,
   Camera,
-  FileText,
-  Languages
+  FileText
 } from "lucide-react";
 
 export default function App() {
@@ -50,8 +49,12 @@ export default function App() {
     [invoices, services]
   );
   const pendingPassportTranslationsCount = useMemo(
-    () => countPendingPassportTranslations(invoices, services),
+    () => countPendingPassportRecords(invoices, services),
     [invoices, services]
+  );
+  const unpaidDeferredCount = useMemo(
+    () => countUnpaidDeferredInvoices(invoices),
+    [invoices]
   );
   const [dictionary, setDictionary] = useState<DictionaryItem[]>([]);
   const [governmentFines, setGovernmentFines] = useState<GovernmentFine[]>([]);
@@ -60,7 +63,7 @@ export default function App() {
   const [isFirstContactOpen, setIsFirstContactOpen] = useState(false);
   const [firstContactPreset, setFirstContactPreset] = useState<FirstContactPreset | null>(null);
   
-  const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "translations" | "passport_sheets" | "reminders" | "collection" | "services" | "settings" | "prospects" | "photos">("create");
+  const [activeTab, setActiveTab] = useState<"create" | "query" | "aman" | "passport_sheets" | "reminders" | "collection" | "services" | "settings" | "prospects" | "photos">("create");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -373,6 +376,14 @@ export default function App() {
               <Search className="w-4 h-4" />
               الاستعلام والمحفوظات
             </span>
+            {unpaidDeferredCount > 0 && (
+              <span
+                className="bg-rose-600 text-white text-[9px] px-1.5 py-0.5 rounded-full font-mono font-black"
+                title={`يوجد ${unpaidDeferredCount} فاتورة عليها مبلغ آجل متبقي`}
+              >
+                {unpaidDeferredCount} آجل
+              </span>
+            )}
           </button>
 
           <button
@@ -390,25 +401,6 @@ export default function App() {
           </button>
 
           <button
-            onClick={() => setActiveTab("translations")}
-            className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === "translations" 
-                ? "bg-slate-950 text-white shadow-md shadow-slate-950/10" 
-                : "bg-white text-slate-600 hover:bg-slate-200 border border-slate-200/60"
-            }`}
-          >
-            <span className="flex items-center gap-1.5">
-              <Languages className="w-4 h-4 text-amber-500" />
-              ترجمة واستكمال الجوازات
-            </span>
-            {pendingPassportTranslationsCount > 0 && (
-              <span className="bg-amber-500 text-slate-950 text-[9px] px-1.5 py-0.5 rounded-full font-mono font-black">
-                {pendingPassportTranslationsCount}
-              </span>
-            )}
-          </button>
-
-          <button
             onClick={() => setActiveTab("passport_sheets")}
             className={`${activeTab === "create" ? "px-3 py-2 text-xs" : "w-full text-right px-4 py-3 text-xs"} rounded-xl flex items-center justify-between gap-2 font-bold transition-all whitespace-nowrap cursor-pointer ${
               activeTab === "passport_sheets" 
@@ -420,6 +412,14 @@ export default function App() {
               <FileText className="w-4 h-4 text-amber-600" />
               بيانات الجوازات (A5)
             </span>
+            {pendingPassportTranslationsCount > 0 && (
+              <span
+                className="bg-amber-500 text-slate-950 text-[9px] px-1.5 py-0.5 rounded-full font-mono font-black"
+                title={`يوجد ${pendingPassportTranslationsCount} عميل جوازات بانتظار استكمال الرقم القومي أو الترجمة`}
+              >
+                {pendingPassportTranslationsCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -516,7 +516,8 @@ export default function App() {
               services={services} 
               settings={settings || { officeName: "مكتب مزايا للجوازات", phone: "", deliveryTerms: "" }} 
               activeEmployee={activeEmployee} 
-              onInvoiceCreated={handleInvoiceCreated} 
+              onInvoiceCreated={handleInvoiceCreated}
+              onInvoiceUpdated={handleInvoiceUpdated}
               dictionary={dictionary}
               onDictionaryUpdated={(newDict) => setDictionary(newDict)}
               governmentFines={governmentFines}
@@ -530,7 +531,8 @@ export default function App() {
               invoices={invoices} 
               services={services}
               settings={settings || { officeName: "مكتب مزايا للجوازات", phone: "", deliveryTerms: "" }} 
-              activeEmployee={activeEmployee} 
+              activeEmployee={activeEmployee}
+              employees={employees}
               onInvoiceUpdated={handleInvoiceUpdated} 
               onInvoiceDeleted={handleInvoiceDeleted} 
               onInvoicesLoaded={(loadedInvoices) => setInvoices(loadedInvoices)}
@@ -552,23 +554,16 @@ export default function App() {
             />
           )}
 
-          {activeTab === "translations" && (
-            <PendingTranslationsPanel
-              invoices={invoices}
-              services={services}
-              dictionary={dictionary}
-              onInvoiceUpdated={handleInvoiceUpdated}
-              onDictionaryUpdated={(newDict) => setDictionary(newDict)}
-              onOpenPassportSheets={() => setActiveTab("passport_sheets")}
-            />
-          )}
-
           {activeTab === "passport_sheets" && (
             <PassportDataSheetPrint
               invoices={invoices}
               services={services}
               settings={settings || undefined}
-              onOpenTranslationsTab={() => setActiveTab("translations")}
+              dictionary={dictionary}
+              governmentFines={governmentFines}
+              activeEmployee={activeEmployee}
+              onInvoiceUpdated={handleInvoiceUpdated}
+              onDictionaryUpdated={(newDict) => setDictionary(newDict)}
             />
           )}
 
@@ -692,6 +687,7 @@ export default function App() {
         }
         activeEmployee={activeEmployee}
         preset={firstContactPreset}
+        onSettingsUpdated={handleSettingsUpdated}
         onOpenSettings={
           activeEmployee.role === "admin"
             ? () => setActiveTab("settings")

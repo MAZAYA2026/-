@@ -1,9 +1,10 @@
-import React, { useState, useRef, useEffect, useCallback } from "react";
-import { Invoice, InvoiceStatus, AppSettings, Service, Employee, CustomerInput, GovernmentFine, DEFAULT_APPLICANT_CAPACITIES, MojeebTemplateScenario } from "../types";
+import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { Invoice, InvoiceStatus, AppSettings, Service, Employee, CustomerInput, GovernmentFine, DEFAULT_APPLICANT_CAPACITIES, MojeebTemplateScenario, DeferredPaymentRecord } from "../types";
 import { updateInvoiceOnServer, deleteInvoiceOnServer, importInvoicesFromGoogleSheet } from "../lib/api";
 import { calculateWorkingDaysDeliveryDate, getArabicDayName, recalculateCustomerServicesDeliveryDates, formatArabicInvoiceDateTime } from "../lib/businessDays";
 import { generateWhatsAppWelcomeMessage, generateWhatsAppReadyMessage, generateWhatsAppPartialReadyMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart, invoiceHasPassportService } from "../lib/whatsapp";
-import { Search, Edit3, Trash2, Printer, Send, CheckCircle, PackageOpen, X, MapPin, Calendar, Info, RefreshCw, AlertCircle, Save, AlertTriangle, CheckSquare, Square, Clock, MessageSquare, Check, Sparkles } from "lucide-react";
+import { getInvoiceDeferredSummary } from "../lib/deferred";
+import { Search, Edit3, Trash2, Printer, Send, CheckCircle, PackageOpen, X, MapPin, Calendar, Info, RefreshCw, AlertCircle, Save, AlertTriangle, CheckSquare, Square, Clock, MessageSquare, Check, Sparkles, Banknote, CheckCircle2, UserCheck } from "lucide-react";
 import ThermalReceipt from "./ThermalReceipt";
 import { getCustomerTheme, getArabicOrdinalLabel, getServiceItemTheme } from "../lib/customerVisualThemes";
 
@@ -12,6 +13,7 @@ interface InvoiceQueryProps {
   services: Service[];
   settings: AppSettings;
   activeEmployee: Employee;
+  employees?: Employee[];
   onInvoiceUpdated: (updated: Invoice) => void;
   onInvoiceDeleted: (invoiceId: number) => void;
   onInvoicesLoaded?: (invoices: Invoice[]) => void;
@@ -23,7 +25,8 @@ export default function InvoiceQuery({
   invoices, 
   services, 
   settings, 
-  activeEmployee, 
+  activeEmployee,
+  employees = [],
   onInvoiceUpdated, 
   onInvoiceDeleted,
   onInvoicesLoaded,
@@ -41,6 +44,7 @@ export default function InvoiceQuery({
   const [searchService, setSearchService] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [onlyDeferredFilter, setOnlyDeferredFilter] = useState(false);
 
   // UI state for Drawer Number Prompt
   const [promptDrawerInvoice, setPromptDrawerInvoice] = useState<Invoice | null>(null);
@@ -52,6 +56,17 @@ export default function InvoiceQuery({
 
   // Print Receipt modal state
   const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);
+
+  // Deferred Balance & Collection Modal State
+  const [deferredModalInvoice, setDeferredModalInvoice] = useState<Invoice | null>(null);
+  const [deferredTab, setDeferredTab] = useState<"collect" | "edit">("collect");
+  const [paymentAmountInput, setPaymentAmountInput] = useState<string>("");
+  const [collectorNameInput, setCollectorNameInput] = useState<string>(activeEmployee.name);
+  const [paymentNoteInput, setPaymentNoteInput] = useState<string>("");
+  const [editDeferredAmountInput, setEditDeferredAmountInput] = useState<string>("");
+  const [editDeferredNotesInput, setEditDeferredNotesInput] = useState<string>("");
+  const [savingDeferred, setSavingDeferred] = useState<boolean>(false);
+  const [deferredNotice, setDeferredNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Execution Note and Partial WhatsApp Modal State
   const [noteModal, setNoteModal] = useState<{
@@ -121,9 +136,180 @@ export default function InvoiceQuery({
     return formatArabicInvoiceDateTime(dateVal);
   };
 
+  const unpaidDeferredStats = useMemo(() => {
+    let count = 0;
+    let totalRemaining = 0;
+    for (const inv of localInvoices) {
+      const s = getInvoiceDeferredSummary(inv);
+      if (s.hasUnpaidDeferred) {
+        count += 1;
+        totalRemaining += s.remainingDeferred;
+      }
+    }
+    return { count, totalRemaining };
+  }, [localInvoices]);
+
+  const collectorOptions = useMemo(() => {
+    const names = new Set<string>();
+    if (activeEmployee?.name?.trim()) names.add(activeEmployee.name.trim());
+    employees.forEach((e) => {
+      if (e.name?.trim()) names.add(e.name.trim());
+    });
+    return Array.from(names);
+  }, [activeEmployee?.name, employees]);
+
+  const openDeferredModal = (inv: Invoice, initialTab?: "collect" | "edit") => {
+    const summary = getInvoiceDeferredSummary(inv);
+    setDeferredModalInvoice(inv);
+    const resolvedTab = initialTab || (summary.hasUnpaidDeferred ? "collect" : "edit");
+    setDeferredTab(resolvedTab);
+    setPaymentAmountInput(summary.remainingDeferred > 0 ? String(summary.remainingDeferred) : "");
+    setCollectorNameInput(activeEmployee.name);
+    setPaymentNoteInput("");
+    setEditDeferredAmountInput(summary.originalDeferred > 0 ? String(summary.originalDeferred) : "");
+    setEditDeferredNotesInput(inv.deferredNotes || "");
+    setDeferredNotice(null);
+  };
+
+  const handleRecordDeferredPayment = async () => {
+    if (!deferredModalInvoice || savingDeferred) return;
+    const summary = getInvoiceDeferredSummary(deferredModalInvoice);
+    const parsedPay = Math.round((Number(paymentAmountInput) || 0) * 100) / 100;
+    const collector = collectorNameInput.trim() || activeEmployee.name;
+
+    if (parsedPay <= 0) {
+      setDeferredNotice({ type: "error", text: "يرجى كتابة مبلغ السداد بشكل صحيح (أكبر من صفر)." });
+      return;
+    }
+    if (parsedPay > summary.remainingDeferred + 0.01) {
+      setDeferredNotice({
+        type: "error",
+        text: `مبلغ السداد (${parsedPay} ج.م) أكبر من المتبقي الآجل الحالي (${summary.remainingDeferred} ج.م).`,
+      });
+      return;
+    }
+    if (!collector) {
+      setDeferredNotice({ type: "error", text: "يرجى كتابة أو اختيار اسم الموظف الذي قام بتحصيل المبلغ الآجل." });
+      return;
+    }
+
+    setSavingDeferred(true);
+    setDeferredNotice(null);
+    try {
+      const now = new Date();
+      const newRecord: DeferredPaymentRecord = {
+        id: `dp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        amount: parsedPay,
+        collectedBy: collector,
+        paidAt: now.toISOString(),
+        notes: paymentNoteInput.trim() || undefined,
+      };
+      const existingPayments = Array.isArray(deferredModalInvoice.deferredPayments)
+        ? deferredModalInvoice.deferredPayments
+        : [];
+      const nextPayments = [...existingPayments, newRecord];
+      const nextPaid = Math.min(
+        summary.originalDeferred,
+        Math.round((summary.paidDeferred + parsedPay) * 100) / 100
+      );
+      const nextRemaining = Math.max(
+        0,
+        Math.round((summary.originalDeferred - nextPaid) * 100) / 100
+      );
+
+      const updatedPayload: Invoice = {
+        ...deferredModalInvoice,
+        deferredAmount: summary.originalDeferred,
+        deferredPaidAmount: nextPaid,
+        deferredRemaining: nextRemaining,
+        deferredPayments: nextPayments,
+      };
+
+      const saved = await updateInvoiceOnServer(deferredModalInvoice.invoiceId, updatedPayload);
+      onInvoiceUpdated(saved);
+      setDeferredModalInvoice(saved);
+      setPaymentAmountInput(nextRemaining > 0 ? String(nextRemaining) : "");
+      setPaymentNoteInput("");
+      setDeferredNotice({
+        type: "success",
+        text:
+          nextRemaining === 0
+            ? `تم سداد المبلغ الآجل بالكامل (${parsedPay} ج.م) بواسطة الموظف (${collector}).`
+            : `تم تسجيل سداد جزء من الآجل (${parsedPay} ج.م) بواسطة (${collector}) — المتبقي الآن ${nextRemaining} ج.م.`,
+      });
+    } catch (err: any) {
+      console.error(err);
+      setDeferredNotice({
+        type: "error",
+        text: err?.message || "حدث خطأ أثناء تسجيل سداد المبلغ الآجل.",
+      });
+    } finally {
+      setSavingDeferred(false);
+    }
+  };
+
+  const handleSaveDeferredAmount = async () => {
+    if (!deferredModalInvoice || savingDeferred) return;
+    const summary = getInvoiceDeferredSummary(deferredModalInvoice);
+    const parsedAmount = Math.max(0, Math.round((Number(editDeferredAmountInput) || 0) * 100) / 100);
+
+    if (parsedAmount > deferredModalInvoice.totalAmount) {
+      setDeferredNotice({
+        type: "error",
+        text: `المبلغ الآجل لا يمكن أن يتجاوز إجمالي الفاتورة (${deferredModalInvoice.totalAmount} ج.م).`,
+      });
+      return;
+    }
+    if (parsedAmount < summary.paidDeferred) {
+      setDeferredNotice({
+        type: "error",
+        text: `المبلغ الآجل لا يمكن أن يقل عن المبلغ المُحصّل بالفعل من الآجل (${summary.paidDeferred} ج.م).`,
+      });
+      return;
+    }
+
+    setSavingDeferred(true);
+    setDeferredNotice(null);
+    try {
+      const nextRemaining = Math.max(
+        0,
+        Math.round((parsedAmount - summary.paidDeferred) * 100) / 100
+      );
+      const updatedPayload: Invoice = {
+        ...deferredModalInvoice,
+        deferredAmount: parsedAmount,
+        deferredPaidAmount: summary.paidDeferred,
+        deferredRemaining: nextRemaining,
+        deferredNotes: editDeferredNotesInput.trim(),
+        deferredRecordedBy: deferredModalInvoice.deferredRecordedBy || activeEmployee.name,
+        deferredRecordedAt: deferredModalInvoice.deferredRecordedAt || new Date().toISOString(),
+      };
+      const saved = await updateInvoiceOnServer(deferredModalInvoice.invoiceId, updatedPayload);
+      onInvoiceUpdated(saved);
+      setDeferredModalInvoice(saved);
+      setPaymentAmountInput(nextRemaining > 0 ? String(nextRemaining) : "");
+      setDeferredNotice({
+        type: "success",
+        text:
+          parsedAmount > 0
+            ? `تم حفظ المبلغ الآجل (${parsedAmount} ج.م) على الفاتورة #${saved.invoiceId} — المتبقي حالياً ${nextRemaining} ج.م.`
+            : `تم تصفير المبلغ الآجل على الفاتورة #${saved.invoiceId}.`,
+      });
+    } catch (err: any) {
+      console.error(err);
+      setDeferredNotice({
+        type: "error",
+        text: err?.message || "تعذر حفظ بيانات المبلغ الآجل.",
+      });
+    } finally {
+      setSavingDeferred(false);
+    }
+  };
+
   // Filtered invoices, sorted by invoiceId descending so newest operations appear at the top
   const filteredInvoices = localInvoices
     .filter((inv) => {
+      if (onlyDeferredFilter && !getInvoiceDeferredSummary(inv).hasUnpaidDeferred) return false;
       if (searchId && !inv.invoiceId.toString().includes(searchId)) return false;
       
       // Date Range checks: supports both YYYY-MM-DD and formatted text dates
@@ -693,7 +879,33 @@ export default function InvoiceQuery({
 
         </div>
 
-        <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setOnlyDeferredFilter((prev) => !prev)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold font-cairo flex items-center gap-2 transition-all cursor-pointer border ${
+                onlyDeferredFilter
+                  ? "bg-rose-600 text-white border-rose-700 shadow-sm"
+                  : unpaidDeferredStats.count > 0
+                    ? "bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100"
+                    : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+              }`}
+            >
+              <Banknote className="w-4 h-4 shrink-0" />
+              <span>
+                فواتير عليها مبلغ آجل متبقي ({unpaidDeferredStats.count})
+              </span>
+              {unpaidDeferredStats.totalRemaining > 0 && (
+                <span className={`font-mono px-1.5 py-0.5 rounded text-[11px] font-black ${
+                  onlyDeferredFilter ? "bg-white/20 text-white" : "bg-rose-600 text-white"
+                }`}>
+                  {unpaidDeferredStats.totalRemaining.toFixed(0)} ج.م
+                </span>
+              )}
+            </button>
+          </div>
+
           <button 
             onClick={() => {
               setSearchId("");
@@ -703,8 +915,9 @@ export default function InvoiceQuery({
               setSearchService("");
               setDateFrom("");
               setDateTo("");
+              setOnlyDeferredFilter(false);
             }}
-            className="px-4 py-2 border border-slate-200 text-slate-600 hover:bg-slate-100 rounded-lg text-xs font-bold font-cairo flex items-center gap-1"
+            className="px-4 py-2 border border-slate-200 text-slate-600 hover:bg-slate-100 rounded-lg text-xs font-bold font-cairo flex items-center gap-1 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             تصفير الفلترة
@@ -713,27 +926,90 @@ export default function InvoiceQuery({
       </div>
 
       {/* Results Header */}
-      <div className="flex justify-between items-center text-xs text-slate-500 px-1 font-cairo">
+      <div className="flex flex-wrap justify-between items-center gap-2 text-xs text-slate-500 px-1 font-cairo">
         <span>عرض النتائج: {filteredInvoices.length} فاتورة مطابقة من أصل {invoices.length}</span>
+        {unpaidDeferredStats.count > 0 && (
+          <span className="text-rose-700 font-extrabold bg-rose-50 border border-rose-200 px-3 py-1 rounded-lg">
+            ⚠️ تنبيه: يوجد {unpaidDeferredStats.count} فاتورة عليها متبقي آجل بإجمالي {unpaidDeferredStats.totalRemaining.toFixed(2)} ج.م (مُميزة بالأحمر)
+          </span>
+        )}
       </div>
 
       {/* Grid of Invoices */}
       <div className="grid md:grid-cols-2 gap-5">
         {filteredInvoices.map((inv) => {
-          
+          const deferred = getInvoiceDeferredSummary(inv);
+          const hasUnpaidDeferred = deferred.hasUnpaidDeferred;
+          const isDeferredSettled = deferred.isDeferredSettled;
+
           return (
             <div 
               key={inv.invoiceId} 
-              className={`bg-white border rounded-2xl shadow-xs overflow-hidden transition-all duration-200 hover:shadow-md flex flex-col justify-between border-r-8 ${
-                inv.status === "NEW" ? "border-r-blue-500" :
-                inv.status === "READY" ? "border-r-emerald-500" : "border-r-rose-500"
+              className={`rounded-2xl shadow-xs overflow-hidden transition-all duration-200 hover:shadow-md flex flex-col justify-between border-r-8 ${
+                hasUnpaidDeferred
+                  ? "bg-rose-50/45 border-2 border-rose-600 ring-2 ring-rose-200 border-r-rose-600"
+                  : `bg-white border ${
+                      inv.status === "NEW"
+                        ? "border-r-blue-500"
+                        : inv.status === "READY"
+                          ? "border-r-emerald-500"
+                          : "border-r-rose-500"
+                    }`
               }`}
             >
-              
+              {/* RED UNPAID DEFERRED ALERT BANNER */}
+              {hasUnpaidDeferred && (
+                <div className="bg-rose-600 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 font-cairo">
+                  <div className="flex items-center gap-2 text-xs font-black">
+                    <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>
+                      تنبيه هام: متبقي على العميل مبلغ آجل{" "}
+                      <span className="font-mono text-sm underline decoration-amber-300">
+                        {deferred.remainingDeferred.toFixed(2)} ج.م
+                      </span>
+                      {deferred.paidDeferred > 0
+                        ? ` (سُدد من الآجل ${deferred.paidDeferred.toFixed(0)} ج.م من أصل ${deferred.originalDeferred.toFixed(0)} ج.م)`
+                        : ""}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openDeferredModal(inv, "collect")}
+                    className="px-3 py-1 bg-white hover:bg-amber-100 text-rose-700 rounded-lg text-[11px] font-black flex items-center gap-1 shadow-xs cursor-pointer transition-colors"
+                  >
+                    <Banknote className="w-3.5 h-3.5" />
+                    <span>سداد الآجل الآن</span>
+                  </button>
+                </div>
+              )}
+
+              {/* GREEN SETTLED DEFERRED BANNER */}
+              {isDeferredSettled && (
+                <div className="bg-emerald-50 border-b border-emerald-200 text-emerald-950 px-4 py-2 flex flex-wrap items-center justify-between gap-2 font-cairo text-[11px] font-extrabold">
+                  <div className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>
+                      تم سداد المبلغ الآجل بالكامل ({deferred.originalDeferred.toFixed(2)} ج.م)
+                      {deferred.lastPayment?.collectedBy ? ` — التحصيل بواسطة: ${deferred.lastPayment.collectedBy}` : ""}
+                      {deferred.lastPayment?.paidAt ? ` (${formatInvoiceDateDisplay(deferred.lastPayment.paidAt)})` : ""}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openDeferredModal(inv, "collect")}
+                    className="text-emerald-800 hover:underline font-black cursor-pointer"
+                  >
+                    عرض سجل السداد
+                  </button>
+                </div>
+              )}
+
               {/* Card Header */}
-              <div className="p-5 border-b border-slate-100 bg-slate-50/50 flex justify-between items-start">
+              <div className={`p-5 border-b flex justify-between items-start ${
+                hasUnpaidDeferred ? "border-rose-200 bg-rose-50/70" : "border-slate-100 bg-slate-50/50"
+              }`}>
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-sm text-slate-900 font-mono">فاتورة #{inv.invoiceId}</span>
                     <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-cairo ${
                       inv.status === "NEW" ? "bg-blue-50 text-blue-700 border border-blue-100" :
@@ -741,6 +1017,16 @@ export default function InvoiceQuery({
                     }`}>
                       {inv.status === "NEW" ? "جديدة" : inv.status === "READY" ? "جاهزة للتسليم" : "تم التسليم للعميل"}
                     </span>
+                    {hasUnpaidDeferred && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black font-cairo bg-rose-600 text-white">
+                        متبقي آجل: {deferred.remainingDeferred.toFixed(0)} ج.م
+                      </span>
+                    )}
+                    {isDeferredSettled && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black font-cairo bg-emerald-100 text-emerald-800 border border-emerald-300">
+                        ✓ تم رد الآجل
+                      </span>
+                    )}
                   </div>
                   <div className="text-[10px] text-slate-400 font-mono flex items-center gap-1.5">
                     <Calendar className="w-3.5 h-3.5 text-slate-300" />
@@ -996,12 +1282,49 @@ export default function InvoiceQuery({
               </div>
 
               {/* Card Footer Actions - Change state triggers */}
-              <div className="p-5 border-t border-slate-100 bg-slate-50/20 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-sm font-bold text-slate-900 font-mono">
-                  {inv.totalAmount.toFixed(2)} <span className="text-[10px] text-slate-500 font-cairo">ج.م</span>
+              <div className={`p-5 border-t flex flex-wrap items-center justify-between gap-3 ${
+                hasUnpaidDeferred ? "border-rose-200 bg-rose-50/60" : "border-slate-100 bg-slate-50/20"
+              }`}>
+                <div className="space-y-0.5">
+                  <div className="text-sm font-bold text-slate-900 font-mono">
+                    {inv.totalAmount.toFixed(2)} <span className="text-[10px] text-slate-500 font-cairo">ج.م</span>
+                  </div>
+                  {hasUnpaidDeferred && (
+                    <div className="text-[11px] font-extrabold font-cairo text-rose-700">
+                      مدفوع: <span className="font-mono">{deferred.paidTotal.toFixed(0)}</span> · متبقي آجل:{" "}
+                      <span className="font-mono">{deferred.remainingDeferred.toFixed(0)} ج.م</span>
+                    </div>
+                  )}
                 </div>
 
-                <div className="flex gap-1.5 items-center">
+                <div className="flex flex-wrap gap-1.5 items-center">
+                  <button
+                    type="button"
+                    onClick={() => openDeferredModal(inv, hasUnpaidDeferred ? "collect" : "edit")}
+                    className={`font-bold font-cairo text-[11px] px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-colors border ${
+                      hasUnpaidDeferred
+                        ? "bg-rose-600 hover:bg-rose-700 text-white border-rose-700 shadow-xs"
+                        : isDeferredSettled
+                          ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300"
+                          : "bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300"
+                    }`}
+                    title={
+                      hasUnpaidDeferred
+                        ? "تسجيل سداد المبلغ الآجل واسم الموظف المُحصِّل"
+                        : isDeferredSettled
+                          ? "عرض سجل سداد المبلغ الآجل"
+                          : "تسجيل مبلغ متبقي آجل على العميل"
+                    }
+                  >
+                    <Banknote className="w-3.5 h-3.5" />
+                    <span>
+                      {hasUnpaidDeferred
+                        ? "سداد الآجل"
+                        : isDeferredSettled
+                          ? "سجل الآجل ✓"
+                          : "تسجيل آجل"}
+                    </span>
+                  </button>
                   {inv.status === InvoiceStatus.NEW && (() => {
                     const totalServices = inv.customers.reduce((acc, c) => acc + c.services.length, 0);
                     const completedServices = inv.customers.reduce((acc, c) => acc + c.services.filter(s => s.completed).length, 0);
@@ -1678,12 +2001,319 @@ export default function InvoiceQuery({
         </div>
       )}
 
+      {/* DEFERRED BALANCE & PAYMENT COLLECTION MODAL */}
+      {deferredModalInvoice && (() => {
+        const summary = getInvoiceDeferredSummary(deferredModalInvoice);
+        const customerLabel = deferredModalInvoice.customers.map((c) => c.arabicName).filter(Boolean).join(" و ");
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl font-cairo border border-slate-200">
+              <div className={`px-5 py-4 text-white flex justify-between items-center ${
+                summary.hasUnpaidDeferred ? "bg-rose-700" : summary.isDeferredSettled ? "bg-emerald-700" : "bg-slate-900"
+              }`}>
+                <div className="flex items-center gap-2">
+                  <Banknote className="w-5 h-5 text-amber-300" />
+                  <div>
+                    <h4 className="font-black text-sm leading-tight">
+                      إدارة المبلغ الآجل وسداد العميل — فاتورة #{deferredModalInvoice.invoiceId}
+                    </h4>
+                    <p className="text-[11px] text-white/85 mt-0.5 truncate max-w-[320px]">
+                      {customerLabel || "عميل"}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDeferredModalInvoice(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+                {/* Financial Summary Strip */}
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <div className="text-[10px] font-bold text-slate-500">إجمالي الفاتورة</div>
+                    <div className="text-sm font-black font-mono text-slate-900 mt-0.5">
+                      {deferredModalInvoice.totalAmount.toFixed(0)} ج.م
+                    </div>
+                  </div>
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                    <div className="text-[10px] font-bold text-emerald-700">إجمالي المدفوع</div>
+                    <div className="text-sm font-black font-mono text-emerald-900 mt-0.5">
+                      {summary.paidTotal.toFixed(0)} ج.م
+                    </div>
+                  </div>
+                  <div className={`border rounded-xl p-2.5 ${
+                    summary.hasUnpaidDeferred
+                      ? "bg-rose-50 border-rose-300"
+                      : "bg-emerald-50 border-emerald-200"
+                  }`}>
+                    <div className={`text-[10px] font-bold ${
+                      summary.hasUnpaidDeferred ? "text-rose-700" : "text-emerald-700"
+                    }`}>
+                      المتبقي الآجل حالياً
+                    </div>
+                    <div className={`text-sm font-black font-mono mt-0.5 ${
+                      summary.hasUnpaidDeferred ? "text-rose-700" : "text-emerald-800"
+                    }`}>
+                      {summary.remainingDeferred.toFixed(0)} ج.م
+                    </div>
+                  </div>
+                </div>
+
+                {deferredModalInvoice.deferredNotes && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-xs font-bold text-amber-950">
+                    ملاحظة الآجل: {deferredModalInvoice.deferredNotes}
+                  </div>
+                )}
+
+                {/* Mode Tabs */}
+                <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeferredTab("collect");
+                      setDeferredNotice(null);
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                      deferredTab === "collect"
+                        ? "bg-emerald-600 text-white shadow-xs"
+                        : "text-slate-700 hover:bg-white"
+                    }`}
+                  >
+                    تسجيل سداد الآجل (تحصيل)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeferredTab("edit");
+                      setDeferredNotice(null);
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                      deferredTab === "edit"
+                        ? "bg-rose-600 text-white shadow-xs"
+                        : "text-slate-700 hover:bg-white"
+                    }`}
+                  >
+                    تسجيل / تعديل المبلغ الآجل
+                  </button>
+                </div>
+
+                {deferredNotice && (
+                  <div
+                    className={`rounded-xl px-3.5 py-2.5 text-xs font-bold border ${
+                      deferredNotice.type === "success"
+                        ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+                        : "bg-rose-50 border-rose-300 text-rose-900"
+                    }`}
+                  >
+                    {deferredNotice.text}
+                  </div>
+                )}
+
+                {deferredTab === "collect" ? (
+                  summary.hasUnpaidDeferred ? (
+                    <div className="bg-emerald-50/60 border border-emerald-200 rounded-2xl p-4 space-y-3">
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-black text-slate-800 block">
+                            المبلغ المُسدَّد من العميل (ج.م):
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            max={summary.remainingDeferred}
+                            step="any"
+                            value={paymentAmountInput}
+                            onChange={(e) => setPaymentAmountInput(e.target.value)}
+                            className="w-full bg-white border border-emerald-300 rounded-xl px-3 py-2 text-sm font-mono font-black text-emerald-950 focus:outline-hidden focus:border-emerald-600"
+                          />
+                          <div className="flex gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setPaymentAmountInput(String(summary.remainingDeferred))}
+                              className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 hover:bg-emerald-200 cursor-pointer"
+                            >
+                              سداد كامل ({summary.remainingDeferred} ج.م)
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-black text-slate-800 flex items-center gap-1">
+                            <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>اسم الموظف المُحصِّل للآجل:</span>
+                          </label>
+                          <input
+                            type="text"
+                            list="deferred-collectors-list"
+                            value={collectorNameInput}
+                            onChange={(e) => setCollectorNameInput(e.target.value)}
+                            placeholder="اكتب أو اختر اسم الموظف..."
+                            className="w-full bg-white border border-emerald-300 rounded-xl px-3 py-2 text-xs font-extrabold text-slate-900 focus:outline-hidden focus:border-emerald-600"
+                          />
+                          <datalist id="deferred-collectors-list">
+                            {collectorOptions.map((name) => (
+                              <option key={name} value={name} />
+                            ))}
+                          </datalist>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-slate-700 block">
+                          طريقة التحصيل / ملاحظة (اختياري):
+                        </label>
+                        <input
+                          type="text"
+                          value={paymentNoteInput}
+                          onChange={(e) => setPaymentNoteInput(e.target.value)}
+                          placeholder="مثال: نقدي بالمكتب / تحويل إنستا باي / فودافون كاش..."
+                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-hidden focus:border-emerald-600"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={savingDeferred}
+                        onClick={handleRecordDeferredPayment}
+                        className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>{savingDeferred ? "جاري حفظ السداد..." : "تأكيد استلام وسداد المبلغ الآجل"}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-center space-y-1.5">
+                      <CheckCircle2 className="w-7 h-7 text-emerald-600 mx-auto" />
+                      <div className="text-xs font-black text-emerald-950">
+                        {summary.isDeferredSettled
+                          ? "تم سداد كامل المبلغ الآجل على هذه الفاتورة بنجاح ✓"
+                          : "لا يوجد مبلغ آجل متبقي على هذه الفاتورة حالياً."}
+                      </div>
+                      {!summary.isDeferredSettled && (
+                        <button
+                          type="button"
+                          onClick={() => setDeferredTab("edit")}
+                          className="text-[11px] font-black text-rose-700 hover:underline cursor-pointer"
+                        >
+                          اضغط هنا لتسجيل مبلغ آجل جديد على الفاتورة
+                        </button>
+                      )}
+                    </div>
+                  )
+                ) : (
+                  <div className="bg-rose-50/60 border border-rose-200 rounded-2xl p-4 space-y-3">
+                    <p className="text-[11px] font-bold text-rose-900 leading-relaxed">
+                      استخدم هذا القسم إذا قال العميل بعد إصدار الفاتورة إنه متبقي عليه مبلغ آجل أو لتعديل قيمة الآجل المسجل.
+                    </p>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-black text-slate-800 block">
+                        إجمالي المبلغ الآجل على العميل (ج.م):
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max={deferredModalInvoice.totalAmount}
+                        step="any"
+                        value={editDeferredAmountInput}
+                        onChange={(e) => setEditDeferredAmountInput(e.target.value)}
+                        placeholder="0"
+                        className="w-full bg-white border border-rose-300 rounded-xl px-3 py-2 text-sm font-mono font-black text-rose-900 focus:outline-hidden focus:border-rose-600"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-slate-700 block">
+                        ملاحظة سبب الآجل أو موعد السداد (اختياري):
+                      </label>
+                      <input
+                        type="text"
+                        value={editDeferredNotesInput}
+                        onChange={(e) => setEditDeferredNotesInput(e.target.value)}
+                        placeholder="مثال: سيسدد عند استلام الجواز / تحويل إنستا باي غداً..."
+                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-hidden focus:border-rose-600"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingDeferred}
+                      onClick={handleSaveDeferredAmount}
+                      className="w-full py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>{savingDeferred ? "جاري الحفظ..." : "حفظ المبلغ الآجل على الفاتورة"}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Payment History Log */}
+                <div className="space-y-2 pt-2 border-t border-slate-200">
+                  <h5 className="text-xs font-black text-slate-800 flex items-center justify-between">
+                    <span>سجل عمليات سداد الآجل ({summary.payments.length})</span>
+                    {deferredModalInvoice.deferredRecordedBy && summary.originalDeferred > 0 && (
+                      <span className="text-[10px] font-bold text-slate-500">
+                        سُجل الآجل بواسطة: {deferredModalInvoice.deferredRecordedBy}
+                      </span>
+                    )}
+                  </h5>
+                  {summary.payments.length === 0 ? (
+                    <div className="text-[11px] font-bold text-slate-400 bg-slate-50 border border-slate-200 rounded-xl p-3 text-center">
+                      لم يتم تسجيل أي دفعات سداد للآجل بعد.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {summary.payments.map((p, idx) => (
+                        <div
+                          key={p.id || idx}
+                          className="bg-white border border-emerald-200 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="font-black text-emerald-900">
+                              سداد مبلغ <span className="font-mono">{Number(p.amount).toFixed(2)} ج.م</span>
+                            </div>
+                            <div className="text-[11px] font-bold text-slate-600">
+                              المُحصِّل: <strong className="text-slate-900">{p.collectedBy}</strong>
+                              {p.notes ? ` • ${p.notes}` : ""}
+                            </div>
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-500">
+                            {formatInvoiceDateDisplay(p.paidAt)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setDeferredModalInvoice(null)}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Thermal receipt overlay */}
       {printInvoice && (
         <ThermalReceipt 
           invoice={printInvoice}
           settings={settings}
           services={services}
+          activeEmployee={activeEmployee}
+          onInvoiceUpdated={(updated) => {
+            onInvoiceUpdated(updated);
+            setPrintInvoice(updated);
+          }}
           onClose={() => setPrintInvoice(null)}
           onSendWhatsApp={() => handleSendWhatsAppWelcome(printInvoice)}
           sendingWhatsApp={sendingWhatsAppKey === `inv-${printInvoice.invoiceId}`}

@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { AppSettings, Employee, DictionaryItem, DEFAULT_APPLICANT_CAPACITIES, Invoice, Service, MojeebTemplatesSettings, MojeebTemplateScenario, MojeebTemplateConfig } from "../types";
+import { AppSettings, Employee, DictionaryItem, DEFAULT_APPLICANT_CAPACITIES, Invoice, Service, MojeebTemplatesSettings, MojeebTemplateScenario, MojeebTemplateConfig, PassportReviewRulesConfig } from "../types";
 import EmployeeManager from "./EmployeeManager";
 import { APPS_SCRIPT_CODE } from "../lib/appsScriptTemplate";
+import {
+  DEFAULT_MILITARY_YOUTH_RULES,
+  DEFAULT_PASSPORT_REVIEW_RULES,
+  getMilitaryYouthRules,
+  normalizeMilitaryYouthRules,
+  resolvePassportReviewRules,
+} from "../lib/passportReviewRules";
 import { 
   updateSettingsOnServer, 
   testGoogleWebhook,
@@ -227,6 +234,17 @@ export default function SettingsConfig({
     }
   }, [settings.passportFormsStock]);
 
+  // Passport review rules config (أعمار الطفل والطالب والتعليم والضمان المالي ومواليد 88 والتجنيد)
+  const [passportReviewRules, setPassportReviewRules] = useState<PassportReviewRulesConfig>(() =>
+    resolvePassportReviewRules(settings)
+  );
+  const [passportRulesFeedback, setPassportRulesFeedback] = useState<string>("");
+  const [passportRulesSaving, setPassportRulesSaving] = useState<boolean>(false);
+
+  useEffect(() => {
+    setPassportReviewRules(resolvePassportReviewRules(settings));
+  }, [settings.passportReviewRules]);
+
   // Passport forms stock calculation: deducts all executed passport operations (#) across invoices
   const formsStockUsedStats = useMemo(() => {
     let allNormalUsed = 0;
@@ -318,6 +336,7 @@ export default function SettingsConfig({
         amanNormalPrice: Number(amanNormalPrice) || 0,
         amanUrgentPrice: Number(amanUrgentPrice) || 0,
         passportFormsStock: passportFormsStock,
+        passportReviewRules,
         mojeebAgentId: mojeebAgentId.trim(),
         mojeebFromPhone: mojeebFromPhone.trim(),
         mojeebTemplates,
@@ -378,6 +397,7 @@ export default function SettingsConfig({
         amanNormalPrice: Number(amanNormalPrice) || 0,
         amanUrgentPrice: Number(amanUrgentPrice) || 0,
         passportFormsStock: passportFormsStock,
+        passportReviewRules,
         mojeebAgentId: mojeebAgentId.trim(),
         mojeebFromPhone: mojeebFromPhone.trim(),
         mojeebTemplates,
@@ -455,6 +475,83 @@ export default function SettingsConfig({
     if (!confirm("هل تريد استعادة قائمة صفات مقدم الطلب الافتراضية (بنفسه، الأب، الأم، الزوج...)؟")) return;
     setApplicantCapacities(DEFAULT_APPLICANT_CAPACITIES);
     await handleSaveCapacitiesDirectly(DEFAULT_APPLICANT_CAPACITIES);
+  };
+
+  const handleSavePassportReviewRulesDirectly = async (
+    rulesToSave: PassportReviewRulesConfig = passportReviewRules
+  ) => {
+    setPassportRulesSaving(true);
+    setPassportRulesFeedback("");
+    try {
+      const normalizedYouthRules = normalizeMilitaryYouthRules(rulesToSave.militaryYouthRules);
+      const minYouthYear = normalizedYouthRules[0]?.birthYear ?? 2008;
+      const maxYouthYear =
+        normalizedYouthRules[normalizedYouthRules.length - 1]?.birthYear ?? 2014;
+
+      const normalizedRules: PassportReviewRulesConfig = {
+        childMaxAge: Math.max(0, Number(rulesToSave.childMaxAge) || 0),
+        studentMinAge: Math.max(1, Number(rulesToSave.studentMinAge) || 6),
+        studentMaxAge: Math.max(1, Number(rulesToSave.studentMaxAge) || 15),
+        educationMinAge: Math.max(1, Number(rulesToSave.educationMinAge) || 16),
+        seniorGuaranteeMinAge: Math.max(1, Number(rulesToSave.seniorGuaranteeMinAge) || 50),
+        guaranteeAmountEgp: Math.max(0, Number(rulesToSave.guaranteeAmountEgp) || 0),
+        abroadGovCode: (rulesToSave.abroadGovCode || "88").trim() || "88",
+        militaryMinAge: Math.max(1, Number(rulesToSave.militaryMinAge) || 19),
+        militaryMaxAge: Math.max(1, Number(rulesToSave.militaryMaxAge) || 84),
+        militaryYouthBirthYearFrom: minYouthYear,
+        militaryYouthBirthYearTo: maxYouthYear,
+        militaryYouthTravelUntilDate:
+          normalizedYouthRules[0]?.travelUntilDate || "1/9/2027",
+        militaryYouthRules: normalizedYouthRules,
+      };
+      setPassportReviewRules(normalizedRules);
+
+      const payload: AppSettings = {
+        ...settings,
+        headerText: headerText.trim(),
+        subHeaderText: subHeaderText.trim(),
+        contactPhone: contactPhone.trim(),
+        firstContactMessage: firstContactMessage.trim(),
+        welcomeMessage: welcomeMessage.trim(),
+        welcomePassportMessage: welcomePassportMessage.trim(),
+        readyMessage: readyMessage.trim(),
+        readyPassportMessage: readyPassportMessage.trim(),
+        partialReadyMessage: partialReadyMessage.trim(),
+        reminderMessage: reminderMessage.trim(),
+        urgentPassportReminderMessage: urgentPassportReminderMessage.trim(),
+        deliveryMessage: deliveryMessage.trim(),
+        googleSheetId: settings.googleSheetId || "",
+        googleSheetUrl: googleSheetUrl.trim(),
+        googleSheetWebhookUrl: googleSheetWebhookUrl.trim(),
+        autoSyncWebhook: false,
+        footerText: footerText.trim(),
+        googleSheetsConnected: !!(
+          googleSheetWebhookUrl.trim() ||
+          googleSheetUrl.trim() ||
+          settings.googleSheetsConnected
+        ),
+        includeSaturdayAsWeekend,
+        customHolidays,
+        applicantCapacities: applicantCapacities.filter((c) => c && c.trim()),
+        amanNormalPrice: Number(amanNormalPrice) || 0,
+        amanUrgentPrice: Number(amanUrgentPrice) || 0,
+        passportFormsStock,
+        passportReviewRules: normalizedRules,
+        mojeebAgentId: mojeebAgentId.trim(),
+        mojeebFromPhone: mojeebFromPhone.trim(),
+        mojeebTemplates,
+      };
+
+      const result = await updateSettingsOnServer(payload);
+      onSettingsUpdated(result);
+      setPassportRulesFeedback("تم حفظ قواعد مراجعة الجوازات والأعمار والتجنيد بنجاح وتطبيقها فوراً!");
+      setTimeout(() => setPassportRulesFeedback(""), 4500);
+    } catch (err) {
+      console.error(err);
+      setPassportRulesFeedback("تعذر حفظ قواعد مراجعة الجوازات، يرجى المحاولة مرة أخرى.");
+    } finally {
+      setPassportRulesSaving(false);
+    }
   };
 
   const [saving, setSaving] = useState(false);
@@ -589,6 +686,7 @@ export default function SettingsConfig({
       if (rawUrl.includes("docs.google.com/spreadsheets")) {
         setGoogleSheetUrl(rawUrl);
         const payload: AppSettings = {
+          ...settings,
           headerText: headerText.trim(),
           subHeaderText: subHeaderText.trim(),
           contactPhone: contactPhone.trim(),
@@ -603,6 +701,7 @@ export default function SettingsConfig({
           autoSyncWebhook: false, // Strict manual mode
           footerText: footerText.trim(),
           googleSheetsConnected: true,
+          passportReviewRules,
         };
         const result = await updateSettingsOnServer(payload);
         onSettingsUpdated(result);
@@ -617,6 +716,7 @@ export default function SettingsConfig({
 
       // Save settings in strict manual mode to protect services & prices
       const payload: AppSettings = {
+        ...settings,
         headerText: headerText.trim(),
         subHeaderText: subHeaderText.trim(),
         contactPhone: contactPhone.trim(),
@@ -631,6 +731,7 @@ export default function SettingsConfig({
         autoSyncWebhook: false, // Strict manual mode
         footerText: footerText.trim(),
         googleSheetsConnected: true,
+        passportReviewRules,
       };
       const result = await updateSettingsOnServer(payload);
       onSettingsUpdated(result);
@@ -783,6 +884,7 @@ export default function SettingsConfig({
     setSaving(true);
     try {
       const payload: AppSettings = {
+        ...settings,
         headerText: headerText.trim(),
         subHeaderText: subHeaderText.trim(),
         contactPhone: contactPhone.trim(),
@@ -807,6 +909,7 @@ export default function SettingsConfig({
         amanNormalPrice: Number(amanNormalPrice) || 0,
         amanUrgentPrice: Number(amanUrgentPrice) || 0,
         passportFormsStock: passportFormsStock,
+        passportReviewRules,
         mojeebAgentId: mojeebAgentId.trim(),
         mojeebFromPhone: mojeebFromPhone.trim(),
         mojeebTemplates,
@@ -1161,6 +1264,7 @@ export default function SettingsConfig({
                       amanNormalPrice: Number(amanNormalPrice) || 0,
                       amanUrgentPrice: Number(amanUrgentPrice) || 0,
                       passportFormsStock: updatedStock,
+                      passportReviewRules,
                       mojeebAgentId: mojeebAgentId.trim(),
                       mojeebFromPhone: mojeebFromPhone.trim(),
                       mojeebTemplates,
@@ -3015,6 +3119,390 @@ _{الترويسة_الفرعية}_
             >
               <Save className="w-4 h-4" />
               <span>{capacitySaveLoading ? "جاري الحفظ..." : "حفظ المسميات 💾"}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Passport Document Review Rules Card (أعمار الطفل والطالب والتعليم والضمان المالي ومواليد 88 والتجنيد) */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                <span>قواعد مراجعة مستندات الجوازات والأعمار والتجنيد (قابلة للتعديل مستقبلاً):</span>
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-1">
+                تتحكم هذه القيم في تعيين المهنة تلقائياً (طفل / طالب)، بداية سن إثبات التعليم، قيمة الضمان المالي، كود مواليد الخارج، نطاق سن التجنيد، وجدول عبارة «يسمح له بالسفر حتى» لمواليد الذكور (2008–2014) في شاشة إنشاء الفواتير وورقة بيانات الجواز (A5).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void handleSavePassportReviewRulesDirectly({
+                  ...DEFAULT_PASSPORT_REVIEW_RULES,
+                  militaryYouthRules: DEFAULT_MILITARY_YOUTH_RULES.map((r) => ({ ...r })),
+                })
+              }
+              className="text-[11px] font-bold text-slate-600 hover:text-emerald-700 flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-emerald-50 border border-slate-200 rounded-xl transition-all cursor-pointer shrink-0 font-cairo"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>استعادة القيم الافتراضية</span>
+            </button>
+          </div>
+
+          {passportRulesFeedback && (
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 font-cairo">
+              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{passportRulesFeedback}</span>
+            </div>
+          )}
+
+          {/* Group 1: Auto-Profession & Education Ages */}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="text-xs font-black text-slate-900">
+              1. أعمار المهنة التلقائية (طفل / طالب) وإثبات التعليم وصلاحية السفر:
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 block">
+                  سن «طفل» تلقائياً (من يوم إلى):
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={18}
+                  value={passportReviewRules.childMaxAge}
+                  onChange={(e) =>
+                    setPassportReviewRules((prev) => ({
+                      ...prev,
+                      childMaxAge: Math.max(0, parseInt(e.target.value, 10) || 0),
+                    }))
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-900"
+                />
+                <span className="text-[10px] text-slate-400">الافتراضي: 5 سنوات</span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 block">
+                  سن «طالب» تلقائياً — من:
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={25}
+                  value={passportReviewRules.studentMinAge}
+                  onChange={(e) =>
+                    setPassportReviewRules((prev) => ({
+                      ...prev,
+                      studentMinAge: Math.max(1, parseInt(e.target.value, 10) || 1),
+                    }))
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-900"
+                />
+                <span className="text-[10px] text-slate-400">الافتراضي: 6 سنوات</span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 block">
+                  سن «طالب» تلقائياً — إلى:
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={25}
+                  value={passportReviewRules.studentMaxAge}
+                  onChange={(e) =>
+                    setPassportReviewRules((prev) => ({
+                      ...prev,
+                      studentMaxAge: Math.max(1, parseInt(e.target.value, 10) || 1),
+                    }))
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-900"
+                />
+                <span className="text-[10px] text-slate-400">الافتراضي: 15 سنة (بعدها خانة المهنة فارغة)</span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 block">
+                  بداية سن طلب إثبات التعليم (أكبر من 15):
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={30}
+                  value={passportReviewRules.educationMinAge}
+                  onChange={(e) =>
+                    setPassportReviewRules((prev) => ({
+                      ...prev,
+                      educationMinAge: Math.max(10, parseInt(e.target.value, 10) || 16),
+                    }))
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-900"
+                />
+                <span className="text-[10px] text-slate-400">الافتراضي: 16 سنة</span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 block">
+                  بداية سن تخيير الضمان المالي / السعودية والأردن:
+                </label>
+                <input
+                  type="number"
+                  min={16}
+                  max={100}
+                  value={passportReviewRules.seniorGuaranteeMinAge}
+                  onChange={(e) =>
+                    setPassportReviewRules((prev) => ({
+                      ...prev,
+                      seniorGuaranteeMinAge: Math.max(16, parseInt(e.target.value, 10) || 50),
+                    }))
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-900"
+                />
+                <span className="text-[10px] text-slate-400">الافتراضي: 50 سنة</span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 block">
+                  قيمة الضمان المالي لفتح جميع الدول (ج.م):
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={passportReviewRules.guaranteeAmountEgp}
+                  onChange={(e) =>
+                    setPassportReviewRules((prev) => ({
+                      ...prev,
+                      guaranteeAmountEgp: Math.max(0, parseInt(e.target.value, 10) || 0),
+                    }))
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-bold text-emerald-900"
+                />
+                <span className="text-[10px] text-slate-400">الافتراضي: 450 ج.م</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Group 2: Born Abroad & Military Conscription Rules */}
+          <div className="bg-sky-50/50 border border-sky-200 rounded-xl p-4 space-y-4">
+            <div className="text-xs font-black text-sky-950">
+              2. كود مواليد الخارج ونطاق سن التجنيد وجدول مواليد عبارة «يسمح له بالسفر حتى» للذكور:
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 block">
+                  كود مواليد الخارج بالرقم القومي (رقمان):
+                </label>
+                <input
+                  type="text"
+                  maxLength={2}
+                  dir="ltr"
+                  value={passportReviewRules.abroadGovCode}
+                  onChange={(e) =>
+                    setPassportReviewRules((prev) => ({
+                      ...prev,
+                      abroadGovCode: e.target.value.replace(/\D/g, "").slice(0, 2),
+                    }))
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-900 text-center"
+                />
+                <span className="text-[10px] text-slate-400">الافتراضي: 88</span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 block">
+                  بداية سن التجنيد للذكور (سنة):
+                </label>
+                <input
+                  type="number"
+                  min={15}
+                  max={60}
+                  value={passportReviewRules.militaryMinAge}
+                  onChange={(e) =>
+                    setPassportReviewRules((prev) => ({
+                      ...prev,
+                      militaryMinAge: Math.max(15, parseInt(e.target.value, 10) || 19),
+                    }))
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-900"
+                />
+                <span className="text-[10px] text-slate-400">الافتراضي: 19 سنة</span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 block">
+                  نهاية سن التجنيد للذكور (سنة):
+                </label>
+                <input
+                  type="number"
+                  min={19}
+                  max={100}
+                  value={passportReviewRules.militaryMaxAge}
+                  onChange={(e) =>
+                    setPassportReviewRules((prev) => ({
+                      ...prev,
+                      militaryMaxAge: Math.max(19, parseInt(e.target.value, 10) || 84),
+                    }))
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-bold text-slate-900"
+                />
+                <span className="text-[10px] text-slate-400">الافتراضي: 84 سنة</span>
+              </div>
+            </div>
+
+            {/* Editable Table: Birth Year -> Travel Until Date (2008..2014) */}
+            {(() => {
+              const currentYouthList =
+                Array.isArray(passportReviewRules.militaryYouthRules) &&
+                passportReviewRules.militaryYouthRules.length > 0
+                  ? passportReviewRules.militaryYouthRules
+                  : getMilitaryYouthRules(passportReviewRules);
+              const maxConfiguredYear = currentYouthList.reduce(
+                (max, r) => Math.max(max, Number(r.birthYear) || 0),
+                2014
+              );
+
+              return (
+                <div className="bg-white border border-indigo-200 rounded-xl p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-100 pb-2">
+                    <div>
+                      <div className="text-xs font-black text-indigo-950">
+                        جدول عبارة «يسمح له بالسفر حتى» للذكور حسب سنة الميلاد:
+                      </div>
+                      <p className="text-[10.5px] font-bold text-slate-500 mt-0.5">
+                        أي ذكر أصغر سناً من مواليد{" "}
+                        <span className="font-mono text-indigo-800">{maxConfiguredYear}</span>{" "}
+                        (أي مواليد {maxConfiguredYear + 1} فأصغر) لا يوجد له موقف تجنيد تلقائياً.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextYear = maxConfiguredYear + 1;
+                        const nextDate = `1/9/${nextYear + 19}`;
+                        setPassportReviewRules((prev) => ({
+                          ...prev,
+                          militaryYouthRules: [
+                            ...(Array.isArray(prev.militaryYouthRules) &&
+                            prev.militaryYouthRules.length > 0
+                              ? prev.militaryYouthRules
+                              : getMilitaryYouthRules(prev)),
+                            { birthYear: nextYear, travelUntilDate: nextDate },
+                          ],
+                        }));
+                      }}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>إضافة سنة ميلاد</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    {currentYouthList.map((row, rIdx) => (
+                      <div
+                        key={`youth-row-${rIdx}`}
+                        className="grid grid-cols-12 gap-2 items-center bg-slate-50 border border-slate-200 rounded-lg p-2"
+                      >
+                        <div className="col-span-4 sm:col-span-3">
+                          <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                            مواليد سنة:
+                          </label>
+                          <input
+                            type="number"
+                            min={1980}
+                            max={2100}
+                            value={row.birthYear}
+                            onChange={(e) => {
+                              const yr = parseInt(e.target.value, 10) || 0;
+                              setPassportReviewRules((prev) => {
+                                const list = [
+                                  ...(Array.isArray(prev.militaryYouthRules) &&
+                                  prev.militaryYouthRules.length > 0
+                                    ? prev.militaryYouthRules
+                                    : getMilitaryYouthRules(prev)),
+                                ];
+                                list[rIdx] = { ...list[rIdx], birthYear: yr };
+                                return { ...prev, militaryYouthRules: list };
+                              });
+                            }}
+                            className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono font-black text-indigo-950 text-center"
+                          />
+                        </div>
+
+                        <div className="col-span-6 sm:col-span-4">
+                          <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                            يسمح له بالسفر حتى:
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={row.travelUntilDate}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPassportReviewRules((prev) => {
+                                const list = [
+                                  ...(Array.isArray(prev.militaryYouthRules) &&
+                                  prev.militaryYouthRules.length > 0
+                                    ? prev.militaryYouthRules
+                                    : getMilitaryYouthRules(prev)),
+                                ];
+                                list[rIdx] = { ...list[rIdx], travelUntilDate: val };
+                                return { ...prev, militaryYouthRules: list };
+                              });
+                            }}
+                            placeholder="1/9/2027"
+                            className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono font-black text-emerald-900 text-center"
+                          />
+                        </div>
+
+                        <div className="hidden sm:block sm:col-span-4 text-[11px] font-extrabold text-slate-700 pt-3.5 truncate">
+                          مواليد {row.birthYear}: يسمح له بالسفر حتى {row.travelUntilDate}
+                        </div>
+
+                        <div className="col-span-2 sm:col-span-1 flex justify-end pt-3.5">
+                          {currentYouthList.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPassportReviewRules((prev) => {
+                                  const list = (
+                                    Array.isArray(prev.militaryYouthRules) &&
+                                    prev.militaryYouthRules.length > 0
+                                      ? prev.militaryYouthRules
+                                      : getMilitaryYouthRules(prev)
+                                  ).filter((_, i) => i !== rIdx);
+                                  return { ...prev, militaryYouthRules: list };
+                                });
+                              }}
+                              className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
+                              title="حذف هذه السنة"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          <div className="flex flex-wrap justify-between items-center gap-2 pt-2 border-t border-slate-100">
+            <span className="text-[11px] text-slate-500 font-cairo">
+              تُطبق التعديلات فوراً على شاشة الفواتير وورقة بيانات الجوازات (A5) فور الحفظ.
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSavePassportReviewRulesDirectly(passportReviewRules)}
+              disabled={passportRulesSaving}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold font-cairo flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              <span>{passportRulesSaving ? "جاري الحفظ..." : "حفظ قواعد الجوازات والأعمار"}</span>
             </button>
           </div>
         </div>

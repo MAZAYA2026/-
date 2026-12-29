@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { Invoice, CollectionClosing, Employee } from "../types";
 import { createClosingOnServer, saveDB, fetchDB } from "../lib/api";
-import { DollarSign, Coins, TrendingUp, Calendar, Lock, BookOpen, AlertCircle, Sparkles, Check, FileText } from "lucide-react";
+import { getInvoiceDeferredSummary } from "../lib/deferred";
+import { DollarSign, Coins, TrendingUp, Calendar, Lock, BookOpen, AlertCircle, Sparkles, Check, FileText, Wallet } from "lucide-react";
 
 interface CollectionPanelProps {
   invoices: Invoice[];
@@ -51,6 +52,42 @@ export default function CollectionPanel({ invoices, closings, activeEmployee, on
   };
 
   const activeTotals = calculateTotals(activeShiftInvoices);
+
+  // Deferred balances overview (unpaid deferred & payment history across all invoices)
+  const deferredOverview = useMemo(() => {
+    let totalUnpaid = 0;
+    let unpaidCount = 0;
+    const recentPayments: Array<{
+      invoiceId: number;
+      customerName: string;
+      amount: number;
+      collectedBy: string;
+      paidAt: string;
+      notes?: string;
+    }> = [];
+
+    invoices.forEach((inv) => {
+      const summary = getInvoiceDeferredSummary(inv);
+      if (summary.hasUnpaidDeferred) {
+        totalUnpaid += summary.remainingDeferred;
+        unpaidCount += 1;
+      }
+      const primaryName = inv.customers?.map((c) => c.arabicName).filter(Boolean).join(" و ") || "عميل";
+      summary.payments.forEach((p) => {
+        recentPayments.push({
+          invoiceId: inv.invoiceId,
+          customerName: primaryName,
+          amount: p.amount,
+          collectedBy: p.collectedBy,
+          paidAt: p.paidAt,
+          notes: p.notes,
+        });
+      });
+    });
+
+    recentPayments.sort((a, b) => (Date.parse(b.paidAt) || 0) - (Date.parse(a.paidAt) || 0));
+    return { totalUnpaid, unpaidCount, recentPayments };
+  }, [invoices]);
 
   // Analysis totals based on filtered date range
   const filteredInvoicesForAnalysis = invoices.filter(
@@ -166,7 +203,79 @@ export default function CollectionPanel({ invoices, closings, activeEmployee, on
           </div>
 
         </div>
+
+        {(deferredOverview.unpaidCount > 0 || deferredOverview.recentPayments.length > 0) && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+            <div className="bg-rose-950/50 border border-rose-700/60 rounded-xl p-3.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold text-rose-200 flex items-center gap-1.5">
+                  <Wallet className="w-4 h-4 text-rose-400" />
+                  <span>إجمالي الآجل غير المسدد حالياً ({deferredOverview.unpaidCount} فاتورة)</span>
+                </div>
+                <div className="text-[10px] text-rose-300/80 mt-0.5">
+                  يظهر باللون الأحمر في شاشة الاستعلام ويمكن سداده وتوثيق الموظف المحصّل
+                </div>
+              </div>
+              <div className="font-mono text-xl font-black text-rose-400 whitespace-nowrap">
+                {deferredOverview.totalUnpaid.toFixed(2)} ج.م
+              </div>
+            </div>
+
+            <div className="bg-emerald-950/40 border border-emerald-700/50 rounded-xl p-3.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold text-emerald-200 flex items-center gap-1.5">
+                  <Check className="w-4 h-4 text-emerald-400" />
+                  <span>إجمالي سدادات الآجل المسجلة ({deferredOverview.recentPayments.length} عملية)</span>
+                </div>
+                <div className="text-[10px] text-emerald-300/80 mt-0.5">
+                  موثقة باسم الموظف الذي قام بالتحصيل وتاريخ السداد
+                </div>
+              </div>
+              <div className="font-mono text-xl font-black text-emerald-400 whitespace-nowrap">
+                {deferredOverview.recentPayments.reduce((s, p) => s + p.amount, 0).toFixed(2)} ج.م
+              </div>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Deferred Payments Collection Log */}
+      {deferredOverview.recentPayments.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-3">
+          <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+            <Wallet className="w-5 h-5 text-emerald-600" />
+            <h3 className="font-bold text-sm text-slate-800">
+              سجل تحصيل وسداد المبالغ الآجلة ({deferredOverview.recentPayments.length})
+            </h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                  <th className="p-2.5">رقم الفاتورة</th>
+                  <th className="p-2.5">العميل</th>
+                  <th className="p-2.5">المبلغ المسدد</th>
+                  <th className="p-2.5">الموظف المحصّل</th>
+                  <th className="p-2.5">التاريخ والوقت</th>
+                  <th className="p-2.5">ملاحظات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {deferredOverview.recentPayments.slice(0, 30).map((p, idx) => (
+                  <tr key={`${p.invoiceId}-${idx}`} className="border-b border-slate-100 hover:bg-slate-50/60">
+                    <td className="p-2.5 font-mono font-black text-slate-900">#{p.invoiceId}</td>
+                    <td className="p-2.5 font-bold text-slate-800">{p.customerName}</td>
+                    <td className="p-2.5 font-mono font-black text-emerald-700">{p.amount.toFixed(2)} ج.م</td>
+                    <td className="p-2.5 font-extrabold text-indigo-800">{p.collectedBy}</td>
+                    <td className="p-2.5 font-mono text-slate-600">{p.paidAt}</td>
+                    <td className="p-2.5 text-slate-600">{p.notes || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Reconciled Analysis Section with Date range */}
       <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
