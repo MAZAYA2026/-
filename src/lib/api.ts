@@ -477,6 +477,7 @@ export async function syncAmanReportToGoogleSheets(payload: {
     invoiceId?: number;
     date?: string;
     passportSerial?: string;
+    isReviewed?: boolean;
   }>;
   webhookUrl?: string;
 }): Promise<{
@@ -509,6 +510,7 @@ export async function fetchAmanReportFromGoogleSheets(params?: {
     invoiceId?: number;
     date?: string;
     passportSerial?: string;
+    isReviewed?: boolean;
   }>;
   totalRows: number;
   message: string;

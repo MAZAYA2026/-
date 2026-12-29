@@ -2534,15 +2534,18 @@ app.post("/api/sheets/webhook/pull-aman", async (req, res) => {
     }
 
     rawAman.forEach((row: any) => {
-      // Retain or restore passportSerial
+      const local =
+        (row.invoiceId ? localAmanMap.get(`inv-${row.invoiceId}-${row.customerIndex ?? 0}`) : null) ||
+        (row.arabicName ? localAmanMap.get(`name-${row.arabicName.trim()}`) : null);
+
+      // Retain or restore isReviewed checkmark
+      if (row.isReviewed === undefined) {
+        row.isReviewed = Boolean(local?.isReviewed);
+      }
+
+      // Retain or restore passportSerial (legacy compatibility)
       if (!row.passportSerial) {
-        const local = (row.invoiceId ? localAmanMap.get(`inv-${row.invoiceId}-${row.customerIndex ?? 0}`) : null) ||
-                      (row.arabicName ? localAmanMap.get(`name-${row.arabicName.trim()}`) : null);
-        if (local && local.passportSerial) {
-          row.passportSerial = local.passportSerial;
-        } else {
-          row.passportSerial = "";
-        }
+        row.passportSerial = local?.passportSerial || "";
       }
 
       if (!row.serviceType || row.hasFine === undefined) {

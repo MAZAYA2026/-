@@ -285,7 +285,8 @@ export interface AmanPostponedItem {
   arabicName: string;
   birthDate: string;
   notes: string;
-  passportSerial?: string; // رقم مسلسل الجواز (8 أرقام)
+  passportSerial?: string;
+  isReviewed?: boolean; // علامة صح لمراجعة العميل بكشف حركة المواطنين
   originalDate: string; // تاريخ الكشف الأصلي (YYYY-MM-DD)
   postponedAt: string; // وقت وتاريخ الترحيل
   invoiceId?: number;

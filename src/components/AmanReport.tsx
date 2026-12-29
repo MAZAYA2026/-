@@ -58,7 +58,8 @@ export interface AmanRowItem {
   fineName?: string;
   fineAmount?: number;
   fines?: { name: string; amount: number }[];
-  passportSerial?: string; // رقم مسلسل الجواز (8 أرقام)
+  passportSerial?: string;
+  isReviewed?: boolean; // علامة صح لتأكيد مراجعة الموظف لهذا العميل
 }
 
 interface AmanReportProps {
@@ -598,6 +599,7 @@ export default function AmanReport({
           fineName: details.fineName,
           fineAmount: details.fineAmount,
           passportSerial: row.passportSerial || "",
+          isReviewed: Boolean((row as any).isReviewed),
         };
       });
 
@@ -637,6 +639,7 @@ export default function AmanReport({
         birthDate: "",
         notes: "",
         passportSerial: "",
+        isReviewed: false,
         date: dateFrom,
         isCustomManual: true,
       });
@@ -675,16 +678,10 @@ export default function AmanReport({
   const isAmanFullScreenBlocked = isAmanBusyLoading || isSaving;
 
   // Handle cell edit (strictly blocked while loading or saving Aman sheet data)
-  const handleCellChange = (rowIndex: number, field: "arabicName" | "birthDate" | "notes" | "passportSerial", value: string) => {
+  const handleCellChange = (rowIndex: number, field: "arabicName" | "birthDate" | "notes", value: string) => {
     if (isAmanFullScreenBlocked) return;
     if (field === "arabicName" && /[a-zA-Z]/.test(value)) {
       playLanguageWarningSound();
-    }
-
-    // Limit passport serial to 8 numeric digits
-    let sanitizedValue = value;
-    if (field === "passportSerial") {
-      sanitizedValue = value.replace(/\D/g, "").slice(0, 8);
     }
 
     setHasUnsavedChanges(true);
@@ -698,14 +695,40 @@ export default function AmanReport({
           arabicName: "",
           birthDate: "",
           notes: "",
-          passportSerial: "",
+          isReviewed: false,
           date: dateFrom,
           isCustomManual: true,
         });
       }
       copy[rowIndex] = {
         ...copy[rowIndex],
-        [field]: sanitizedValue,
+        [field]: value,
+      };
+      return copy;
+    });
+  };
+
+  // Toggle employee review checkmark (✓) for a customer row
+  const handleToggleRowReviewed = (rowIndex: number) => {
+    if (isAmanFullScreenBlocked) return;
+    setHasUnsavedChanges(true);
+
+    setTableRows((prev) => {
+      const copy = [...prev];
+      while (copy.length <= rowIndex) {
+        copy.push({
+          id: `manual-${Date.now()}-${copy.length}`,
+          arabicName: "",
+          birthDate: "",
+          notes: "",
+          isReviewed: false,
+          date: dateFrom,
+          isCustomManual: true,
+        });
+      }
+      copy[rowIndex] = {
+        ...copy[rowIndex],
+        isReviewed: !copy[rowIndex].isReviewed,
       };
       return copy;
     });
@@ -730,7 +753,7 @@ export default function AmanReport({
             ...r,
             birthDate: formatCleanBirthDate(r.birthDate),
             notes: det.statusText,
-            passportSerial: r.passportSerial || "",
+            isReviewed: Boolean(r.isReviewed),
             serviceType: det.serviceType,
             hasFine: det.hasFine,
             fineName: det.fineName,
@@ -969,7 +992,7 @@ export default function AmanReport({
       arabicName: cutName,
       birthDate: cutBirthDate,
       notes: cutNotes,
-      passportSerial: row.passportSerial || "",
+      isReviewed: Boolean(row.isReviewed),
       originalDate: row.date || dateFrom || todayStr,
       postponedAt: new Date().toLocaleString("ar-EG"),
       invoiceId: row.invoiceId,
@@ -1025,7 +1048,7 @@ export default function AmanReport({
       arabicName: item.arabicName,
       birthDate: formatCleanBirthDate(item.birthDate),
       notes: noteText,
-      passportSerial: item.passportSerial || "",
+      isReviewed: Boolean(item.isReviewed),
       date: dateFrom,
       invoiceId: item.invoiceId,
       serviceType: details.serviceType as any,
@@ -1101,10 +1124,10 @@ export default function AmanReport({
     let csvContent = "\ufeff";
     csvContent += "قسم جوازات طنطا - قائمة الأسماء المرحلة مؤقتاً من كشف حركة مواطنين\r\n";
     csvContent += `تاريخ التصدير: ${new Date().toLocaleDateString("ar-EG")}\r\n\r\n`;
-    csvContent += "م,الاسم,تاريخ الميلاد,الملاحظات,تاريخ الكشف الأصلي,وقت الترحيل,رقم الفاتورة,الحالة,مسلسل الاستمارة\r\n";
+    csvContent += "م,الاسم,تاريخ الميلاد,الملاحظات,تاريخ الكشف الأصلي,وقت الترحيل,رقم الفاتورة,الحالة,حالة المراجعة\r\n";
 
     postponedList.forEach((item, idx) => {
-      csvContent += `"${idx + 1}","${(item.arabicName || "").replace(/"/g, '""')}","${item.birthDate || ""}","${(item.notes || "").replace(/"/g, '""')}","${item.originalDate || ""}","${item.postponedAt || ""}","${item.invoiceId || ""}","${item.status || "مؤجل"}","${item.passportSerial || ""}"\r\n`;
+      csvContent += `"${idx + 1}","${(item.arabicName || "").replace(/"/g, '""')}","${item.birthDate || ""}","${(item.notes || "").replace(/"/g, '""')}","${item.originalDate || ""}","${item.postponedAt || ""}","${item.invoiceId || ""}","${item.status || "مؤجل"}","${item.isReviewed ? "تمت المراجعة" : "لم تُراجع"}"\r\n`;
     });
 
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
@@ -1129,7 +1152,7 @@ export default function AmanReport({
     return `${num}- ${trimmed}`;
   };
 
-  // Excel Export to CSV with columns (الاسم, تاريخ الميلاد, الملاحظات, مسلسل الاستمارة)
+  // Excel Export to CSV with columns (الاسم, تاريخ الميلاد, الملاحظات, حالة المراجعة)
   const handleExportToExcel = () => {
     const activeRows = displayRows.filter((c) => c.arabicName.trim().length > 0);
     if (activeRows.length === 0) {
@@ -1143,15 +1166,15 @@ export default function AmanReport({
     let csvContent = "\ufeff";
     csvContent += "قسم جوازات طنطا - كشف حركة التابع للخدمات الجماهيرية\r\n";
     csvContent += `التاريخ: ${todayDisplay}\r\n\r\n`;
-    csvContent += "الاسم,تاريخ الميلاد,الملاحظات,مسلسل الاستمارة\r\n";
+    csvContent += "الاسم,تاريخ الميلاد,الملاحظات,حالة المراجعة\r\n";
 
     activeRows.forEach((cust, idx) => {
       const cleanName = cust.arabicName.replace(/,/g, " ");
       const formattedName = formatNameWithNumber(cleanName, idx + 1);
       const noteInfo = resolveAmanDetails(cust, invoices, services, governmentFines);
       const fullNote = noteInfo.statusText;
-      const serial = cust.passportSerial || "";
-      csvContent += `"${formattedName}","${cust.birthDate || ""}","${(fullNote || "").replace(/"/g, '""')}","${serial}"\r\n`;
+      const reviewLabel = cust.isReviewed ? "تمت المراجعة ✓" : "لم تُراجع";
+      csvContent += `"${formattedName}","${cust.birthDate || ""}","${(fullNote || "").replace(/"/g, '""')}","${reviewLabel}"\r\n`;
     });
 
     csvContent += "\r\n,,,توقيع رئيس القسم\r\n";
@@ -1338,6 +1361,9 @@ export default function AmanReport({
         }
         .print\\:hidden {
           display: none !important;
+        }
+        .print\\:inline-flex {
+          display: inline-flex !important;
         }
         .print-full-width {
           width: 100% !important;
@@ -1926,9 +1952,27 @@ export default function AmanReport({
               يتم استدعاء وحفظ بيانات كشف حركة مواطنين من الورقة المخصصة للشيت، ويمكنك التعديل والقص والإدراج بحرية ثم الضغط على زر &quot;حفظ التغييرات في كشف حركة مواطنين&quot; 💾 لحفظ التعديلات في الإكسيل.
             </span>
           </div>
-          <span className="font-mono font-bold shrink-0 bg-blue-100 text-blue-800 px-2 py-0.5 rounded-md text-[11px]">
-            المسجلين حالياً: {activeCount} عميل
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {(() => {
+              const reviewedCount = tableRows.filter(
+                (r) => r.arabicName && r.arabicName.trim().length > 0 && r.isReviewed
+              ).length;
+              return (
+                <span
+                  className={`font-mono font-bold px-2 py-0.5 rounded-md text-[11px] border ${
+                    activeCount > 0 && reviewedCount === activeCount
+                      ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+                      : "bg-white text-slate-800 border-slate-200"
+                  }`}
+                >
+                  تمت مراجعتهم: {reviewedCount} / {activeCount} ✓
+                </span>
+              );
+            })()}
+            <span className="font-mono font-bold bg-blue-100 text-blue-800 px-2 py-0.5 rounded-md text-[11px]">
+              المسجلين حالياً: {activeCount} عميل
+            </span>
+          </div>
         </div>
       </div>
 
@@ -2010,7 +2054,7 @@ export default function AmanReport({
 
                         const rowName = row ? row.arabicName : "";
                         const rowBirthDate = row ? formatCleanBirthDate(row.birthDate) : "";
-                        const hasRowContent = rowName.trim().length > 0 || Boolean(row?.passportSerial) || Boolean(row?.notes?.trim()) || Boolean(row?.serviceType);
+                        const hasRowContent = rowName.trim().length > 0 || Boolean(row?.notes?.trim()) || Boolean(row?.serviceType);
                         const rowNoteInfo = hasRowContent ? resolveAmanDetails(row || {}, invoices, services, governmentFines) : null;
                         const isUrgentRow = rowNoteInfo?.serviceType === "سريع" || (rowNoteInfo?.serviceType as any) === "عاجل" || (rowNoteInfo?.serviceType as any) === "مستعجل";
 
@@ -2142,7 +2186,7 @@ export default function AmanReport({
                               </span>
                             </td>
 
-                            {/* 4. Notes - Light gray status: normal/urgent & fine status + 8-digit passport serial number */}
+                            {/* 4. Notes - Light gray status: normal/urgent & fine status + Employee Review Checkmark (✓) */}
                             {/* Column 3 has solid border-l-2 to cleanly terminate the official printed table */}
                             <td 
                               className="border-t border-b border-r border-black border-l-2 border-l-black text-right p-0 relative" 
@@ -2152,15 +2196,15 @@ export default function AmanReport({
                               }}
                             >
                               {(() => {
-                                const hasContent = rowName.trim().length > 0 || Boolean(row?.passportSerial);
+                                const hasContent = rowName.trim().length > 0;
                                 if (!hasContent) return null;
 
                                 const noteInfo = rowNoteInfo || resolveAmanDetails(row, invoices, services, governmentFines);
-                                const serialVal = row?.passportSerial || "";
+                                const isReviewed = Boolean(row?.isReviewed);
 
                                 return (
-                                  <div className="w-full h-full flex items-center justify-between px-1.5 overflow-hidden gap-1">
-                                    {/* Service & Fine status (e.g. "عاجل - غ المؤهل") - flex-1 with truncate to never squeeze serial input */}
+                                  <div className="w-full h-full flex items-center justify-between px-1.5 overflow-hidden gap-1.5">
+                                    {/* Service & Fine status (e.g. "عاجل - غ المؤهل") */}
                                     <span
                                       className="notes-light-gray select-all font-semibold flex-1 min-w-0 truncate text-right"
                                       title={noteInfo.statusText}
@@ -2177,50 +2221,54 @@ export default function AmanReport({
                                       {noteInfo.statusText}
                                     </span>
 
-                                    {/* Separator between status and passport serial */}
-                                    {noteInfo.statusText ? (
-                                      <span 
-                                        className="font-bold select-none text-[11px] shrink-0 text-slate-300 px-0.5"
-                                        style={{
-                                          WebkitPrintColorAdjust: "exact",
-                                          printColorAdjust: "exact",
-                                        }}
-                                      >
-                                        |
-                                      </span>
-                                    ) : null}
-
-                                    {/* 8-Digit Passport Serial Number (مساحة مخصصة وثابتة وغير مضغوطة للكتابة بوضوح تام) */}
+                                    {/* Employee Review Checkmark (علامة صح لتأكيد مراجعة العميل على الشاشة وفي الطباعة) */}
                                     <div className="shrink-0 flex items-center justify-center">
-                                      {/* Screen input: typing 8 digits with guaranteed fixed width and clear border */}
-                                      <input
-                                        type="text"
-                                        maxLength={8}
-                                        value={serialVal}
-                                        placeholder="مسلسل 8 أرقام"
-                                        onChange={(e) => handleCellChange(globalIndex, "passportSerial", e.target.value)}
-                                        onBlur={() => handleCellBlur(globalIndex)}
-                                        className="w-[84px] h-[21px] bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 focus:border-blue-500 rounded text-center font-mono font-bold text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500 transition-colors print:hidden shadow-2xs"
-                                        style={{
-                                          direction: "ltr",
-                                        }}
-                                        title="رقم مسلسل استمارة الجواز مكون من 8 أرقام"
-                                      />
-                                      {/* Print text: Light gray for handwriting over */}
+                                      {/* Screen interactive checkbox button */}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleToggleRowReviewed(globalIndex)}
+                                        title={
+                                          isReviewed
+                                            ? "تمت مراجعة العميل ✓ — اضغط لإلغاء علامة الصح"
+                                            : "اضغط لوضع علامة صح (✓) عند التأكد من مراجعة هذا العميل"
+                                        }
+                                        aria-label={isReviewed ? "تمت مراجعة العميل" : "وضع علامة صح للمراجعة"}
+                                        aria-pressed={isReviewed}
+                                        className={`print:hidden inline-flex items-center justify-center gap-1 h-[21px] px-1.5 rounded border-2 font-bold text-[10.5px] transition-all cursor-pointer select-none ${
+                                          isReviewed
+                                            ? "bg-emerald-600 border-emerald-700 text-white shadow-2xs hover:bg-emerald-700"
+                                            : "bg-white border-slate-400 text-slate-500 hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700"
+                                        }`}
+                                      >
+                                        <span
+                                          className={`w-3.5 h-3.5 rounded-[3px] flex items-center justify-center border ${
+                                            isReviewed
+                                              ? "bg-white/20 border-white/80 text-white"
+                                              : "bg-slate-50 border-slate-400 text-transparent"
+                                          }`}
+                                        >
+                                          <Check className="w-3 h-3 stroke-[3]" />
+                                        </span>
+                                        <span>{isReviewed ? "تمت المراجعة" : "مراجعة"}</span>
+                                      </button>
+
+                                      {/* Print square checkbox (shows ✓ if reviewed on screen, or crisp empty box for manual pen check) */}
                                       <span
-                                        className="hidden print:inline-block font-mono font-bold text-center px-1 tracking-wider"
+                                        className="hidden print:inline-flex items-center justify-center"
                                         style={{
-                                          color: "#9ca3af",
-                                          fontFamily: "'Cairo', sans-serif",
+                                          width: "15px",
+                                          height: "15px",
+                                          border: "1.5px solid #000000",
+                                          borderRadius: "2px",
+                                          color: "#000000",
                                           fontSize: "12px",
-                                          fontWeight: "700",
-                                          lineHeight: 1.1,
-                                          direction: "ltr",
+                                          fontWeight: "900",
+                                          lineHeight: 1,
                                           WebkitPrintColorAdjust: "exact",
                                           printColorAdjust: "exact",
                                         }}
                                       >
-                                        {serialVal || ""}
+                                        {isReviewed ? "✓" : ""}
                                       </span>
                                     </div>
                                   </div>
@@ -2548,9 +2596,9 @@ export default function AmanReport({
                               غ: {item.fineName}
                             </span>
                           )}
-                          {item.passportSerial && (
-                            <span className="text-[10px] font-bold font-mono px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-300">
-                              استمارة: {item.passportSerial}
+                          {item.isReviewed && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              تمت المراجعة ✓
                             </span>
                           )}
                         </div>
