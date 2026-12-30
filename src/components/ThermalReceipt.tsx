@@ -1,16 +1,12 @@
 import React, { useRef, useState, useEffect } from "react";
-import { Invoice, AppSettings, Service, Employee } from "../types";
-import { updateInvoiceOnServer } from "../lib/api";
-import { getInvoiceDeferredSummary } from "../lib/deferred";
+import { Invoice, AppSettings, Service } from "../types";
 import { calculateWorkingDaysDeliveryDate, getArabicDayName, recalculateCustomerServicesDeliveryDates, formatArabicInvoiceDateTime } from "../lib/businessDays";
-import { Printer, X, Send, RefreshCw, Lock, CheckCircle2, AlertTriangle, SkipForward, MessageSquare, Wallet, Save } from "lucide-react";
+import { Printer, X, Send, RefreshCw, Lock, CheckCircle2, AlertTriangle, SkipForward, MessageSquare } from "lucide-react";
 
 interface ThermalReceiptProps {
   invoice: Invoice;
   settings: AppSettings;
   services: Service[];
-  activeEmployee?: Employee;
-  onInvoiceUpdated?: (updated: Invoice) => void;
   onClose: () => void;
   onSendWhatsApp?: () => Promise<boolean | void> | void;
   sendingWhatsApp?: boolean;
@@ -24,8 +20,6 @@ export default function ThermalReceipt({
   invoice,
   settings,
   services,
-  activeEmployee,
-  onInvoiceUpdated,
   onClose,
   onSendWhatsApp,
   sendingWhatsApp = false,
@@ -41,61 +35,13 @@ export default function ThermalReceipt({
   const [resolvedInModal, setResolvedInModal] = useState<"sent" | "skipped" | null>(null);
   const [hasSentWhatsAppInModal, setHasSentWhatsAppInModal] = useState(false);
   const [showWhatsAppConfirm, setShowWhatsAppConfirm] = useState(false);
-  const [showQuickDeferred, setShowQuickDeferred] = useState(false);
-  const [quickDeferredAmount, setQuickDeferredAmount] = useState<string>(
-    invoice.deferredAmount ? String(invoice.deferredAmount) : ""
-  );
-  const [quickDeferredNotes, setQuickDeferredNotes] = useState<string>(invoice.deferredNotes || "");
-  const [savingDeferred, setSavingDeferred] = useState(false);
-  const [deferredFeedback, setDeferredFeedback] = useState<string | null>(null);
-
-  const deferredSummary = getInvoiceDeferredSummary(invoice);
 
   useEffect(() => {
     setWhatsAppGateStatus(requireWhatsAppBeforePrint && onSendWhatsApp ? "pending" : "sent");
     setResolvedInModal(null);
     setHasSentWhatsAppInModal(false);
     setShowWhatsAppConfirm(false);
-    setShowQuickDeferred(false);
-    setQuickDeferredAmount(invoice.deferredAmount ? String(invoice.deferredAmount) : "");
-    setQuickDeferredNotes(invoice.deferredNotes || "");
-    setDeferredFeedback(null);
   }, [invoice.invoiceId]);
-
-  const handleSaveQuickDeferred = async () => {
-    if (!onInvoiceUpdated || savingDeferred) return;
-    const raw = Math.max(0, Number(quickDeferredAmount) || 0);
-    const clamped = Math.min(invoice.totalAmount, Number(raw.toFixed(2)));
-    const existingPaid = deferredSummary.paidDeferred;
-    const remaining = Math.max(0, Number((clamped - existingPaid).toFixed(2)));
-    const nowClean = new Date().toString().replace(/\s*GMT[+-]\d+.*$/i, "").replace(/\s*\([^)]*\)$/i, "").trim();
-
-    setSavingDeferred(true);
-    setDeferredFeedback(null);
-    try {
-      const updated = await updateInvoiceOnServer(invoice.invoiceId, {
-        ...invoice,
-        deferredAmount: clamped,
-        deferredPaidAmount: existingPaid,
-        deferredRemaining: remaining,
-        deferredNotes: quickDeferredNotes.trim(),
-        deferredRecordedBy: invoice.deferredRecordedBy || activeEmployee?.name || invoice.employeeName,
-        deferredRecordedAt: invoice.deferredRecordedAt || nowClean,
-        deferredPayments: invoice.deferredPayments || [],
-      });
-      onInvoiceUpdated(updated);
-      setDeferredFeedback(
-        clamped > 0
-          ? `تم تسجيل مبلغ آجل (${clamped.toFixed(2)} ج.م) على الفاتورة وسيظهر باللون الأحمر في البحث.`
-          : "تم إلغاء المبلغ الآجل من الفاتورة."
-      );
-      setShowQuickDeferred(false);
-    } catch {
-      setDeferredFeedback("تعذر حفظ المبلغ الآجل حالياً، يرجى المحاولة مرة أخرى.");
-    } finally {
-      setSavingDeferred(false);
-    }
-  };
 
   useEffect(() => {
     if (requireWhatsAppBeforePrint && onSendWhatsApp && !resolvedInModal) {
@@ -533,37 +479,11 @@ export default function ThermalReceipt({
             <div className="border-t-2 border-dashed border-black my-2"></div>
 
             {/* Total Summary */}
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <div className="flex justify-between items-center text-[13px] font-bold text-black pt-1">
                 <span>المبلغ الإجمالي الكلي للفاتورة:</span>
                 <span className="font-mono text-black text-lg font-black">{invoice.totalAmount.toFixed(2)} ج.م</span>
               </div>
-
-              {deferredSummary.hasUnpaidDeferred && (
-                <div className="border-2 border-black p-2 rounded-xs bg-white space-y-1 text-[11.5px] font-bold text-black mt-1">
-                  <div className="flex justify-between items-center">
-                    <span>المبلغ المدفوع حتى الآن:</span>
-                    <span className="font-mono font-black">
-                      {Math.max(0, invoice.totalAmount - deferredSummary.remainingDeferred).toFixed(2)} ج.م
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center border-t border-dashed border-black pt-1 text-[12.5px] font-black">
-                    <span>المتبقي (آجل على العميل):</span>
-                    <span className="font-mono font-black">{deferredSummary.remainingDeferred.toFixed(2)} ج.م</span>
-                  </div>
-                  {invoice.deferredNotes && (
-                    <div className="text-[10px] font-bold border-t border-dashed border-black pt-1">
-                      ملاحظة: {invoice.deferredNotes}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {deferredSummary.isDeferredSettled && (
-                <div className="border-2 border-black p-1.5 rounded-xs bg-white text-center text-[11px] font-black text-black mt-1">
-                  ✓ تم سداد المبلغ الآجل بالكامل ({deferredSummary.originalDeferred.toFixed(2)} ج.م)
-                </div>
-              )}
             </div>
 
             <div className="border-t-2 border-dashed border-black my-2"></div>
@@ -619,65 +539,6 @@ export default function ThermalReceipt({
             <div className="rounded-lg px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-bold font-cairo flex items-center gap-1.5">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               <span>تم تنفيذ خطوة الواتساب — زر الطباعة متاح الآن.</span>
-            </div>
-          )}
-
-          {deferredFeedback && (
-            <div className="rounded-lg px-3 py-1.5 bg-rose-50 border border-rose-200 text-rose-900 text-[11px] font-bold font-cairo flex items-center gap-1.5">
-              <Wallet className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-              <span>{deferredFeedback}</span>
-            </div>
-          )}
-
-          {onInvoiceUpdated && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-2.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-extrabold text-rose-950 flex items-center gap-1.5">
-                  <Wallet className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                  <span>
-                    {deferredSummary.hasUnpaidDeferred
-                      ? `مبلغ آجل مسجل: ${deferredSummary.remainingDeferred.toFixed(2)} ج.م`
-                      : "هل تبقى مبلغ آجل على العميل بعد إصدار الفاتورة؟"}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowQuickDeferred((v) => !v)}
-                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold cursor-pointer transition-colors"
-                >
-                  {showQuickDeferred ? "إخفاء" : deferredSummary.hasUnpaidDeferred ? "تعديل الآجل" : "تسجيل مبلغ آجل"}
-                </button>
-              </div>
-              {showQuickDeferred && (
-                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-rose-200/80">
-                  <input
-                    type="number"
-                    min={0}
-                    max={invoice.totalAmount}
-                    step="any"
-                    value={quickDeferredAmount}
-                    onChange={(e) => setQuickDeferredAmount(e.target.value)}
-                    placeholder="المبلغ المتبقي (ج.م)"
-                    className="w-32 bg-white border border-rose-300 rounded-lg px-2.5 py-1.5 text-xs font-mono font-black text-rose-950 focus:outline-hidden focus:border-rose-500"
-                  />
-                  <input
-                    type="text"
-                    value={quickDeferredNotes}
-                    onChange={(e) => setQuickDeferredNotes(e.target.value)}
-                    placeholder="ملاحظة (اختياري)"
-                    className="flex-1 min-w-[140px] bg-white border border-rose-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:outline-hidden focus:border-rose-500"
-                  />
-                  <button
-                    type="button"
-                    disabled={savingDeferred}
-                    onClick={() => void handleSaveQuickDeferred()}
-                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{savingDeferred ? "جاري الحفظ..." : "حفظ الآجل"}</span>
-                  </button>
-                </div>
-              )}
             </div>
           )}
         </div>

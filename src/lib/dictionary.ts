@@ -13,53 +13,9 @@ export function normalizeArabic(str: string): string {
     .trim();
 }
 
-/**
- * Returns all unique uppercase English spellings saved for a dictionary entry (primary first, then alternatives).
- */
-export function getAllEnglishVariantsForItem(item?: DictionaryItem | null): string[] {
-  if (!item) return [];
-  const out: string[] = [];
-  const pushClean = (val?: string) => {
-    const clean = (val || "").replace(/\s+/g, " ").trim().toUpperCase();
-    if (clean && !out.includes(clean)) {
-      out.push(clean);
-    }
-  };
-  pushClean(item.english);
-  if (Array.isArray(item.alternatives)) {
-    for (const alt of item.alternatives) {
-      pushClean(alt);
-    }
-  }
-  return out;
-}
-
-/**
- * Collects all matching English variants across all dictionary entries matching an Arabic word/phrase.
- */
-export function findAllEnglishVariantsForArabic(
-  arText: string,
-  dictionary: DictionaryItem[] = []
-): string[] {
-  const norm = normalizeArabic(arText);
-  if (!norm) return [];
-  const variants: string[] = [];
-  for (const d of dictionary) {
-    if (normalizeArabic(d.arabic) === norm || d.arabic.trim() === arText.trim()) {
-      for (const v of getAllEnglishVariantsForItem(d)) {
-        if (!variants.includes(v)) {
-          variants.push(v);
-        }
-      }
-    }
-  }
-  return variants;
-}
-
 export interface WordTokenMatch {
   word: string;
   english: string;
-  variants: string[];
   found: boolean;
 }
 
@@ -72,7 +28,7 @@ export interface NameBreakdownResult {
 
 /**
  * Breaks down an Arabic name into atomic word tokens and matches each against the dictionary.
- * Does not rely on AI; strictly queries the stored dictionary (including saved alternative spellings).
+ * Does not rely on AI; strictly queries the stored dictionary.
  */
 export function breakdownArabicName(
   arabicName: string,
@@ -110,11 +66,14 @@ export function breakdownArabicName(
     // Check if word + nextWord exists as a 2-word phrase in dictionary (e.g., "عبد الرحمن")
     if (nextWord) {
       const combinedArabic = `${word} ${nextWord}`;
-      const combinedVariants = findAllEnglishVariantsForArabic(combinedArabic, dictionary);
+      const normCombined = normalizeArabic(combinedArabic);
+      const combinedMatch = dictionary.find(
+        (d) => normalizeArabic(d.arabic) === normCombined || d.arabic.trim() === combinedArabic
+      );
 
-      if (combinedVariants.length > 0) {
-        const en = combinedVariants[0];
-        tokens.push({ word: combinedArabic, english: en, variants: combinedVariants, found: true });
+      if (combinedMatch) {
+        const en = combinedMatch.english.trim().toUpperCase();
+        tokens.push({ word: combinedArabic, english: en, found: true });
         englishParts.push(en);
         i += 2;
         continue;
@@ -122,14 +81,17 @@ export function breakdownArabicName(
     }
 
     // Single word lookup
-    const wordVariants = findAllEnglishVariantsForArabic(word, dictionary);
+    const normW = normalizeArabic(word);
+    const match = dictionary.find(
+      (d) => normalizeArabic(d.arabic) === normW || d.arabic.trim() === word
+    );
 
-    if (wordVariants.length > 0) {
-      const en = wordVariants[0];
-      tokens.push({ word, english: en, variants: wordVariants, found: true });
+    if (match && match.english && match.english.trim()) {
+      const en = match.english.trim().toUpperCase();
+      tokens.push({ word, english: en, found: true });
       englishParts.push(en);
     } else {
-      tokens.push({ word, english: "", variants: [], found: false });
+      tokens.push({ word, english: "", found: false });
       if (!missingWords.includes(word)) {
         missingWords.push(word);
       }
@@ -185,14 +147,13 @@ export function extractAtomicWordTokens(
 export interface TokenSuggestionInfo {
   word: string;
   english: string;
-  variants: string[]; // Primary + all saved alternative spellings for this Arabic token
   found: boolean;
   relatedSuggestions: string[];
 }
 
 /**
  * Analyzes an Arabic full name into atomic/compound tokens for interactive translation,
- * returning exact dictionary matches (primary + saved alternative spellings) plus Al-prefix suggestions.
+ * returning exact dictionary matches plus optional Al-prefix related suggestions.
  */
 export function analyzeArabicNameForTranslation(
   arabicName: string,
@@ -204,14 +165,27 @@ export function analyzeArabicNameForTranslation(
 
   const tokens: TokenSuggestionInfo[] = [];
 
-  const findRelatedAlSuggestions = (word: string, exclude: string[] = []): string[] => {
+  const findExact = (arText: string): DictionaryItem | undefined => {
+    const norm = normalizeArabic(arText);
+    return dictionary.find(
+      (d) =>
+        d.english &&
+        d.english.trim().length > 0 &&
+        (normalizeArabic(d.arabic) === norm || d.arabic.trim() === arText.trim())
+    );
+  };
+
+  const findRelatedAlSuggestions = (word: string): string[] => {
     const normW = normalizeArabic(word);
     const suggestions: string[] = [];
 
     if (normW.startsWith("ال") && normW.length > 3) {
       const stripped = normW.slice(2);
-      const variants = findAllEnglishVariantsForArabic(stripped, dictionary);
-      for (const baseEn of variants) {
+      const match = dictionary.find(
+        (d) => d.english && d.english.trim() && normalizeArabic(d.arabic) === stripped
+      );
+      if (match) {
+        const baseEn = match.english.trim().toUpperCase();
         if (!baseEn.startsWith("EL") && !baseEn.startsWith("AL")) {
           suggestions.push(`EL${baseEn}`);
         }
@@ -219,8 +193,11 @@ export function analyzeArabicNameForTranslation(
       }
     } else if (!normW.startsWith("ال") && normW.length >= 2) {
       const prefixed = `ال${normW}`;
-      const variants = findAllEnglishVariantsForArabic(prefixed, dictionary);
-      for (const fullEn of variants) {
+      const match = dictionary.find(
+        (d) => d.english && d.english.trim() && normalizeArabic(d.arabic) === prefixed
+      );
+      if (match) {
+        const fullEn = match.english.trim().toUpperCase();
         const withoutPrefix = fullEn.replace(/^(EL|AL)/, "");
         if (withoutPrefix.length >= 2 && withoutPrefix !== fullEn) {
           suggestions.push(withoutPrefix);
@@ -229,7 +206,7 @@ export function analyzeArabicNameForTranslation(
       }
     }
 
-    return Array.from(new Set(suggestions)).filter((s) => !exclude.includes(s));
+    return Array.from(new Set(suggestions));
   };
 
   let i = 0;
@@ -240,12 +217,11 @@ export function analyzeArabicNameForTranslation(
     // 1. Check 2-word compound entry already in dictionary (e.g., "عبد الرحمن")
     if (nextWord) {
       const combined = `${word} ${nextWord}`;
-      const combinedVariants = findAllEnglishVariantsForArabic(combined, dictionary);
-      if (combinedVariants.length > 0) {
+      const combinedMatch = findExact(combined);
+      if (combinedMatch) {
         tokens.push({
           word: combined,
-          english: combinedVariants[0],
-          variants: combinedVariants,
+          english: combinedMatch.english.trim().toUpperCase(),
           found: true,
           relatedSuggestions: [],
         });
@@ -254,15 +230,14 @@ export function analyzeArabicNameForTranslation(
       }
     }
 
-    // 2. Single word exact lookup (primary + all saved alternative spellings)
-    const exactVariants = findAllEnglishVariantsForArabic(word, dictionary);
-    if (exactVariants.length > 0) {
+    // 2. Single word exact lookup
+    const exactMatch = findExact(word);
+    if (exactMatch) {
       tokens.push({
         word,
-        english: exactVariants[0],
-        variants: exactVariants,
+        english: exactMatch.english.trim().toUpperCase(),
         found: true,
-        relatedSuggestions: findRelatedAlSuggestions(word, exactVariants),
+        relatedSuggestions: [],
       });
       i += 1;
       continue;
@@ -271,16 +246,16 @@ export function analyzeArabicNameForTranslation(
     // 3. Compound prefix ("عبد" + nextWord) when not found separately in dictionary
     if (nextWord && normalizeArabic(word) === "عبد") {
       const combined = `${word} ${nextWord}`;
-      const nextVariants = findAllEnglishVariantsForArabic(nextWord, dictionary);
+      const nextMatch = findExact(nextWord);
       const related: string[] = [];
-      for (const nextEn of nextVariants) {
+      if (nextMatch) {
+        const nextEn = nextMatch.english.trim().toUpperCase();
         related.push(`ABDEL${nextEn.replace(/^(EL|AL)/, "")}`);
         related.push(`ABDUL${nextEn.replace(/^(EL|AL)/, "")}`);
       }
       tokens.push({
         word: combined,
         english: "",
-        variants: [],
         found: false,
         relatedSuggestions: Array.from(new Set(related)),
       });
@@ -292,7 +267,6 @@ export function analyzeArabicNameForTranslation(
     tokens.push({
       word,
       english: "",
-      variants: [],
       found: false,
       relatedSuggestions: findRelatedAlSuggestions(word),
     });
@@ -320,3 +294,4 @@ export function splitEnglishAcrossTokens(englishText: string, tokenCount: number
   }
   return slots;
 }
+

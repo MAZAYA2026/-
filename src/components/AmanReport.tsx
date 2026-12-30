@@ -58,8 +58,7 @@ export interface AmanRowItem {
   fineName?: string;
   fineAmount?: number;
   fines?: { name: string; amount: number }[];
-  passportSerial?: string;
-  isReviewed?: boolean; // علامة صح لتأكيد مراجعة الموظف لهذا العميل
+  passportSerial?: string; // رقم مسلسل الجواز (8 أرقام)
 }
 
 interface AmanReportProps {
@@ -131,20 +130,12 @@ export function resolveAmanDetails(
       : targetInv.customers.find((c) => c.arabicName?.trim() === row.arabicName?.trim());
 
     if (targetCust && Array.isArray(targetCust.services)) {
-      const amanSrv =
-        targetCust.services.find((s) => {
-          const srvId = String(s.serviceId || "").trim();
-          const matched = services.find((srv) => srv.id === srvId || srv.name === srvId);
-          const fullName = matched?.name || srvId;
-          return fullName.startsWith("#") && !fullName.startsWith("##");
-        }) ||
-        targetCust.services.find((s) => {
-          const srvId = String(s.serviceId || "").trim();
-          const matched = services.find((srv) => srv.id === srvId || srv.name === srvId);
-          const fullName = matched?.name || srvId;
-          return fullName.startsWith("##");
-        }) ||
-        targetCust.services[0];
+      const amanSrv = targetCust.services.find((s) => {
+        const srvId = String(s.serviceId || "").trim();
+        const matched = services.find((srv) => srv.id === srvId || srv.name === srvId);
+        const fullName = matched?.name || srvId;
+        return fullName.startsWith("#") && !fullName.startsWith("##");
+      });
 
       if (amanSrv) {
         const srvId = String(amanSrv.serviceId || "").trim();
@@ -154,33 +145,25 @@ export function resolveAmanDetails(
         const isUrgent = fullName.includes("مستعجل") || fullName.includes("عاجل") || fullName.includes("سريع") || fullName.includes("فورى");
         serviceType = isUrgent ? "سريع" : "عادي";
 
-        // Collect all fines across customer's passport/active services
-        const collectedFines: { name: string; amount: number }[] = [];
-        targetCust.services.forEach((srvItem) => {
-          if (Array.isArray(srvItem.fines) && srvItem.fines.length > 0) {
-            srvItem.fines.forEach((f) => {
-              if (f.name?.trim() || Number(f.amount) > 0) {
-                collectedFines.push({
-                  name: (f.name || "حكومية").trim(),
-                  amount: Number(f.amount) || 0,
-                });
-              }
-            });
-          } else if (srvItem.fineName?.trim() || Number(srvItem.fineAmount) > 0) {
-            collectedFines.push({
-              name: (srvItem.fineName || "حكومية").trim(),
-              amount: Number(srvItem.fineAmount) || 0,
-            });
-          }
-        });
-
-        if (collectedFines.length > 0) {
-          rowFines = collectedFines;
+        // Multi-fine support from invoice
+        if (Array.isArray(amanSrv.fines) && amanSrv.fines.length > 0) {
+          rowFines = amanSrv.fines.map((f) => ({
+            name: f.name.trim(),
+            amount: Number(f.amount) || 0,
+          }));
           fineAmount = rowFines.reduce((sum, f) => sum + f.amount, 0);
           fineName = rowFines.map((f) => f.name).join(" + ");
           hasFine = true;
-        } else if (hasFine === undefined) {
-          hasFine = !!(fineName || fineAmount > 0);
+        } else {
+          if (!fineName && amanSrv.fineName && amanSrv.fineName.trim().length > 0) {
+            fineName = amanSrv.fineName.trim();
+          }
+          if (!fineAmount && amanSrv.fineAmount && amanSrv.fineAmount > 0) {
+            fineAmount = amanSrv.fineAmount;
+          }
+          if (hasFine === undefined) {
+            hasFine = !!(fineName || fineAmount > 0);
+          }
         }
       }
     }
@@ -409,18 +392,13 @@ export default function AmanReport({
   const [isRefreshingFromInvoices, setIsRefreshingFromInvoices] = useState(false);
   const [sheetFetchError, setSheetFetchError] = useState<string | null>(null);
 
-  // Postponed names state (legacy persistence compatibility)
+  // Postponed names state (User requirement: قص وحفظ في ورقة خاصة وإدراج لاحقاً)
   const [postponedList, setPostponedList] = useState<AmanPostponedItem[]>([]);
   const [isPostponedModalOpen, setIsPostponedModalOpen] = useState(false);
   const [targetInsertRowIndex, setTargetInsertRowIndex] = useState<number | null>(null);
   const [postponedSearchQuery, setPostponedSearchQuery] = useState("");
   const [isLoadingPostponed, setIsLoadingPostponed] = useState(false);
   const [deleteAfterInsert, setDeleteAfterInsert] = useState(true);
-
-  // Direct Insert Customer from Invoices Modal (Search by Invoice Number / Name / Phone / National ID)
-  const [isInvoiceInsertModalOpen, setIsInvoiceInsertModalOpen] = useState(false);
-  const [invoiceSearchQuery, setInvoiceSearchQuery] = useState("");
-  const invoiceSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Manual save tracking (User requirement: الحفظ بزر مخصص بعد الانتهاء وليس لحظياً بمجرد الخروج من الخلية)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
@@ -620,7 +598,6 @@ export default function AmanReport({
           fineName: details.fineName,
           fineAmount: details.fineAmount,
           passportSerial: row.passportSerial || "",
-          isReviewed: Boolean((row as any).isReviewed),
         };
       });
 
@@ -660,7 +637,6 @@ export default function AmanReport({
         birthDate: "",
         notes: "",
         passportSerial: "",
-        isReviewed: false,
         date: dateFrom,
         isCustomManual: true,
       });
@@ -699,10 +675,16 @@ export default function AmanReport({
   const isAmanFullScreenBlocked = isAmanBusyLoading || isSaving;
 
   // Handle cell edit (strictly blocked while loading or saving Aman sheet data)
-  const handleCellChange = (rowIndex: number, field: "arabicName" | "birthDate" | "notes", value: string) => {
+  const handleCellChange = (rowIndex: number, field: "arabicName" | "birthDate" | "notes" | "passportSerial", value: string) => {
     if (isAmanFullScreenBlocked) return;
     if (field === "arabicName" && /[a-zA-Z]/.test(value)) {
       playLanguageWarningSound();
+    }
+
+    // Limit passport serial to 8 numeric digits
+    let sanitizedValue = value;
+    if (field === "passportSerial") {
+      sanitizedValue = value.replace(/\D/g, "").slice(0, 8);
     }
 
     setHasUnsavedChanges(true);
@@ -716,40 +698,14 @@ export default function AmanReport({
           arabicName: "",
           birthDate: "",
           notes: "",
-          isReviewed: false,
+          passportSerial: "",
           date: dateFrom,
           isCustomManual: true,
         });
       }
       copy[rowIndex] = {
         ...copy[rowIndex],
-        [field]: value,
-      };
-      return copy;
-    });
-  };
-
-  // Toggle employee review checkmark (✓) for a customer row
-  const handleToggleRowReviewed = (rowIndex: number) => {
-    if (isAmanFullScreenBlocked) return;
-    setHasUnsavedChanges(true);
-
-    setTableRows((prev) => {
-      const copy = [...prev];
-      while (copy.length <= rowIndex) {
-        copy.push({
-          id: `manual-${Date.now()}-${copy.length}`,
-          arabicName: "",
-          birthDate: "",
-          notes: "",
-          isReviewed: false,
-          date: dateFrom,
-          isCustomManual: true,
-        });
-      }
-      copy[rowIndex] = {
-        ...copy[rowIndex],
-        isReviewed: !copy[rowIndex].isReviewed,
+        [field]: sanitizedValue,
       };
       return copy;
     });
@@ -763,7 +719,7 @@ export default function AmanReport({
   };
 
   // Dedicated Save Aman Sheet Handler:
-  const handleSaveAmanSheet = async (): Promise<boolean> => {
+  const handleSaveAmanSheet = async () => {
     setIsSaving(true);
     try {
       const activeRowsToRecord = tableRows
@@ -774,12 +730,11 @@ export default function AmanReport({
             ...r,
             birthDate: formatCleanBirthDate(r.birthDate),
             notes: det.statusText,
-            isReviewed: Boolean(r.isReviewed),
+            passportSerial: r.passportSerial || "",
             serviceType: det.serviceType,
             hasFine: det.hasFine,
             fineName: det.fineName,
             fineAmount: det.fineAmount,
-            fines: det.fines,
             index: idx + 1,
           };
         });
@@ -803,11 +758,9 @@ export default function AmanReport({
 
       setHasUnsavedChanges(false);
       showSaveNotice(`تم حفظ وتحديث كشف حركة مواطنين وقائمة الأسماء المرحلة في ورقة الشيت بنجاح (${activeRowsToRecord.length} عميل) 💾✅`);
-      return true;
     } catch (err: any) {
       console.error("Save aman sheet failed:", err);
       showSaveNotice(`خطأ أثناء حفظ كشف حركة مواطنين: ${err.message} ⚠️`);
-      return false;
     } finally {
       setIsSaving(false);
     }
@@ -1014,7 +967,7 @@ export default function AmanReport({
       arabicName: cutName,
       birthDate: cutBirthDate,
       notes: cutNotes,
-      isReviewed: Boolean(row.isReviewed),
+      passportSerial: row.passportSerial || "",
       originalDate: row.date || dateFrom || todayStr,
       postponedAt: new Date().toLocaleString("ar-EG"),
       invoiceId: row.invoiceId,
@@ -1043,241 +996,11 @@ export default function AmanReport({
     showSaveNotice(`تم قص (${cutName}) ونقله للمؤجلين مؤقتاً ✂️. اضغط "حفظ التغييرات في كشف حركة مواطنين 💾" بعد الانتهاء لتثبيت الكشف والشيت.`);
   };
 
-  // Open direct Insert Customer from Invoices modal (search by invoice number, name, phone, national ID)
+  // User explicit requirement:
+  // "والزرار الثانى لادراج اسم من الاسماء المرحلة دى يقوم باظهار بيانات الاسماء وتاريخ الميلاد المحفوظين بورقة الاكسيل وانا اختار منهم اللى احتاجه يتحط بالكشف"
   const handleOpenInsertModal = (rowIndex: number | null) => {
     setTargetInsertRowIndex(rowIndex);
-    setInvoiceSearchQuery("");
-    setIsInvoiceInsertModalOpen(true);
-    setTimeout(() => {
-      invoiceSearchInputRef.current?.focus();
-    }, 50);
-  };
-
-  const normalizeSearchDigits = (str: string) =>
-    str
-      .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
-      .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)));
-
-  const deriveBirthDateFromNid = (nid?: string): string => {
-    const clean = normalizeSearchDigits(nid || "").replace(/\D/g, "");
-    if (clean.length < 7) return "";
-    const century = clean[0] === "2" ? 1900 : clean[0] === "3" ? 2000 : 0;
-    if (!century) return "";
-    const yy = parseInt(clean.slice(1, 3), 10);
-    const mm = clean.slice(3, 5);
-    const dd = clean.slice(5, 7);
-    const m = parseInt(mm, 10);
-    const d = parseInt(dd, 10);
-    if (m < 1 || m > 12 || d < 1 || d > 31) return "";
-    return `${century + yy}/${mm}/${dd}`;
-  };
-
-  type InvoiceInsertCandidate = {
-    key: string;
-    invoiceId: number;
-    invoiceDate: string;
-    customerIndex: number;
-    arabicName: string;
-    birthDate: string;
-    phone: string;
-    nationalId: string;
-    serviceNames: string[];
-    isPassportService: boolean;
-    serviceType: "عادي" | "سريع";
-    hasFine: boolean;
-    fineName: string;
-    fineAmount: number;
-    fines: { name: string; amount: number }[];
-    statusText: string;
-    alreadyInSheet: boolean;
-  };
-
-  const allInvoiceCandidates = useMemo<InvoiceInsertCandidate[]>(() => {
-    const sortedInvoices = [...invoices].sort((a, b) => (b.invoiceId || 0) - (a.invoiceId || 0));
-    const list: InvoiceInsertCandidate[] = [];
-
-    sortedInvoices.forEach((inv) => {
-      const custs = Array.isArray(inv.customers) ? inv.customers : [];
-      custs.forEach((cust, cIdx) => {
-        const arabicName = (cust.arabicName || "").trim();
-        if (!arabicName) return;
-
-        const custServices = Array.isArray(cust.services) ? cust.services : [];
-        const resolvedNames = custServices.map((s) => {
-          const srvId = String(s.serviceId || "").trim();
-          const matched = services.find((srv) => srv.id === srvId || srv.name === srvId);
-          return (matched?.name || srvId).trim();
-        }).filter(Boolean);
-
-        const isPassportService = resolvedNames.some((n) => n.startsWith("#"));
-        const primaryService =
-          resolvedNames.find((n) => n.startsWith("#") && !n.startsWith("##")) ||
-          resolvedNames.find((n) => n.startsWith("##")) ||
-          resolvedNames[0] ||
-          "";
-        const isUrgent =
-          primaryService.includes("مستعجل") ||
-          primaryService.includes("عاجل") ||
-          primaryService.includes("سريع") ||
-          primaryService.includes("فورى");
-        const serviceType: "عادي" | "سريع" = isUrgent ? "سريع" : "عادي";
-
-        const fines: { name: string; amount: number }[] = [];
-        custServices.forEach((srvItem) => {
-          if (Array.isArray(srvItem.fines) && srvItem.fines.length > 0) {
-            srvItem.fines.forEach((f) => {
-              if (f.name?.trim() || Number(f.amount) > 0) {
-                fines.push({
-                  name: (f.name || "حكومية").trim(),
-                  amount: Number(f.amount) || 0,
-                });
-              }
-            });
-          } else if (srvItem.fineName?.trim() || Number(srvItem.fineAmount) > 0) {
-            fines.push({
-              name: (srvItem.fineName || "حكومية").trim(),
-              amount: Number(srvItem.fineAmount) || 0,
-            });
-          }
-        });
-
-        const fineAmount = fines.reduce((sum, f) => sum + f.amount, 0);
-        const fineName = fines.map((f) => f.name).join(" + ");
-        const hasFine = fines.length > 0;
-
-        const details = resolveAmanDetails(
-          {
-            arabicName,
-            invoiceId: inv.invoiceId,
-            customerIndex: cIdx,
-            serviceType,
-            hasFine,
-            fineName,
-            fineAmount,
-            fines,
-          },
-          invoices,
-          services,
-          governmentFines
-        );
-
-        const cleanBd = formatCleanBirthDate(cust.birthDate) || deriveBirthDateFromNid(cust.nationalId);
-
-        const alreadyInSheet = tableRows.some(
-          (r) =>
-            r.arabicName.trim().length > 0 &&
-            ((r.invoiceId === inv.invoiceId &&
-              (r.customerIndex === cIdx || r.arabicName.trim() === arabicName)) ||
-              (r.arabicName.trim() === arabicName && formatCleanBirthDate(r.birthDate) === cleanBd && cleanBd !== ""))
-        );
-
-        list.push({
-          key: `${inv.invoiceId}-${cIdx}`,
-          invoiceId: inv.invoiceId,
-          invoiceDate: normalizeDateToYMD(inv.date),
-          customerIndex: cIdx,
-          arabicName,
-          birthDate: cleanBd,
-          phone: (cust.phone || "").trim(),
-          nationalId: (cust.nationalId || "").trim(),
-          serviceNames: resolvedNames,
-          isPassportService,
-          serviceType: details.serviceType,
-          hasFine: details.hasFine,
-          fineName: details.fineName,
-          fineAmount: details.fineAmount,
-          fines: details.fines || fines,
-          statusText: details.statusText,
-          alreadyInSheet,
-        });
-      });
-    });
-
-    return list;
-  }, [invoices, services, governmentFines, tableRows]);
-
-  const filteredInvoiceCandidates = useMemo(() => {
-    const rawQ = normalizeSearchDigits(invoiceSearchQuery).trim();
-    if (!rawQ) {
-      // Show latest passport-service customers by default for instant access
-      const passportOnly = allInvoiceCandidates.filter((c) => c.isPassportService);
-      return (passportOnly.length > 0 ? passportOnly : allInvoiceCandidates).slice(0, 40);
-    }
-
-    const qLower = rawQ.toLowerCase();
-    const numericQuery = rawQ.replace(/^#/, "").trim();
-    const isPureNumber = /^\d+$/.test(numericQuery);
-
-    const matched = allInvoiceCandidates.filter((c) => {
-      const invStr = String(c.invoiceId);
-      if (invStr === numericQuery || invStr.includes(numericQuery)) return true;
-      if (c.arabicName.toLowerCase().includes(qLower)) return true;
-      if (c.phone && c.phone.includes(numericQuery)) return true;
-      if (c.nationalId && c.nationalId.includes(numericQuery)) return true;
-      if (c.statusText.toLowerCase().includes(qLower)) return true;
-      return false;
-    });
-
-    if (isPureNumber) {
-      matched.sort((a, b) => {
-        const aExact = String(a.invoiceId) === numericQuery ? 0 : String(a.invoiceId).startsWith(numericQuery) ? 1 : 2;
-        const bExact = String(b.invoiceId) === numericQuery ? 0 : String(b.invoiceId).startsWith(numericQuery) ? 1 : 2;
-        if (aExact !== bExact) return aExact - bExact;
-        return b.invoiceId - a.invoiceId;
-      });
-    }
-
-    return matched.slice(0, 60);
-  }, [allInvoiceCandidates, invoiceSearchQuery]);
-
-  const handleInsertInvoiceCustomers = (selectedList: InvoiceInsertCandidate[]) => {
-    if (selectedList.length === 0) return;
-
-    const newRows: AmanRowItem[] = selectedList.map((cand, idx) => ({
-      id: `inv-${cand.invoiceId}-${cand.customerIndex}-${Date.now()}-${idx}`,
-      arabicName: cand.arabicName,
-      birthDate: cand.birthDate,
-      notes: cand.statusText,
-      date: cand.invoiceDate || dateFrom,
-      invoiceId: cand.invoiceId,
-      customerIndex: cand.customerIndex,
-      serviceType: cand.serviceType,
-      hasFine: cand.hasFine,
-      fineName: cand.fineName,
-      fineAmount: cand.fineAmount,
-      fines: cand.fines.length > 0 ? cand.fines : undefined,
-      isReviewed: false,
-      isCustomManual: false,
-    }));
-
-    setTableRows((prev) => {
-      const updated = [...prev];
-      if (targetInsertRowIndex !== null && targetInsertRowIndex < updated.length) {
-        if (newRows.length === 1 && !updated[targetInsertRowIndex].arabicName.trim()) {
-          updated[targetInsertRowIndex] = newRows[0];
-        } else {
-          updated.splice(targetInsertRowIndex, 0, ...newRows);
-        }
-      } else {
-        updated.push(...newRows);
-      }
-      return updated;
-    });
-
-    setIsInvoiceInsertModalOpen(false);
-    setTargetInsertRowIndex(null);
-    setHasUnsavedChanges(true);
-
-    if (selectedList.length === 1) {
-      const c = selectedList[0];
-      showSaveNotice(
-        `تم إدراج العميل (${c.arabicName}) من الفاتورة #${c.invoiceId} بحالته (${c.statusText}) في الكشف ✅`
-      );
-    } else {
-      showSaveNotice(
-        `تم إدراج (${selectedList.length}) عملاء من الفاتورة #${selectedList[0].invoiceId} مع كافة حالاتهم وغراماتهم في الكشف ✅`
-      );
-    }
+    setIsPostponedModalOpen(true);
   };
 
   const handleInsertPostponedItem = async (item: AmanPostponedItem) => {
@@ -1300,7 +1023,7 @@ export default function AmanReport({
       arabicName: item.arabicName,
       birthDate: formatCleanBirthDate(item.birthDate),
       notes: noteText,
-      isReviewed: Boolean(item.isReviewed),
+      passportSerial: item.passportSerial || "",
       date: dateFrom,
       invoiceId: item.invoiceId,
       serviceType: details.serviceType as any,
@@ -1376,10 +1099,10 @@ export default function AmanReport({
     let csvContent = "\ufeff";
     csvContent += "قسم جوازات طنطا - قائمة الأسماء المرحلة مؤقتاً من كشف حركة مواطنين\r\n";
     csvContent += `تاريخ التصدير: ${new Date().toLocaleDateString("ar-EG")}\r\n\r\n`;
-    csvContent += "م,الاسم,تاريخ الميلاد,الملاحظات,تاريخ الكشف الأصلي,وقت الترحيل,رقم الفاتورة,الحالة,حالة المراجعة\r\n";
+    csvContent += "م,الاسم,تاريخ الميلاد,الملاحظات,تاريخ الكشف الأصلي,وقت الترحيل,رقم الفاتورة,الحالة,مسلسل الاستمارة\r\n";
 
     postponedList.forEach((item, idx) => {
-      csvContent += `"${idx + 1}","${(item.arabicName || "").replace(/"/g, '""')}","${item.birthDate || ""}","${(item.notes || "").replace(/"/g, '""')}","${item.originalDate || ""}","${item.postponedAt || ""}","${item.invoiceId || ""}","${item.status || "مؤجل"}","${item.isReviewed ? "تمت المراجعة" : "لم تُراجع"}"\r\n`;
+      csvContent += `"${idx + 1}","${(item.arabicName || "").replace(/"/g, '""')}","${item.birthDate || ""}","${(item.notes || "").replace(/"/g, '""')}","${item.originalDate || ""}","${item.postponedAt || ""}","${item.invoiceId || ""}","${item.status || "مؤجل"}","${item.passportSerial || ""}"\r\n`;
     });
 
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
@@ -1404,7 +1127,7 @@ export default function AmanReport({
     return `${num}- ${trimmed}`;
   };
 
-  // Excel Export to CSV with columns (الاسم, تاريخ الميلاد, الملاحظات, حالة المراجعة)
+  // Excel Export to CSV with columns (الاسم, تاريخ الميلاد, الملاحظات, مسلسل الاستمارة)
   const handleExportToExcel = () => {
     const activeRows = displayRows.filter((c) => c.arabicName.trim().length > 0);
     if (activeRows.length === 0) {
@@ -1418,15 +1141,15 @@ export default function AmanReport({
     let csvContent = "\ufeff";
     csvContent += "قسم جوازات طنطا - كشف حركة التابع للخدمات الجماهيرية\r\n";
     csvContent += `التاريخ: ${todayDisplay}\r\n\r\n`;
-    csvContent += "الاسم,تاريخ الميلاد,الملاحظات,حالة المراجعة\r\n";
+    csvContent += "الاسم,تاريخ الميلاد,الملاحظات,مسلسل الاستمارة\r\n";
 
     activeRows.forEach((cust, idx) => {
       const cleanName = cust.arabicName.replace(/,/g, " ");
       const formattedName = formatNameWithNumber(cleanName, idx + 1);
       const noteInfo = resolveAmanDetails(cust, invoices, services, governmentFines);
       const fullNote = noteInfo.statusText;
-      const reviewLabel = cust.isReviewed ? "تمت المراجعة ✓" : "لم تُراجع";
-      csvContent += `"${formattedName}","${cust.birthDate || ""}","${(fullNote || "").replace(/"/g, '""')}","${reviewLabel}"\r\n`;
+      const serial = cust.passportSerial || "";
+      csvContent += `"${formattedName}","${cust.birthDate || ""}","${(fullNote || "").replace(/"/g, '""')}","${serial}"\r\n`;
     });
 
     csvContent += "\r\n,,,توقيع رئيس القسم\r\n";
@@ -1485,23 +1208,11 @@ export default function AmanReport({
 
   // User explicit requirement:
   // "عايز قبل الضغط على زرار طباعه يسألنى عايز تظهر فى الورقة تاريخ اليوم فى الطباعه ام بتاريخ اخر لان اوقات بنحتاج طباعه الكشف وسنستخدمة بعد يوم او يومين"
-  // + "فى كشف حركة المواطنين عند الضغط على طباعه قم بحفظ التغيرات ان كانت لم تحفظ"
-  const handleOpenPrintModal = async () => {
-    if (isSaving) return;
-    if (hasUnsavedChanges) {
-      const saved = await handleSaveAmanSheet();
-      if (!saved) return;
-    }
+  const handleOpenPrintModal = () => {
     setIsPrintDateModalOpen(true);
   };
 
-  const handleConfirmPrint = async (mode: "today" | "custom", customDateValue?: string) => {
-    if (isSaving) return;
-    if (hasUnsavedChanges) {
-      const saved = await handleSaveAmanSheet();
-      if (!saved) return;
-    }
-
+  const handleConfirmPrint = (mode: "today" | "custom", customDateValue?: string) => {
     let headerValue = todayStr.replace(/-/g, "/");
     if (mode === "custom") {
       const selected = customDateValue || customPrintDate || todayStr;
@@ -1613,9 +1324,6 @@ export default function AmanReport({
         }
         .print\\:hidden {
           display: none !important;
-        }
-        .print\\:inline-flex {
-          display: inline-flex !important;
         }
         .print-full-width {
           width: 100% !important;
@@ -2101,12 +1809,20 @@ export default function AmanReport({
 
             <button
               type="button"
-              onClick={() => handleOpenInsertModal(null)}
-              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-              title="البحث برقم الفاتورة أو اسم العميل لإدراجه في كشف حركة مواطنين بكل حالاته وغراماته"
+              onClick={() => {
+                setTargetInsertRowIndex(null);
+                setIsPostponedModalOpen(true);
+              }}
+              className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+              title="عرض وإدارة قائمة الأسماء المرحلة مؤقتاً والمحفوظة في ورقة الإكسيل"
             >
-              <FolderInput className="w-4 h-4" />
-              <span>إدراج عميل من الفواتير</span>
+              <Scissors className="w-4 h-4 text-amber-700" />
+              <span>الأسماء المرحلة مؤقتاً</span>
+              {postponedList.length > 0 && (
+                <span className="bg-amber-600 text-white font-mono px-1.5 py-0.5 rounded-full text-[10px] font-bold">
+                  {postponedList.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -2121,6 +1837,38 @@ export default function AmanReport({
             >
               <Package className="w-4 h-4 text-amber-300" />
               <span>{formsStockStats.isConfigured ? "استمارات واردة 📦" : "تسجيل رصيد الاستمارات 📦"}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isLoadingSheets}
+              onClick={() => loadDataFromDedicatedSheet(false)}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              title="إعادة تحميل البيانات مباشرة من ورقة كشف حركة مواطنين"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoadingSheets ? "animate-spin text-blue-600" : ""}`} />
+              {isLoadingSheets ? "جاري الجلب من شيت..." : "تحديث من شيت الكشف 🔄"}
+            </button>
+
+            {/* User requirement: زر تحديث من الفواتير نفسها علشان يعمل تحديث لو حصل تغيير بالفاتورة */}
+            <button
+              type="button"
+              disabled={isRefreshingFromInvoices}
+              onClick={handleRefreshFromInvoices}
+              className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs disabled:opacity-50"
+              title="تحديث كشف حركة مواطنين مباشرة من أحدث بيانات الفواتير المسجلة ليعكس أي تعديل في الاسم أو تاريخ الميلاد أو الخدمة أو الغرامات"
+            >
+              <RefreshCw className={`w-4 h-4 ${isRefreshingFromInvoices ? "animate-spin text-indigo-600" : "text-indigo-600"}`} />
+              <span>{isRefreshingFromInvoices ? "جاري التحديث من الفواتير..." : "تحديث من الفواتير 🔄"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportToExcel}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              تصدير إكسيل (CSV)
             </button>
 
             {/* User requirement: اختيار تاريخ الطباعة يدوياً ليظهر مباشرة أعلى الكشف بدون مكان فاضي للكتابة باليد */}
@@ -2140,17 +1888,12 @@ export default function AmanReport({
 
             <button
               type="button"
-              disabled={isSaving}
               onClick={handleOpenPrintModal}
-              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
-              title={
-                hasUnsavedChanges
-                  ? "سيتم حفظ التغييرات غير المحفوظة تلقائياً ثم فتح نافذة الطباعة"
-                  : "طباعة الكشف مع التاريخ المحدد أعلى الورقة"
-              }
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+              title="طباعة الكشف مع التاريخ المحدد أعلى الورقة"
             >
               <Printer className="w-4 h-4" />
-              {hasUnsavedChanges ? "حفظ وطباعة الكشف A4 (35 صف)" : "طباعة الكشف A4 (35 صف)"}
+              طباعة الكشف A4 (35 صف)
             </button>
           </div>
 
@@ -2159,32 +1902,14 @@ export default function AmanReport({
         {/* Tip & hint note */}
         <div className="bg-blue-50/70 border border-blue-100 rounded-xl px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-blue-900">
           <div className="flex items-center gap-2">
-            <span className="font-bold">💡 الحفظ والمراجعة في كشف حركة مواطنين:</span>
+            <span className="font-bold">💡 الحفظ والتعديل في كشف حركة مواطنين:</span>
             <span>
-              يمكنك التعديل أو إدراج أي عميل من الفواتير برقم الفاتورة ووضع علامة الصح (✓) للمراجعة، ثم الضغط على الحفظ أو الطباعة مباشرةً (يتم الحفظ تلقائياً قبل الطباعة).
+              يتم استدعاء وحفظ بيانات كشف حركة مواطنين من الورقة المخصصة للشيت، ويمكنك التعديل والقص والإدراج بحرية ثم الضغط على زر &quot;حفظ التغييرات في كشف حركة مواطنين&quot; 💾 لحفظ التعديلات في الإكسيل.
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {(() => {
-              const reviewedCount = tableRows.filter(
-                (r) => r.arabicName && r.arabicName.trim().length > 0 && r.isReviewed
-              ).length;
-              return (
-                <span
-                  className={`font-mono font-bold px-2 py-0.5 rounded-md text-[11px] border ${
-                    activeCount > 0 && reviewedCount === activeCount
-                      ? "bg-emerald-100 text-emerald-900 border-emerald-300"
-                      : "bg-white text-slate-800 border-slate-200"
-                  }`}
-                >
-                  تمت مراجعتهم: {reviewedCount} / {activeCount} ✓
-                </span>
-              );
-            })()}
-            <span className="font-mono font-bold bg-blue-100 text-blue-800 px-2 py-0.5 rounded-md text-[11px]">
-              المسجلين حالياً: {activeCount} عميل
-            </span>
-          </div>
+          <span className="font-mono font-bold shrink-0 bg-blue-100 text-blue-800 px-2 py-0.5 rounded-md text-[11px]">
+            المسجلين حالياً: {activeCount} عميل
+          </span>
         </div>
       </div>
 
@@ -2213,7 +1938,7 @@ export default function AmanReport({
                   {/* Header Banner - Single Line Layout (بداية الصف: قسم جوازات طنطا | وسط الصف: كشف حركة التابع للخدمات الجماهيرية | نهاية الصف: التاريخ :     /    / 2026) */}
                   <div 
                     className="flex justify-between items-center border-b-2 border-black pb-1 mb-1 text-black font-cairo flex-nowrap whitespace-nowrap overflow-hidden print-full-width"
-                    style={{ width: "calc(100% - 48px)", whiteSpace: "nowrap", direction: "rtl" }}
+                    style={{ width: "calc(100% - 88px)", whiteSpace: "nowrap", direction: "rtl" }}
                   >
                     {/* بداية الصف من اليمين: قسم جوازات طنطا */}
                     <div 
@@ -2240,7 +1965,8 @@ export default function AmanReport({
                     </div>
                   </div>
 
-                  {/* Table - 3 Official Columns: الاسم مع المسلسل (10.5cm), تاريخ الميلاد (3.5cm), الملاحظات + علامة المراجعة */}
+                  {/* Table - 3 Official Columns: الاسم مع المسلسل (10.5cm), تاريخ الميلاد (3.5cm), الملاحظات + مسلسل الجواز (5.4cm) */}
+                  {/* Action buttons (قص وترحيل + إدراج) are detached and spaced cleanly to the left of the table grid */}
                   <table 
                     className="w-full print:w-full border-t-2 border-r-2 border-b-2 print:border-l-2 border-black border-l-0 text-right" 
                     style={{ 
@@ -2255,7 +1981,7 @@ export default function AmanReport({
                       <col style={{ width: "10.5cm" }} />
                       <col style={{ width: "3.5cm" }} />
                       <col />
-                      <col className="print:hidden" style={{ width: "48px" }} />
+                      <col className="print:hidden" style={{ width: "88px" }} />
                     </colgroup>
                     <tbody>
                       {Array.from({ length: ROWS_PER_PAGE }).map((_, rIdx) => {
@@ -2265,7 +1991,7 @@ export default function AmanReport({
 
                         const rowName = row ? row.arabicName : "";
                         const rowBirthDate = row ? formatCleanBirthDate(row.birthDate) : "";
-                        const hasRowContent = rowName.trim().length > 0 || Boolean(row?.notes?.trim()) || Boolean(row?.serviceType);
+                        const hasRowContent = rowName.trim().length > 0 || Boolean(row?.passportSerial) || Boolean(row?.notes?.trim()) || Boolean(row?.serviceType);
                         const rowNoteInfo = hasRowContent ? resolveAmanDetails(row || {}, invoices, services, governmentFines) : null;
                         const isUrgentRow = rowNoteInfo?.serviceType === "سريع" || (rowNoteInfo?.serviceType as any) === "عاجل" || (rowNoteInfo?.serviceType as any) === "مستعجل";
 
@@ -2299,7 +2025,7 @@ export default function AmanReport({
                                     {!hasPrefixedNumberInInput && (
                                       <span 
                                         className={`shrink-0 font-bold font-mono ml-1 select-none print:hidden ${
-                                          isUrgentRow && !isEnglishDetected ? "text-emerald-800" : "text-slate-800"
+                                          isUrgentRow && !isEnglishDetected ? "text-red-600" : "text-slate-800"
                                         }`}
                                         style={{ fontFamily: "'Cairo', sans-serif", fontSize: calculatedFontSize }}
                                       >
@@ -2316,7 +2042,7 @@ export default function AmanReport({
                                         isEnglishDetected
                                           ? "bg-amber-100 text-amber-950 ring-2 ring-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-600"
                                           : isUrgentRow
-                                            ? "bg-transparent text-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-700 focus:bg-emerald-50/60"
+                                            ? "bg-transparent text-red-600 focus:outline-none focus:ring-1 focus:ring-red-600 focus:bg-red-50/60"
                                             : "bg-transparent text-black focus:outline-none focus:ring-1 focus:ring-blue-500 focus:bg-blue-50/70"
                                       } rounded-xs`}
                                       style={{ 
@@ -2371,7 +2097,7 @@ export default function AmanReport({
                                 onBlur={() => handleCellBlur(globalIndex)}
                                 className={`w-full h-full bg-transparent border-0 px-1 text-center font-bold rounded-xs transition-colors print:hidden ${
                                   isUrgentRow
-                                    ? "text-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-700 focus:bg-emerald-50/60"
+                                    ? "text-red-600 focus:outline-none focus:ring-1 focus:ring-red-600 focus:bg-red-50/60"
                                     : "text-black focus:outline-none focus:ring-1 focus:ring-blue-500 focus:bg-blue-50/70"
                                 }`}
                                 style={{ 
@@ -2397,7 +2123,7 @@ export default function AmanReport({
                               </span>
                             </td>
 
-                            {/* 4. Notes - Light gray status: normal/urgent & fine status + Employee Review Checkmark (✓) */}
+                            {/* 4. Notes - Light gray status: normal/urgent & fine status + 8-digit passport serial number */}
                             {/* Column 3 has solid border-l-2 to cleanly terminate the official printed table */}
                             <td 
                               className="border-t border-b border-r border-black border-l-2 border-l-black text-right p-0 relative" 
@@ -2407,15 +2133,15 @@ export default function AmanReport({
                               }}
                             >
                               {(() => {
-                                const hasContent = rowName.trim().length > 0;
+                                const hasContent = rowName.trim().length > 0 || Boolean(row?.passportSerial);
                                 if (!hasContent) return null;
 
                                 const noteInfo = rowNoteInfo || resolveAmanDetails(row, invoices, services, governmentFines);
-                                const isReviewed = Boolean(row?.isReviewed);
+                                const serialVal = row?.passportSerial || "";
 
                                 return (
-                                  <div className="w-full h-full flex items-center justify-between px-1.5 overflow-hidden gap-1.5">
-                                    {/* Service & Fine status (e.g. "عاجل - غ المؤهل") */}
+                                  <div className="w-full h-full flex items-center justify-between px-1.5 overflow-hidden gap-1">
+                                    {/* Service & Fine status (e.g. "عاجل - غ المؤهل") - flex-1 with truncate to never squeeze serial input */}
                                     <span
                                       className="notes-light-gray select-all font-semibold flex-1 min-w-0 truncate text-right"
                                       title={noteInfo.statusText}
@@ -2432,54 +2158,50 @@ export default function AmanReport({
                                       {noteInfo.statusText}
                                     </span>
 
-                                    {/* Employee Review Checkmark (علامة صح لتأكيد مراجعة العميل على الشاشة وفي الطباعة) */}
-                                    <div className="shrink-0 flex items-center justify-center">
-                                      {/* Screen interactive checkbox button */}
-                                      <button
-                                        type="button"
-                                        onClick={() => handleToggleRowReviewed(globalIndex)}
-                                        title={
-                                          isReviewed
-                                            ? "تمت مراجعة العميل ✓ — اضغط لإلغاء علامة الصح"
-                                            : "اضغط لوضع علامة صح (✓) عند التأكد من مراجعة هذا العميل"
-                                        }
-                                        aria-label={isReviewed ? "تمت مراجعة العميل" : "وضع علامة صح للمراجعة"}
-                                        aria-pressed={isReviewed}
-                                        className={`print:hidden inline-flex items-center justify-center gap-1 h-[21px] px-1.5 rounded border-2 font-bold text-[10.5px] transition-all cursor-pointer select-none ${
-                                          isReviewed
-                                            ? "bg-emerald-600 border-emerald-700 text-white shadow-2xs hover:bg-emerald-700"
-                                            : "bg-white border-slate-400 text-slate-500 hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700"
-                                        }`}
-                                      >
-                                        <span
-                                          className={`w-3.5 h-3.5 rounded-[3px] flex items-center justify-center border ${
-                                            isReviewed
-                                              ? "bg-white/20 border-white/80 text-white"
-                                              : "bg-slate-50 border-slate-400 text-transparent"
-                                          }`}
-                                        >
-                                          <Check className="w-3 h-3 stroke-[3]" />
-                                        </span>
-                                        <span>{isReviewed ? "تمت المراجعة" : "مراجعة"}</span>
-                                      </button>
-
-                                      {/* Print square checkbox (shows ✓ if reviewed on screen, or crisp empty box for manual pen check) */}
-                                      <span
-                                        className="hidden print:inline-flex items-center justify-center"
+                                    {/* Separator between status and passport serial */}
+                                    {noteInfo.statusText ? (
+                                      <span 
+                                        className="font-bold select-none text-[11px] shrink-0 text-slate-300 px-0.5"
                                         style={{
-                                          width: "15px",
-                                          height: "15px",
-                                          border: "1.5px solid #000000",
-                                          borderRadius: "2px",
-                                          color: "#000000",
-                                          fontSize: "12px",
-                                          fontWeight: "900",
-                                          lineHeight: 1,
                                           WebkitPrintColorAdjust: "exact",
                                           printColorAdjust: "exact",
                                         }}
                                       >
-                                        {isReviewed ? "✓" : ""}
+                                        |
+                                      </span>
+                                    ) : null}
+
+                                    {/* 8-Digit Passport Serial Number (مساحة مخصصة وثابتة وغير مضغوطة للكتابة بوضوح تام) */}
+                                    <div className="shrink-0 flex items-center justify-center">
+                                      {/* Screen input: typing 8 digits with guaranteed fixed width and clear border */}
+                                      <input
+                                        type="text"
+                                        maxLength={8}
+                                        value={serialVal}
+                                        placeholder="مسلسل 8 أرقام"
+                                        onChange={(e) => handleCellChange(globalIndex, "passportSerial", e.target.value)}
+                                        onBlur={() => handleCellBlur(globalIndex)}
+                                        className="w-[84px] h-[21px] bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 focus:border-blue-500 rounded text-center font-mono font-bold text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500 transition-colors print:hidden shadow-2xs"
+                                        style={{
+                                          direction: "ltr",
+                                        }}
+                                        title="رقم مسلسل استمارة الجواز مكون من 8 أرقام"
+                                      />
+                                      {/* Print text: Light gray for handwriting over */}
+                                      <span
+                                        className="hidden print:inline-block font-mono font-bold text-center px-1 tracking-wider"
+                                        style={{
+                                          color: "#9ca3af",
+                                          fontFamily: "'Cairo', sans-serif",
+                                          fontSize: "12px",
+                                          fontWeight: "700",
+                                          lineHeight: 1.1,
+                                          direction: "ltr",
+                                          WebkitPrintColorAdjust: "exact",
+                                          printColorAdjust: "exact",
+                                        }}
+                                      >
+                                        {serialVal || ""}
                                       </span>
                                     </div>
                                   </div>
@@ -2487,20 +2209,39 @@ export default function AmanReport({
                               })()}
                             </td>
 
-                            {/* 5. Row Action Button: Insert Customer from Invoices directly into this row (Screen Only - Hidden in Print) */}
+                            {/* 5. Row Action Buttons (Screen Only - Hidden in Print) */}
+                            {/* User explicit requirement: إبعاد علامات القص والترحيل وإدراج الاسم قليلاً عن الجدول لترك مساحة كافية لكتابة سريال الاستمارة بوضوح */}
                             <td 
                               className="print:hidden border-0 bg-transparent p-0 align-middle select-none"
-                              style={{ width: "48px" }}
+                              style={{ width: "88px" }}
                             >
-                              <div className="mr-2 flex items-center justify-center">
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenInsertModal(globalIndex)}
-                                  title={`إدراج عميل من الفواتير في الصف رقم (${absoluteNumber})`}
-                                  className="p-1.5 rounded-lg text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-300 shadow-2xs hover:scale-105 active:scale-95 transition-all flex items-center justify-center cursor-pointer"
-                                >
-                                  <FolderInput className="w-3.5 h-3.5" />
-                                </button>
+                              <div className="mr-3 flex items-center justify-center">
+                                <div className="flex items-center gap-1.5 px-1.5 py-0.5 bg-slate-100 hover:bg-slate-200/90 border border-slate-300/80 rounded-lg shadow-2xs transition-all">
+                                  {/* الزرار الأول: قص وترحيل بيانات هذا الصف الاسم وتاريخ الميلاد */}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCutRow(globalIndex)}
+                                    disabled={!rowName.trim()}
+                                    title={rowName.trim() ? `قص وترحيل (${rowName}) وحفظه في ورقة المؤجلين بالإكسيل` : "الصف فارغ"}
+                                    className={`p-1 rounded-md text-xs font-bold transition-all flex items-center justify-center cursor-pointer ${
+                                      rowName.trim()
+                                        ? "bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 shadow-xs hover:scale-110 active:scale-95"
+                                        : "bg-slate-100 text-slate-300 border border-slate-200 cursor-not-allowed opacity-40"
+                                    }`}
+                                  >
+                                    <Scissors className="w-3.5 h-3.5" />
+                                  </button>
+
+                                  {/* الزرار الثاني: إدراج اسم من الأسماء المرحلة المحفوظة بورقة الإكسيل */}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenInsertModal(globalIndex)}
+                                    title={`إدراج اسم من الأسماء المرحلة في هذا الصف (${absoluteNumber})`}
+                                    className="p-1 rounded-md text-xs font-bold bg-blue-100 hover:bg-blue-200 text-blue-900 border border-blue-300 shadow-xs hover:scale-110 active:scale-95 transition-all flex items-center justify-center cursor-pointer"
+                                  >
+                                    <FolderInput className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               </div>
                             </td>
                           </tr>
@@ -2514,7 +2255,7 @@ export default function AmanReport({
                 <div 
                   className="w-full flex justify-between items-center px-1 pt-1 mt-1 border-t-2 border-black text-black font-cairo print-full-width"
                   style={{ 
-                    width: "calc(100% - 48px)", 
+                    width: "calc(100% - 88px)", 
                     direction: "rtl",
                     height: "14mm", 
                     maxHeight: "15mm", 
@@ -2643,208 +2384,10 @@ export default function AmanReport({
         </div>
       </div>
 
-      {/* Insert Customer from Invoices Modal (البحث برقم الفاتورة أو اسم العميل وإدراج كافة حالاته وغراماته) */}
-      {isInvoiceInsertModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fade-in font-cairo">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh]">
-            {/* Modal Header */}
-            <div className="px-5 py-4 bg-gradient-to-r from-indigo-700 to-blue-700 text-white flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <span className="p-2 bg-white/20 rounded-xl">
-                  <FolderInput className="w-5 h-5 text-white" />
-                </span>
-                <div>
-                  <h3 className="font-black text-base sm:text-lg">
-                    إدراج عميل من الفواتير في كشف حركة المواطنين
-                  </h3>
-                  <p className="text-xs text-indigo-100 font-normal">
-                    {targetInsertRowIndex !== null
-                      ? `ابحث برقم الفاتورة أو الاسم لإدراج العميل بحالته وغراماته في الصف رقم (${targetInsertRowIndex + 1})`
-                      : "ابحث برقم الفاتورة أو الاسم لإدراج العميل بكل حالاته وغراماته مباشرةً في الكشف"}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsInvoiceInsertModalOpen(false);
-                  setTargetInsertRowIndex(null);
-                }}
-                className="p-1.5 bg-white/10 hover:bg-white/20 rounded-xl text-white transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Search Bar (Focused on Invoice Number) */}
-            <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-2.5">
-              <div className="relative">
-                <Search className="w-4 h-4 text-indigo-600 absolute right-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  ref={invoiceSearchInputRef}
-                  type="text"
-                  value={invoiceSearchQuery}
-                  onChange={(e) => setInvoiceSearchQuery(e.target.value)}
-                  placeholder="اكتب رقم الفاتورة (مثال: 105) أو اسم العميل أو الهاتف أو الرقم القومي..."
-                  className="w-full pl-9 pr-10 py-2.5 bg-white border-2 border-indigo-300 focus:border-indigo-600 rounded-xl text-sm font-extrabold text-slate-950 placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-100"
-                />
-                {invoiceSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInvoiceSearchQuery("");
-                      invoiceSearchInputRef.current?.focus();
-                    }}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                    title="مسح البحث"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-
-              {(() => {
-                const numericQ = normalizeSearchDigits(invoiceSearchQuery).trim().replace(/^#/, "");
-                const exactInvoiceMatches =
-                  /^\d+$/.test(numericQ)
-                    ? filteredInvoiceCandidates.filter((c) => String(c.invoiceId) === numericQ)
-                    : [];
-
-                return (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-bold text-slate-600">
-                      {invoiceSearchQuery.trim()
-                        ? `نتائج البحث: ${filteredInvoiceCandidates.length} عميل`
-                        : `أحدث عملاء الجوازات المسجلين (${filteredInvoiceCandidates.length}) — اكتب رقم الفاتورة للوصول الفوري`}
-                    </span>
-
-                    {exactInvoiceMatches.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => handleInsertInvoiceCustomers(exactInvoiceMatches)}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>
-                          إدراج كل عملاء الفاتورة #{exactInvoiceMatches[0].invoiceId} ({exactInvoiceMatches.length} عملاء)
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Matching Invoice Customers List */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-              {filteredInvoiceCandidates.length === 0 ? (
-                <div className="py-12 text-center text-slate-500 font-cairo">
-                  <div className="w-12 h-12 rounded-full bg-indigo-50 text-indigo-500 flex items-center justify-center mx-auto mb-3">
-                    <Search className="w-6 h-6" />
-                  </div>
-                  <p className="font-black text-sm text-slate-800">لم يتم العثور على عملاء مطابقين</p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    تأكد من رقم الفاتورة أو اسم العميل وجرب البحث مرة أخرى.
-                  </p>
-                </div>
-              ) : (
-                filteredInvoiceCandidates.map((cand) => (
-                  <div
-                    key={cand.key}
-                    className={`p-3.5 rounded-xl border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all ${
-                      cand.alreadyInSheet
-                        ? "bg-slate-50/80 border-slate-200"
-                        : "bg-white hover:bg-indigo-50/40 border-slate-200 hover:border-indigo-300 shadow-2xs"
-                    }`}
-                  >
-                    <div className="space-y-1.5 min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono font-black text-xs shrink-0">
-                          فاتورة #{cand.invoiceId}
-                        </span>
-                        <h4 className="font-black text-slate-950 text-sm truncate">
-                          {cand.arabicName}
-                        </h4>
-                        <span
-                          className={`text-[11px] font-black px-2 py-0.5 rounded-md border ${
-                            cand.serviceType === "سريع"
-                              ? "bg-emerald-800 text-white border-emerald-900"
-                              : "bg-slate-100 text-slate-800 border-slate-300"
-                          }`}
-                        >
-                          {cand.serviceType}
-                        </span>
-                        {cand.alreadyInSheet && (
-                          <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200">
-                            موجود بالكشف حالياً
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-slate-600 font-bold">
-                        <span>
-                          📅 مواليد:{" "}
-                          <strong className="text-slate-900 font-mono">
-                            {cand.birthDate || "غير مسجل"}
-                          </strong>
-                        </span>
-                        <span>|</span>
-                        <span>
-                          تاريخ الفاتورة:{" "}
-                          <strong className="text-slate-800 font-mono">{cand.invoiceDate || "—"}</strong>
-                        </span>
-                        {cand.serviceNames.length > 0 && (
-                          <>
-                            <span>|</span>
-                            <span className="text-slate-700 truncate max-w-[260px]" title={cand.serviceNames.join(" + ")}>
-                              الخدمة: {cand.serviceNames.join(" + ")}
-                            </span>
-                          </>
-                        )}
-                      </div>
-
-                      {/* All fines attached to this customer */}
-                      {cand.fines.length > 0 ? (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          <span className="text-[11px] font-black text-amber-900">الغرامات:</span>
-                          {cand.fines.map((f, fIdx) => (
-                            <span
-                              key={fIdx}
-                              className="text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 border border-amber-300"
-                            >
-                              {f.name}
-                              {f.amount > 0 ? ` (${f.amount} ج.م)` : ""}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="text-[11px] font-bold text-slate-400">
-                          الحالة في الكشف: <span className="text-slate-700">{cand.statusText}</span> (بدون غرامات)
-                        </div>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleInsertInvoiceCustomers([cand])}
-                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors shadow-xs"
-                    >
-                      <FolderInput className="w-4 h-4" />
-                      <span>
-                        {targetInsertRowIndex !== null
-                          ? `إدراج بالصف (${targetInsertRowIndex + 1})`
-                          : "إدراج بالكشف"}
-                      </span>
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Postponed Names Modal (legacy fallback — hidden unless explicitly opened) */}
+      {/* Postponed Names Modal (قائمة الأسماء المرحلة مؤقتاً) */}
+      {/* User explicit requirement:
+          "والزرار الثانى لادراج اسم من الاسماء المرحلة دى يقوم باظهار بيانات الاسماء وتاريخ الميلاد المحفوظين بورقة الاكسيل وانا اختار منهم اللى احتاجه يتحط بالكشف"
+      */}
       {isPostponedModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fade-in font-cairo">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh]">
@@ -2986,9 +2529,9 @@ export default function AmanReport({
                               غ: {item.fineName}
                             </span>
                           )}
-                          {item.isReviewed && (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300">
-                              تمت المراجعة ✓
+                          {item.passportSerial && (
+                            <span className="text-[10px] font-bold font-mono px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-300">
+                              استمارة: {item.passportSerial}
                             </span>
                           )}
                         </div>
@@ -3175,12 +2718,11 @@ export default function AmanReport({
               </button>
               <button
                 type="button"
-                disabled={isSaving}
                 onClick={() => handleConfirmPrint(printDateMode, customPrintDate)}
-                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
               >
                 <Printer className="w-4 h-4" />
-                <span>{isSaving ? "جاري الحفظ..." : "متابعة للطباعة الآن"}</span>
+                <span>متابعة للطباعة الآن</span>
               </button>
             </div>
 

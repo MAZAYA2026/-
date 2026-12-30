@@ -582,8 +582,8 @@ export default function CustomerPhotoStudio({
     savedSettingsPhotoTpl?.freeMediaCaption,
   ]);
 
-  // Pipeline Options: Framing (default manual instant centering — no upload delay) + Free Details + Optional Suit/Hijab
-  const [centerFraming, setCenterFraming] = useState<boolean>(false);
+  // Pipeline Options: Framing + Always-Visible Free Details Box + Optional Suit, Head Straighten & Hijab Color Presets
+  const [centerFraming, setCenterFraming] = useState<boolean>(true);
   const [suitStyle, setSuitStyle] = useState<PassportPhotoSuitStyle>("keep_original");
   const [straightenHead, setStraightenHead] = useState<boolean>(false);
   const [changeHijabColor, setChangeHijabColor] = useState<boolean>(false);
@@ -979,17 +979,6 @@ export default function CustomerPhotoStudio({
         setCustomerSearch("");
         setMojeebResult(null);
       }
-      // Instant load for fast manual centering — skip slow remote AI face-detection call on upload
-      setDetectedGeometry(DEFAULT_GEOMETRY);
-      setIsDetectingFace(false);
-      setAlignZoom(1.0);
-      setAlignOffsetX(0);
-      setAlignOffsetY(0);
-      setPortraitScale(1.0);
-      setTopMarginPct(DEFAULT_TOP_MARGIN_PCT);
-      setPortraitOffsetX(0);
-      setCompositeOffsetX(0);
-      setCompositeOffsetY(0);
       setOriginalImage(optimized);
       setAiRawImage(null);
       setFinishedPortrait(null);
@@ -999,12 +988,13 @@ export default function CustomerPhotoStudio({
       setInfoNotice(
         notice ||
           (hadExistingPhoto
-            ? "تم مسح اسم العميل السابق تلقائياً — الصورة جاهزة فوراً للتوسيط اليدوي والمعالجة."
+            ? "تم مسح اسم العميل السابق تلقائياً — يرجى اختيار أو كتابة اسم العميل الجديد للصورة."
             : null)
       );
       stopCamera();
+      void runFaceDetectionForSource(optimized);
     },
-    [stopCamera]
+    [runFaceDetectionForSource, stopCamera]
   );
 
   const handleCaptureFromCamera = async () => {
@@ -1170,9 +1160,9 @@ export default function CustomerPhotoStudio({
 
     try {
       const totalSteps = execGroups.length + 1;
-      setProcessingStageLabel(`1/${totalSteps} تجهيز إطار 4.5×5.5 سم حسب التوسيط المختار...`);
-      let geo = detectedGeometry || DEFAULT_GEOMETRY;
-      if (centerFraming && !detectedGeometry) {
+      setProcessingStageLabel(`1/${totalSteps} ضبط إطار 4.5×5.5 سم وتثبيت أعلى الرأس...`);
+      let geo = detectedGeometry;
+      if (!geo) {
         const det = await detectPortraitFace({
           image: originalImage,
           preferredProvider: "openai",
@@ -2186,17 +2176,11 @@ export default function CustomerPhotoStudio({
               <input
                 type="checkbox"
                 checked={centerFraming}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setCenterFraming(checked);
-                  if (checked && originalImage) {
-                    void runFaceDetectionForSource(originalImage);
-                  }
-                }}
+                onChange={(e) => setCenterFraming(e.target.checked)}
                 className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
               />
               <span className="text-xs font-bold text-slate-900">
-                توسيط تلقائي بالذكاء الاصطناعي (اختياري — مُعطَّل افتراضياً للتحميل الفوري والتوسيط اليدوي)
+                ضبط مقاس وحجم الرأس لجواز السفر المصري تلقائياً (4.5×5.5 سم)
               </span>
             </label>
           </div>
@@ -2549,37 +2533,19 @@ export default function CustomerPhotoStudio({
 
                       {showAlignControls && (
                         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-black text-slate-800">ضبط حجم ومكان الرأس يدوياً (فوري)</span>
-                            <div className="flex items-center gap-2">
-                              {originalImage && (
-                                <button
-                                  type="button"
-                                  disabled={isDetectingFace}
-                                  onClick={() => {
-                                    setCenterFraming(true);
-                                    void runFaceDetectionForSource(originalImage);
-                                  }}
-                                  className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10.5px] font-bold text-emerald-800 flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                  title="تشغيل التوسيط التلقائي بالذكاء الاصطناعي عند الحاجة فقط"
-                                >
-                                  <ScanFace className="w-3 h-3" />
-                                  <span>توسيط تلقائي (AI)</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCenterFraming(false);
-                                  setAlignZoom(1.0);
-                                  setAlignOffsetX(0);
-                                  setAlignOffsetY(0);
-                                }}
-                                className="text-[11px] font-bold text-indigo-700 hover:underline cursor-pointer"
-                              >
-                                إعادة ضبط
-                              </button>
-                            </div>
+                          <div className="flex items-center justify-between">
+                            <span className="font-black text-slate-800">ضبط حجم ومكان الرأس (قبل المعالجة)</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAlignZoom(1.0);
+                                setAlignOffsetX(0);
+                                setAlignOffsetY(0);
+                              }}
+                              className="text-[11px] font-bold text-indigo-700 hover:underline cursor-pointer"
+                            >
+                              إعادة ضبط
+                            </button>
                           </div>
 
                           {/* Head Size / Zoom Stepper (50% .. 150%) */}
