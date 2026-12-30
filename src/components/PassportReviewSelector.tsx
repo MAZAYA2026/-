@@ -57,7 +57,6 @@ export default function PassportReviewSelector({
   const maxYouthYear =
     youthRulesList[youthRulesList.length - 1]?.birthYear ?? rules.militaryYouthBirthYearTo;
   const currentYear = new Date().getFullYear();
-  const cleanNidLen = (customer.nationalId || "").replace(/\D/g, "").length;
   const waitingForNationalId = requireNationalId && !demographics.fromNationalId;
 
   const emitUpdate = (
@@ -195,6 +194,21 @@ export default function PassportReviewSelector({
 
   const hasError = errors.length > 0;
 
+  // Progressive disclosure on invoice creation: stay completely hidden until a valid 14-digit National ID is entered
+  if (waitingForNationalId) {
+    return null;
+  }
+
+  // On invoice creation, if no review choices apply for this customer's age/gender/governorate and there are no errors, keep screen uncluttered
+  const hasAnyActionableSection =
+    evalRes.needsEducationCheck ||
+    evalRes.needsAbroadBirthProof ||
+    evalRes.needsMilitaryCheck;
+
+  if (requireNationalId && !hasAnyActionableSection && !hasError) {
+    return null;
+  }
+
   return (
     <div
       dir="rtl"
@@ -204,231 +218,176 @@ export default function PassportReviewSelector({
           : labels.isComplete
             ? "border-emerald-300 bg-emerald-50/20"
             : "border-amber-300 bg-amber-50/25"
-      } ${compact ? "p-3.5 space-y-3" : "p-4 sm:p-5 space-y-4"}`}
+      } ${compact ? "p-3.5 space-y-3" : "p-3.5 sm:p-4 space-y-3"}`}
     >
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
+      {/* Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2">
         <div className="flex items-center gap-2">
           <ShieldCheck
-            className={`w-5 h-5 shrink-0 ${
+            className={`w-4 h-4 sm:w-5 sm:h-5 shrink-0 ${
               labels.isComplete ? "text-emerald-600" : "text-amber-600"
             }`}
           />
-          <div>
-            <h4 className="text-sm sm:text-base font-black text-slate-950 leading-tight">
-              مراجعة مستندات الجواز والموقف القانوني للعميل (إلزامي)
-            </h4>
-            <p className="text-[11px] font-bold text-slate-600">
-              لتأكيد استيفاء أوراق التعليم، صلاحية السفر، مواليد الخارج ({rules.abroadGovCode})، وموقف التجنيد حسب السن والنوع
-            </p>
-          </div>
+          <h4 className="text-sm font-black text-slate-950 leading-tight">
+            مراجعة مستندات الجواز حسب السن والنوع
+          </h4>
         </div>
 
         <span
-          className={`px-2.5 py-1 rounded-lg text-xs font-black border whitespace-nowrap ${
-            waitingForNationalId
-              ? "bg-indigo-100 text-indigo-950 border-indigo-300"
-              : labels.isComplete
-                ? "bg-emerald-100 text-emerald-900 border-emerald-300"
-                : "bg-amber-100 text-amber-950 border-amber-300"
+          className={`px-2.5 py-0.5 rounded-lg text-xs font-black border whitespace-nowrap ${
+            labels.isComplete
+              ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+              : "bg-amber-100 text-amber-950 border-amber-300"
           }`}
         >
-          {waitingForNationalId
-            ? cleanNidLen === 14
-              ? "الرقم القومي غير صحيح"
-              : cleanNidLen > 0
-                ? `متبقي ${14 - cleanNidLen} أرقام من الرقم القومي`
-                : "بانتظار كتابة الرقم القومي (14 رقماً)"
-            : labels.isComplete
-              ? "✓ مكتملة ومراجعة"
-              : "يرجى استكمال الاختيارات"}
+          {labels.isComplete ? "✓ مكتملة" : "يرجى استكمال الاختيارات"}
         </span>
       </div>
 
-      {/* Demographics Strip: Wait for mandatory NID, Auto from 14-digit NID, OR manual fallback (legacy A5) */}
-      {waitingForNationalId ? (
-        <div className="bg-white border-2 border-dashed border-indigo-300 rounded-xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 text-xs sm:text-sm font-bold text-slate-800">
-            <UserCheck className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <div className="font-black text-slate-950">
-                اكتب الرقم القومي (14 رقماً) بالأعلى لعرض نتيجة مراجعة المستندات تلقائياً
-              </div>
-              <div className="text-xs text-slate-600">
-                سيتم استخراج السن والنوع وسنة الميلاد وكود المحافظة ({rules.abroadGovCode}) وضبط المهنة التلقائية وعرض الأسئلة المطلوبة فقط لهذا العميل.
+      {/* Demographics Strip: shown only in standalone/A5 mode (!requireNationalId) to avoid duplicating NID chips in InvoiceCreator */}
+      {!requireNationalId &&
+        (demographics.fromNationalId ? (
+          <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-slate-600 flex items-center gap-1">
+                <UserCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>مستخرج تلقائياً من الرقم القومي:</span>
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-950 font-black">
+                النوع: {demographics.gender === "male" ? "ذكر" : "أنثى"}
+              </span>
+              {demographics.age !== null && (
+                <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-black">
+                  السن: {demographics.age === 0 ? "أقل من سنة (طفل)" : `${demographics.age} سنة`}
+                </span>
+              )}
+              {demographics.birthYear !== null && (
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-900 font-mono font-black">
+                  مواليد {demographics.birthYear}
+                </span>
+              )}
+              <span
+                className={`px-2 py-0.5 rounded-md border font-black ${
+                  demographics.isBornAbroad
+                    ? "bg-amber-100 border-amber-400 text-amber-950"
+                    : "bg-slate-50 border-slate-200 text-slate-700"
+                }`}
+              >
+                كود المحافظة: {demographics.govCode}
+                {demographics.isBornAbroad ? " (مواليد الخارج)" : " (داخل مصر)"}
+              </span>
+            </div>
+
+            {evalRes.autoProfession && (
+              <span className="px-2.5 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-900 font-black">
+                المهنة التلقائية: {evalRes.autoProfession}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            {/* Gender */}
+            <div className="space-y-1">
+              <label className="text-xs font-extrabold text-slate-900 block">
+                النوع <span className="text-rose-500">*</span>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: "male", label: "ذكر" },
+                    { id: "female", label: "أنثى" },
+                  ] as const
+                ).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => emitUpdate({ gender: g.id })}
+                    className={`py-2 px-2 rounded-lg text-xs font-black border-2 transition-all cursor-pointer ${
+                      demographics.gender === g.id
+                        ? g.id === "male"
+                          ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
+                          : "bg-pink-600 text-white border-pink-600 shadow-2xs"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                ))}
               </div>
             </div>
-          </div>
-          {cleanNidLen === 14 && (
-            <span className="px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-xs font-black whitespace-nowrap">
-              تحقق من صحة أول 7 أرقام بالرقم القومي
-            </span>
-          )}
-        </div>
-      ) : demographics.fromNationalId ? (
-        <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-slate-600 flex items-center gap-1">
-              <UserCheck className="w-4 h-4 text-indigo-600 shrink-0" />
-              <span>مستخرج تلقائياً من الرقم القومي:</span>
-            </span>
-            <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-950 font-black">
-              النوع: {demographics.gender === "male" ? "ذكر" : "أنثى"}
-            </span>
-            {demographics.age !== null && (
-              <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-black">
-                السن: {demographics.age === 0 ? "أقل من سنة (طفل)" : `${demographics.age} سنة`}
-              </span>
-            )}
-            {demographics.birthYear !== null && (
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-900 font-mono font-black">
-                مواليد {demographics.birthYear}
-              </span>
-            )}
-            <span
-              className={`px-2 py-0.5 rounded-md border font-black ${
-                demographics.isBornAbroad
-                  ? "bg-amber-100 border-amber-400 text-amber-950"
-                  : "bg-slate-50 border-slate-200 text-slate-700"
-              }`}
-            >
-              كود المحافظة: {demographics.govCode}
-              {demographics.isBornAbroad ? " (مواليد الخارج)" : " (داخل مصر)"}
-            </span>
-          </div>
 
-          {evalRes.autoProfession && (
-            <span className="px-2.5 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-900 font-black">
-              المهنة التلقائية: {evalRes.autoProfession}
-            </span>
-          )}
-        </div>
-      ) : (
-        <div className="bg-white border border-slate-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
-          {/* Gender */}
-          <div className="space-y-1">
-            <label className="text-xs font-extrabold text-slate-900 block">
-              النوع <span className="text-rose-500">*</span>
-            </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              {(
-                [
-                  { id: "male", label: "ذكر" },
-                  { id: "female", label: "أنثى" },
-                ] as const
-              ).map((g) => (
+            {/* Age in years */}
+            <div className="space-y-1">
+              <label className="text-xs font-extrabold text-slate-900 flex items-center justify-between gap-1">
+                <span>
+                  السن (بالسنوات) <span className="text-rose-500">*</span>
+                </span>
+                <span className="text-[10px] font-bold text-slate-500">0 = رضيع</span>
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={120}
+                value={ageDisplayValue}
+                onChange={(e) => handleAgeInputChange(e.target.value)}
+                placeholder="مثال: 25 أو 0"
+                className="w-full bg-slate-50 focus:bg-white border-2 border-slate-300 focus:border-indigo-500 rounded-lg px-3 py-1.5 text-sm font-mono font-black text-slate-950 outline-hidden"
+              />
+            </div>
+
+            {/* Or Birth Year */}
+            <div className="space-y-1">
+              <label className="text-xs font-extrabold text-slate-900 flex items-center justify-between gap-1">
+                <span>أو سنة الميلاد</span>
+                <span className="text-[10px] font-bold text-slate-500">مثال: 2009</span>
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                dir="ltr"
+                maxLength={4}
+                value={birthYearDisplayValue}
+                onChange={(e) => handleBirthYearInputChange(e.target.value)}
+                placeholder="YYYY"
+                className="w-full bg-slate-50 focus:bg-white border-2 border-slate-300 focus:border-indigo-500 rounded-lg px-3 py-1.5 text-sm font-mono font-black text-slate-950 text-center outline-hidden"
+              />
+            </div>
+
+            {/* Born Abroad 88 */}
+            <div className="space-y-1">
+              <label className="text-xs font-extrabold text-slate-900 block">
+                مواليد الخارج (كود {rules.abroadGovCode})؟
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
-                  key={g.id}
                   type="button"
-                  onClick={() => emitUpdate({ gender: g.id })}
+                  onClick={() => emitUpdate({ bornAbroad: false })}
                   className={`py-2 px-2 rounded-lg text-xs font-black border-2 transition-all cursor-pointer ${
-                    demographics.gender === g.id
-                      ? g.id === "male"
-                        ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
-                        : "bg-pink-600 text-white border-pink-600 shadow-2xs"
+                    !demographics.isBornAbroad
+                      ? "bg-slate-900 text-white border-slate-900"
                       : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                   }`}
                 >
-                  {g.label}
+                  لا (داخل مصر)
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => emitUpdate({ bornAbroad: true })}
+                  className={`py-2 px-2 rounded-lg text-xs font-black border-2 transition-all cursor-pointer ${
+                    demographics.isBornAbroad
+                      ? "bg-amber-600 text-white border-amber-600 shadow-2xs"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-amber-50"
+                  }`}
+                >
+                  نعم ({rules.abroadGovCode})
+                </button>
+              </div>
             </div>
           </div>
-
-          {/* Age in years */}
-          <div className="space-y-1">
-            <label className="text-xs font-extrabold text-slate-900 flex items-center justify-between gap-1">
-              <span>
-                السن (بالسنوات) <span className="text-rose-500">*</span>
-              </span>
-              <span className="text-[10px] font-bold text-slate-500">0 = رضيع</span>
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={120}
-              value={ageDisplayValue}
-              onChange={(e) => handleAgeInputChange(e.target.value)}
-              placeholder="مثال: 25 أو 0"
-              className="w-full bg-slate-50 focus:bg-white border-2 border-slate-300 focus:border-indigo-500 rounded-lg px-3 py-1.5 text-sm font-mono font-black text-slate-950 outline-hidden"
-            />
-          </div>
-
-          {/* Or Birth Year */}
-          <div className="space-y-1">
-            <label className="text-xs font-extrabold text-slate-900 flex items-center justify-between gap-1">
-              <span>أو سنة الميلاد</span>
-              <span className="text-[10px] font-bold text-slate-500">مثال: 2009</span>
-            </label>
-            <input
-              type="text"
-              inputMode="numeric"
-              dir="ltr"
-              maxLength={4}
-              value={birthYearDisplayValue}
-              onChange={(e) => handleBirthYearInputChange(e.target.value)}
-              placeholder="YYYY"
-              className="w-full bg-slate-50 focus:bg-white border-2 border-slate-300 focus:border-indigo-500 rounded-lg px-3 py-1.5 text-sm font-mono font-black text-slate-950 text-center outline-hidden"
-            />
-          </div>
-
-          {/* Born Abroad 88 */}
-          <div className="space-y-1">
-            <label className="text-xs font-extrabold text-slate-900 block">
-              مواليد الخارج (كود {rules.abroadGovCode})؟
-            </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => emitUpdate({ bornAbroad: false })}
-                className={`py-2 px-2 rounded-lg text-xs font-black border-2 transition-all cursor-pointer ${
-                  !demographics.isBornAbroad
-                    ? "bg-slate-900 text-white border-slate-900"
-                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                }`}
-              >
-                لا (داخل مصر)
-              </button>
-              <button
-                type="button"
-                onClick={() => emitUpdate({ bornAbroad: true })}
-                className={`py-2 px-2 rounded-lg text-xs font-black border-2 transition-all cursor-pointer ${
-                  demographics.isBornAbroad
-                    ? "bg-amber-600 text-white border-amber-600 shadow-2xs"
-                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-amber-50"
-                }`}
-              >
-                نعم ({rules.abroadGovCode})
-              </button>
-            </div>
-          </div>
-
-          {/* Live Auto-Profession Notice */}
-          {demographics.age !== null && (
-            <div className="sm:col-span-2 lg:col-span-4 text-[11px] font-bold flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
-              {demographics.age <= rules.childMaxAge ? (
-                <span className="text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md">
-                  سن طفل (من يوم إلى {rules.childMaxAge} سنوات) ← تم ضبط المهنة تلقائياً: «طفل»
-                </span>
-              ) : demographics.age >= rules.studentMinAge &&
-                demographics.age <= rules.studentMaxAge ? (
-                <span className="text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-md">
-                  سن طالب (من {rules.studentMinAge} إلى {rules.studentMaxAge} سنة) ← تم ضبط المهنة تلقائياً: «طالب»
-                </span>
-              ) : (
-                <span className="text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-0.5 rounded-md">
-                  أكبر من {rules.studentMaxAge} سنة ← تُكتب المهنة يدوياً بخانة المهنة + يلزم اختيار إثبات التعليم أدناه
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+        ))}
 
       {/* SECTION 1 & 2: Education Proof & Travel Validity */}
-      {!waitingForNationalId && (
-        <>
-      {demographics.age !== null && !evalRes.needsEducationCheck && (
+      {!requireNationalId && demographics.age !== null && !evalRes.needsEducationCheck && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-xs font-extrabold text-emerald-900 flex flex-wrap items-center justify-between gap-2">
           <span className="flex items-center gap-1.5">
             <GraduationCap className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -444,13 +403,12 @@ export default function PassportReviewSelector({
       )}
 
       {evalRes.needsEducationCheck && (
-        <div className="bg-white border border-indigo-200 rounded-xl p-3.5 space-y-3">
+        <div className="bg-white border border-indigo-200 rounded-xl p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs sm:text-sm font-black text-slate-950 flex items-center gap-1.5">
               <GraduationCap className="w-4 h-4 text-indigo-600 shrink-0" />
               <span>
-                1. إثبات التعليم والمؤهل (للذكور والإناث من سن {rules.educationMinAge} سنة فأكثر){" "}
-                <span className="text-rose-500">*</span>
+                إثبات التعليم والمؤهل <span className="text-rose-500">*</span>
               </span>
             </div>
             {isQualifiedEducationProof(review.educationProof) && (
@@ -493,7 +451,7 @@ export default function PassportReviewSelector({
               <span>
                 {evalRes.isSeniorGuaranteeAge
                   ? `بدون مؤهل (السعودية والأردن أو ضمان ${rules.guaranteeAmountEgp} ج.م)`
-                  : `بدون مؤهل (دفع ضمان مالي ${rules.guaranteeAmountEgp} ج.م)`}
+                  : `بدون مؤهل (+ غرامة المؤهل ${rules.guaranteeAmountEgp} ج.م)`}
               </span>
               {review.educationProof === "no_qualification" && (
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -501,28 +459,23 @@ export default function PassportReviewSelector({
             </button>
           </div>
 
-          {/* 2. Travel Validity Choice when No Qualification */}
+          {/* Travel Validity Choice when No Qualification */}
           {review.educationProof === "no_qualification" &&
             (evalRes.isSeniorGuaranteeAge ? (
-              <div className="rounded-xl border-2 border-amber-300 bg-amber-50/70 p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs sm:text-sm font-black text-amber-950 flex items-center gap-1.5">
-                    <Plane className="w-4 h-4 text-amber-700 shrink-0" />
-                    <span>
-                      2. إثبات صلاحية السفر (تخيير العميل — سن {rules.seniorGuaranteeMinAge} سنة فأكثر){" "}
-                      <span className="text-rose-600">*</span>
-                    </span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-md bg-amber-200 text-amber-950 text-[11px] font-black">
-                    السن {rules.seniorGuaranteeMinAge} سنة فأكثر — خيّر العميل قبل الإصدار
+              <div className="rounded-xl border-2 border-amber-300 bg-amber-50/70 p-3 space-y-2">
+                <div className="text-xs sm:text-sm font-black text-amber-950 flex items-center gap-1.5">
+                  <Plane className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    صلاحية السفر (سن {rules.seniorGuaranteeMinAge} سنة فأكثر){" "}
+                    <span className="text-rose-600">*</span>
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => emitUpdate({ travelValidity: "saudi_jordan_only" })}
-                    className={`p-3 rounded-xl border-2 text-right transition-all cursor-pointer ${
+                    className={`p-2.5 rounded-xl border-2 text-right transition-all cursor-pointer ${
                       review.travelValidity === "saudi_jordan_only"
                         ? "bg-slate-900 text-white border-slate-900 shadow-xs"
                         : "bg-white text-slate-900 border-amber-300 hover:bg-amber-100/60"
@@ -534,21 +487,12 @@ export default function PassportReviewSelector({
                         <CheckCircle2 className="w-4 h-4 shrink-0 text-amber-400" />
                       )}
                     </div>
-                    <div
-                      className={`text-[11px] mt-0.5 font-bold ${
-                        review.travelValidity === "saudi_jordan_only"
-                          ? "text-slate-300"
-                          : "text-slate-600"
-                      }`}
-                    >
-                      بدون دفع ضمان مالي (جواز مقيد للسعودية والأردن)
-                    </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => emitUpdate({ travelValidity: "all_countries_guarantee" })}
-                    className={`p-3 rounded-xl border-2 text-right transition-all cursor-pointer ${
+                    className={`p-2.5 rounded-xl border-2 text-right transition-all cursor-pointer ${
                       review.travelValidity === "all_countries_guarantee"
                         ? "bg-emerald-700 text-white border-emerald-700 shadow-xs"
                         : "bg-white text-slate-900 border-emerald-300 hover:bg-emerald-50"
@@ -556,40 +500,23 @@ export default function PassportReviewSelector({
                   >
                     <div className="text-xs sm:text-sm font-black flex items-center justify-between gap-2">
                       <span>
-                        دفع ضمان مالي {rules.guaranteeAmountEgp} ج.م — صالح لجميع الدول
+                        دفع غرامة المؤهل ({rules.guaranteeAmountEgp} ج.م) — جميع الدول
                       </span>
                       {review.travelValidity === "all_countries_guarantee" && (
                         <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-200" />
                       )}
                     </div>
-                    <div
-                      className={`text-[11px] mt-0.5 font-bold ${
-                        review.travelValidity === "all_countries_guarantee"
-                          ? "text-emerald-100"
-                          : "text-emerald-800"
-                      }`}
-                    >
-                      يُرفق إيصال الضمان المالي ({rules.guaranteeAmountEgp} ج.م) لفتح جميع الدول
-                    </div>
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border-2 border-emerald-400 bg-emerald-50/75 p-3 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs sm:text-sm font-black text-emerald-950 flex items-center gap-1.5">
-                    <Plane className="w-4 h-4 text-emerald-700 shrink-0" />
-                    <span>
-                      دفع ضمان مالي / غرامة {rules.guaranteeAmountEgp} ج.م — صالح لجميع الدول ✓
-                    </span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-md bg-white border border-emerald-300 text-emerald-900 text-[11px] font-black">
-                    السن أقل من {rules.seniorGuaranteeMinAge} سنة (إلزامي)
+              <div className="rounded-xl border border-emerald-400 bg-emerald-50/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-black text-emerald-950">
+                <span className="flex items-center gap-1.5">
+                  <Plane className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>
+                    تمت إضافة بند غرامة المؤهل ({rules.guaranteeAmountEgp} ج.م) للتكلفة تلقائياً — صالح لجميع الدول ✓
                   </span>
-                </div>
-                <p className="text-[11px] font-bold text-emerald-900 leading-relaxed">
-                  خيار «السعودية والأردن فقط» متاح فقط بداية من سن {rules.seniorGuaranteeMinAge} سنة فأكثر؛ وللسن الأقل لا يُخيَّر العميل ويلزم إرفاق أحد بدائل إثبات التعليم أعلاه أو دفع ضمان مالي {rules.guaranteeAmountEgp} ج.م.
-                </p>
+                </span>
               </div>
             ))}
         </div>
@@ -597,16 +524,16 @@ export default function PassportReviewSelector({
 
       {/* SECTION 3: Born Abroad (88) Proof — ALL AGES, Males & Females */}
       {evalRes.needsAbroadBirthProof && (
-        <div className="bg-amber-50 border-2 border-amber-400 rounded-xl p-3.5 space-y-2.5">
+        <div className="bg-amber-50 border-2 border-amber-400 rounded-xl p-3 space-y-2">
           <div className="text-xs sm:text-sm font-black text-amber-950 flex items-center gap-1.5">
             <Globe2 className="w-4 h-4 text-amber-700 shrink-0" />
             <span>
-              إثبات دولة الميلاد لمواليد الخارج (كود {rules.abroadGovCode} — لجميع الأعمار){" "}
+              إثبات دولة الميلاد لمواليد الخارج (كود {rules.abroadGovCode}){" "}
               <span className="text-rose-600">*</span>
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {ABROAD_BIRTH_PROOF_OPTIONS.map((opt) => {
               const active = review.abroadBirthProof === opt.value;
               return (
@@ -629,13 +556,13 @@ export default function PassportReviewSelector({
         </div>
       )}
 
-      {/* SECTION 4: Military Conscription Proof — MALES ONLY (19..84 or 2008..2014; younger has no military status) */}
-      {evalRes.isBelowMilitaryCohort && (
+      {/* SECTION 4: Military Conscription Proof — MALES ONLY */}
+      {!requireNationalId && evalRes.isBelowMilitaryCohort && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-xs font-extrabold text-emerald-900 flex flex-wrap items-center justify-between gap-2">
           <span className="flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
             <span>
-              الموقف من التجنيد: لا يوجد موقف تجنيد (العميل أصغر سناً من مواليد {maxYouthYear})
+              الموقف من التجنيد: لا يوجد موقف تجنيد (أصغر من مواليد {maxYouthYear})
             </span>
           </span>
           <span className="px-2 py-0.5 rounded-md bg-white border border-emerald-300 text-emerald-900">
@@ -645,14 +572,12 @@ export default function PassportReviewSelector({
       )}
 
       {evalRes.needsMilitaryCheck && (
-        <div className="bg-white border-2 border-sky-300 rounded-xl p-3.5 space-y-3">
+        <div className="bg-white border-2 border-sky-300 rounded-xl p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs sm:text-sm font-black text-sky-950 flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-sky-700 shrink-0" />
               <span>
-                إثبات الموقف من التجنيد (للذكور من {rules.militaryMinAge} إلى{" "}
-                {rules.militaryMaxAge} سنة أو مواليد جدول السفر){" "}
-                <span className="text-rose-600">*</span>
+                الموقف من التجنيد <span className="text-rose-600">*</span>
               </span>
             </div>
             {evalRes.isYouthMilitaryCohort && evalRes.matchedYouthRule && (
@@ -724,7 +649,7 @@ export default function PassportReviewSelector({
 
           {/* Sub-proof options when "في سن التجنيد" */}
           {review.militaryStatus === "in_conscription_age" && (
-            <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-3 space-y-2">
+            <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-2.5 space-y-2">
               <div className="text-xs font-black text-sky-950">
                 بموجب أي مستند (في سن التجنيد)؟ <span className="text-rose-600">*</span>
               </div>
@@ -753,7 +678,7 @@ export default function PassportReviewSelector({
 
           {/* Sub-proof options when "غير مطلوب للتجنيد" */}
           {review.militaryStatus === "not_required" && (
-            <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 space-y-2">
+            <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-2.5 space-y-2">
               <div className="text-xs font-black text-emerald-950">
                 بموجب أي مستند (غير مطلوب للتجنيد)؟ <span className="text-rose-600">*</span>
               </div>
@@ -789,40 +714,6 @@ export default function PassportReviewSelector({
               {evalRes.matchedYouthRule.birthYear})
             </div>
           )}
-        </div>
-      )}
-        </>
-      )}
-
-      {/* Compact Live Review Summary Strip */}
-      {!waitingForNationalId && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-[11px] font-bold">
-          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-            <div className="text-[10px] text-slate-500 font-bold">إثبات التعليم</div>
-            <div className="text-slate-950 font-black truncate" title={labels.educationLabel}>
-              {labels.educationLabel}
-            </div>
-          </div>
-          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-            <div className="text-[10px] text-slate-500 font-bold">صلاحية السفر</div>
-            <div className="text-slate-950 font-black truncate" title={labels.travelValidityLabel}>
-              {labels.travelValidityLabel}
-            </div>
-          </div>
-          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-            <div className="text-[10px] text-slate-500 font-bold">
-              مواليد الخارج ({rules.abroadGovCode})
-            </div>
-            <div className="text-slate-950 font-black truncate" title={labels.abroadBirthLabel}>
-              {labels.abroadBirthLabel}
-            </div>
-          </div>
-          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-            <div className="text-[10px] text-slate-500 font-bold">الموقف من التجنيد</div>
-            <div className="text-slate-950 font-black truncate" title={labels.militaryLabel}>
-              {labels.militaryLabel}
-            </div>
-          </div>
         </div>
       )}
 

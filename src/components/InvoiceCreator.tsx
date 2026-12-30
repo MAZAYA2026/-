@@ -675,6 +675,10 @@ export default function InvoiceCreator({
       });
     }
 
+    if (isPass) {
+      updated[cIdx] = syncQualificationFineOnCustomer(updated[cIdx]);
+    }
+
     setCustomers(updated);
 
     // Automatically collapse this service card once a valid service is selected so it doesn't occupy vertical space
@@ -800,10 +804,117 @@ export default function InvoiceCreator({
     setCustomers(updated);
   };
 
+  const resolveQualificationFine = (): { name: string; amount: number } => {
+    const qualNorm = normalizeArabic("مؤهل");
+    const guaranteeNorm = normalizeArabic("ضمان");
+    const matchedQual =
+      governmentFines.find((f) => normalizeArabic(f.name || "").includes(qualNorm)) ||
+      governmentFines.find((f) => normalizeArabic(f.name || "").includes(guaranteeNorm));
+    if (matchedQual) {
+      return {
+        name: matchedQual.name,
+        amount: Number(matchedQual.amount) || passportRules.guaranteeAmountEgp,
+      };
+    }
+    return {
+      name: "عدم وجود مؤهل",
+      amount: passportRules.guaranteeAmountEgp,
+    };
+  };
+
+  const isQualificationFineName = (fineName: string, resolvedName: string): boolean => {
+    const trimmed = (fineName || "").trim();
+    if (!trimmed) return false;
+    if (trimmed === resolvedName.trim()) return true;
+    const norm = normalizeArabic(trimmed);
+    return (
+      norm.includes(normalizeArabic("مؤهل")) ||
+      norm.includes(normalizeArabic("ضمان"))
+    );
+  };
+
+  const syncQualificationFineOnCustomer = (cust: CustomerInput): CustomerInput => {
+    const evalRes = evaluatePassportRequirements(cust, passportRules);
+    const review = cust.passportReview || {};
+    const shouldApply = Boolean(
+      evalRes.needsEducationCheck &&
+        review.educationProof === "no_qualification" &&
+        review.travelValidity === "all_countries_guarantee"
+    );
+
+    const qualFine = resolveQualificationFine();
+    const passportServiceIndices: number[] = [];
+    cust.services.forEach((srv, idx) => {
+      const matched = services.find((s) => s.id === srv.serviceId || s.name === srv.serviceId);
+      if (matched?.name?.trim().startsWith("#")) {
+        passportServiceIndices.push(idx);
+      }
+    });
+
+    if (passportServiceIndices.length === 0) return cust;
+
+    const getNormalizedFines = (srv: CustomerInput["services"][number]) => {
+      if (Array.isArray(srv.fines)) return [...srv.fines];
+      if (srv.fineName || (srv.fineAmount && srv.fineAmount > 0)) {
+        return [{ name: srv.fineName || "غرامة حكومية", amount: srv.fineAmount || 0 }];
+      }
+      return [];
+    };
+
+    const alreadyHasQualFine = passportServiceIndices.some((idx) =>
+      getNormalizedFines(cust.services[idx]).some((f) =>
+        isQualificationFineName(f.name, qualFine.name)
+      )
+    );
+
+    if (shouldApply && alreadyHasQualFine) return cust;
+    if (!shouldApply && !alreadyHasQualFine) return cust;
+
+    const nextServices = cust.services.map((srv, idx) => {
+      if (!passportServiceIndices.includes(idx)) return srv;
+      const matched = services.find((s) => s.id === srv.serviceId || s.name === srv.serviceId);
+      const currentFines = getNormalizedFines(srv);
+      let nextFines = currentFines;
+
+      if (shouldApply) {
+        if (idx === passportServiceIndices[0]) {
+          nextFines = [...currentFines, { name: qualFine.name, amount: qualFine.amount }];
+        } else {
+          return srv;
+        }
+      } else {
+        const filtered = currentFines.filter(
+          (f) => !isQualificationFineName(f.name, qualFine.name)
+        );
+        if (filtered.length === currentFines.length) return srv;
+        nextFines = filtered;
+      }
+
+      const nextFineAmount = nextFines.reduce((sum, f) => sum + (f.amount || 0), 0);
+      const nextFineName = nextFines.map((f) => f.name).join(" + ");
+      const nextPrice = matched
+        ? (matched.govPrice + nextFineAmount + matched.officeFee) * srv.quantity
+        : srv.price;
+
+      return {
+        ...srv,
+        fines: nextFines,
+        fineAmount: nextFineAmount,
+        fineName: nextFineName,
+        price: nextPrice,
+      };
+    });
+
+    return {
+      ...cust,
+      services: nextServices,
+    };
+  };
+
   const handleNationalIdChange = (cIdx: number, val: string) => {
     const updated = [...customers];
     const numeric = normalizeDigits(val).replace(/\D/g, "").substring(0, 14); // numeric and 14 chars max
-    updated[cIdx].nationalId = numeric;
+    updated[cIdx] = { ...updated[cIdx], nationalId: numeric };
     
     // Automatically extract birth date internally (birthDate input remains hidden)
     if (numeric.length >= 7) {
@@ -824,6 +935,7 @@ export default function InvoiceCreator({
     ) {
       updated[cIdx].profession = "";
     }
+    updated[cIdx] = syncQualificationFineOnCustomer(updated[cIdx]);
     setCustomers(updated);
 
     const parsed = parseEgyptianNationalId(numeric, passportRules.abroadGovCode);
@@ -855,7 +967,7 @@ export default function InvoiceCreator({
       if (suggestedProfession !== undefined) {
         nextCust.profession = suggestedProfession;
       }
-      updated[cIdx] = nextCust;
+      updated[cIdx] = syncQualificationFineOnCustomer(nextCust);
       return updated;
     });
     setErrors((prev) => {
