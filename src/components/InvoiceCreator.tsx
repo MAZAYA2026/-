@@ -9,12 +9,23 @@ import { Plus, Trash2, FileText, UserPlus, Sparkles, Printer, Send, Check, Alert
 import ThermalReceipt from "./ThermalReceipt";
 import DocumentScannerModal, { DocumentScanMeta } from "./DocumentScannerModal";
 import { getCustomerTheme, getArabicOrdinalLabel, getServiceItemTheme } from "../lib/customerVisualThemes";
+import PassportReviewSelector from "./PassportReviewSelector";
+import {
+  evaluatePassportRequirements,
+  getAutoProfessionForAge,
+  parseEgyptianNationalId,
+  resolvePassportReviewRules,
+  syncPassportReviewForDemographics,
+  validatePassportCustomerReview,
+} from "../lib/passportReviewRules";
+import { normalizeDigits } from "../lib/fastCustomerParser";
 
 interface InvoiceCreatorProps {
   services: Service[];
   settings: AppSettings;
   activeEmployee: Employee;
   onInvoiceCreated: (invoice: Invoice) => void;
+  onInvoiceUpdated?: (invoice: Invoice) => void;
   dictionary?: DictionaryItem[];
   onDictionaryUpdated?: (newDict: DictionaryItem[]) => void;
   governmentFines?: GovernmentFine[];
@@ -29,6 +40,7 @@ export default function InvoiceCreator({
   settings, 
   activeEmployee, 
   onInvoiceCreated, 
+  onInvoiceUpdated,
   dictionary = [], 
   onDictionaryUpdated,
   governmentFines = [],
@@ -40,12 +52,15 @@ export default function InvoiceCreator({
   const applicantCapacityOptions = (settings.applicantCapacities && settings.applicantCapacities.length > 0)
     ? settings.applicantCapacities
     : DEFAULT_APPLICANT_CAPACITIES;
+  const passportRules = useMemo(() => resolvePassportReviewRules(settings), [settings]);
 
   // Master form state: list of customers on this invoice
   const [customers, setCustomers] = useState<CustomerInput[]>([createEmptyCustomer()]);
   const [collapsedCustomers, setCollapsedCustomers] = useState<Record<number, boolean>>({});
   const [collapsedServices, setCollapsedServices] = useState<Record<string, boolean>>({});
   const [expandedServiceDetails, setExpandedServiceDetails] = useState<Record<string, boolean>>({});
+  const [deferredAmountInput, setDeferredAmountInput] = useState<string>("");
+  const [deferredNotesInput, setDeferredNotesInput] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<{ [key: string]: string }>({});
 
@@ -98,7 +113,7 @@ export default function InvoiceCreator({
       } catch {}
     }
 
-    return {
+    const draftCust: CustomerInput = {
       arabicName: p.arabicName,
       englishName: en,
       englishNameOption: "",
@@ -107,6 +122,7 @@ export default function InvoiceCreator({
       profession: p.profession || "",
       phone: p.phone || "",
       applicantCapacity: p.applicantCapacity || "",
+      passportReview: {},
       services: [
         {
           serviceId: defaultServiceId,
@@ -116,6 +132,19 @@ export default function InvoiceCreator({
         },
       ],
     };
+
+    const syncedReview = syncPassportReviewForDemographics(draftCust, passportRules);
+    draftCust.passportReview = syncedReview;
+    const evalRes = evaluatePassportRequirements(draftCust, passportRules);
+    if (evalRes.autoProfession) {
+      draftCust.profession = evalRes.autoProfession;
+    } else if (evalRes.demographics.age !== null && evalRes.demographics.age > passportRules.studentMaxAge) {
+      if (draftCust.profession === "طفل" || draftCust.profession === "طالب") {
+        draftCust.profession = "";
+      }
+    }
+
+    return draftCust;
   };
 
   // Group available potential customers by familyGroupId (keeping members consecutive in exact entered order)
@@ -281,6 +310,19 @@ export default function InvoiceCreator({
         }
         if (cust.applicantCapacity?.trim()) current.applicantCapacity = cust.applicantCapacity.trim();
 
+        current.passportReview = syncPassportReviewForDemographics(current, passportRules);
+        const evalRes = evaluatePassportRequirements(current, passportRules);
+        if (evalRes.autoProfession) {
+          current.profession = evalRes.autoProfession;
+        } else if (
+          evalRes.demographics.age !== null &&
+          evalRes.demographics.age > passportRules.studentMaxAge &&
+          !cust.profession?.trim() &&
+          (current.profession === "طفل" || current.profession === "طالب")
+        ) {
+          current.profession = "";
+        }
+
         next[targetIdx] = current;
         return next;
       });
@@ -318,6 +360,7 @@ export default function InvoiceCreator({
         profession: (cust.profession || "").trim().slice(0, 32),
         phone: (cust.phone || "").replace(/\D/g, ""),
         applicantCapacity: (cust.applicantCapacity || "").trim(),
+        passportReview: {},
         services: [
           {
             serviceId: "",
@@ -327,6 +370,11 @@ export default function InvoiceCreator({
           },
         ],
       };
+      newCustomerInput.passportReview = syncPassportReviewForDemographics(newCustomerInput, passportRules);
+      const newEval = evaluatePassportRequirements(newCustomerInput, passportRules);
+      if (newEval.autoProfession) {
+        newCustomerInput.profession = newEval.autoProfession;
+      }
 
       setCustomers((prev) => [
         ...prev,
@@ -373,6 +421,7 @@ export default function InvoiceCreator({
       phone: "",
       profession: "",
       applicantCapacity: "",
+      passportReview: {},
       services: [
         {
           serviceId: "",
@@ -753,16 +802,70 @@ export default function InvoiceCreator({
 
   const handleNationalIdChange = (cIdx: number, val: string) => {
     const updated = [...customers];
-    const numeric = val.replace(/\D/g, "").substring(0, 14); // numeric and 14 chars max
+    const numeric = normalizeDigits(val).replace(/\D/g, "").substring(0, 14); // numeric and 14 chars max
     updated[cIdx].nationalId = numeric;
     
-    // Automatically extract birth date
+    // Automatically extract birth date internally (birthDate input remains hidden)
     if (numeric.length >= 7) {
       updated[cIdx].birthDate = calculateBirthDateFromNationalId(numeric);
     } else {
       updated[cIdx].birthDate = "";
     }
+
+    updated[cIdx].passportReview = syncPassportReviewForDemographics(updated[cIdx], passportRules);
+    const evalRes = evaluatePassportRequirements(updated[cIdx], passportRules);
+    const autoProf = getAutoProfessionForAge(evalRes.demographics.age, passportRules);
+    if (autoProf) {
+      updated[cIdx].profession = autoProf;
+    } else if (
+      evalRes.demographics.age !== null &&
+      evalRes.demographics.age > passportRules.studentMaxAge &&
+      (updated[cIdx].profession === "طفل" || updated[cIdx].profession === "طالب")
+    ) {
+      updated[cIdx].profession = "";
+    }
     setCustomers(updated);
+
+    const parsed = parseEgyptianNationalId(numeric, passportRules.abroadGovCode);
+    if (parsed.valid) {
+      setErrors((prev) => {
+        if (!prev[`c-${cIdx}-nationalId`] && !prev[`c-${cIdx}-passportReview`]) return prev;
+        const next = { ...prev };
+        delete next[`c-${cIdx}-nationalId`];
+        if (autoProf) {
+          delete next[`c-${cIdx}-profession`];
+        }
+        return next;
+      });
+    }
+  };
+
+  const handlePassportReviewChange = (
+    cIdx: number,
+    nextReview: CustomerInput["passportReview"],
+    suggestedProfession?: string
+  ) => {
+    setCustomers((prev) => {
+      const updated = [...prev];
+      if (!updated[cIdx]) return prev;
+      const nextCust: CustomerInput = {
+        ...updated[cIdx],
+        passportReview: nextReview,
+      };
+      if (suggestedProfession !== undefined) {
+        nextCust.profession = suggestedProfession;
+      }
+      updated[cIdx] = nextCust;
+      return updated;
+    });
+    setErrors((prev) => {
+      const next = { ...prev };
+      delete next[`c-${cIdx}-passportReview`];
+      if (suggestedProfession) {
+        delete next[`c-${cIdx}-profession`];
+      }
+      return next;
+    });
   };
 
   const handlePhoneChange = (cIdx: number, val: string) => {
@@ -882,6 +985,34 @@ export default function InvoiceCreator({
     setScanFeedbackByCustomer({});
   };
 
+  // Accordion behavior: opening a service automatically collapses every other selected service for the same customer
+  const toggleServiceCollapse = (cIdx: number, sIdx: number) => {
+    const serviceKey = `${cIdx}-${sIdx}`;
+    setCollapsedServices((prev) => {
+      const isCurrentlyCollapsed = Boolean(prev[serviceKey]);
+      const next = { ...prev };
+      if (isCurrentlyCollapsed) {
+        const cust = customers[cIdx];
+        if (cust) {
+          cust.services.forEach((otherSrv, otherIdx) => {
+            if (otherIdx !== sIdx) {
+              const hasObj = services.some(
+                (s) => s.id === otherSrv.serviceId || s.name === otherSrv.serviceId
+              );
+              if (hasObj) {
+                next[`${cIdx}-${otherIdx}`] = true;
+              }
+            }
+          });
+        }
+        next[serviceKey] = false;
+      } else {
+        next[serviceKey] = true;
+      }
+      return next;
+    });
+  };
+
   const addServiceToCustomer = (cIdx: number) => {
     const updated = [...customers];
     const newSIdx = updated[cIdx].services.length;
@@ -892,10 +1023,22 @@ export default function InvoiceCreator({
       deliveryDate: ""
     });
     setCustomers(updated);
-    setCollapsedServices((prev) => ({
-      ...prev,
-      [`${cIdx}-${newSIdx}`]: false,
-    }));
+    setCollapsedServices((prev) => {
+      const next = { ...prev };
+      // Collapse all previously selected services for this customer so only the new service stays open
+      updated[cIdx].services.forEach((otherSrv, otherIdx) => {
+        if (otherIdx !== newSIdx) {
+          const hasObj = services.some(
+            (s) => s.id === otherSrv.serviceId || s.name === otherSrv.serviceId
+          );
+          if (hasObj) {
+            next[`${cIdx}-${otherIdx}`] = true;
+          }
+        }
+      });
+      next[`${cIdx}-${newSIdx}`] = false;
+      return next;
+    });
     setTimeout(() => {
       const selectEl = document.getElementById(`customer-service-select-${cIdx}-${newSIdx}`) as HTMLSelectElement | null;
       selectEl?.focus();
@@ -972,8 +1115,18 @@ export default function InvoiceCreator({
             "إلزامي: اختر حالة الترجمة (نفس الجواز السابق، أم الترجمة مختلفة عن الجواز السابق، أم من واقع تفويض العميل).";
           isValid = false;
         }
-        if (cust.nationalId.trim() && cust.nationalId.trim().length !== 14) {
+        const cleanNid = normalizeDigits(cust.nationalId || "").replace(/\D/g, "");
+        const parsedNid = parseEgyptianNationalId(cleanNid, passportRules.abroadGovCode);
+        if (!cleanNid) {
+          newErrors[`c-${cIdx}-nationalId`] =
+            "الرقم القومي (14 رقماً) إلزامي لخدمات الجوازات لعرض مراجعة المستندات حسب السن والنوع.";
+          isValid = false;
+        } else if (cleanNid.length !== 14) {
           newErrors[`c-${cIdx}-nationalId`] = "الرقم القومي يجب أن يتكون من 14 رقماً بالكامل.";
+          isValid = false;
+        } else if (!parsedNid.valid) {
+          newErrors[`c-${cIdx}-nationalId`] =
+            "الرقم القومي غير صحيح (تحقق من رقم القرن 2 أو 3 وتاريخ الميلاد الصحيح).";
           isValid = false;
         }
         if (!cust.profession.trim()) {
@@ -983,6 +1136,13 @@ export default function InvoiceCreator({
         if (!cust.applicantCapacity || !cust.applicantCapacity.trim()) {
           newErrors[`c-${cIdx}-applicantCapacity`] = "يرجى تحديد صفة مقدم الطلب (بنفسه، الأب، الأم، الزوج...).";
           isValid = false;
+        }
+        if (parsedNid.valid) {
+          const reviewErrs = validatePassportCustomerReview(cust, passportRules);
+          if (reviewErrs.length > 0) {
+            newErrors[`c-${cIdx}-passportReview`] = reviewErrs.join(" | ");
+            isValid = false;
+          }
         }
       }
 
@@ -1014,11 +1174,18 @@ export default function InvoiceCreator({
           return next;
         });
         const firstErrIdx = Math.min(...Array.from(errorCustomerIndices));
+        const firstErrKey = Object.keys(newErrors)[0];
         setTimeout(() => {
-          document.getElementById(`invoice-customer-card-${firstErrIdx}`)?.scrollIntoView({
-            behavior: "smooth",
-            block: "nearest",
-          });
+          const targetInput = firstErrKey ? document.getElementsByName(firstErrKey)?.[0] : null;
+          if (targetInput) {
+            targetInput.scrollIntoView({ behavior: "smooth", block: "center" });
+            targetInput.focus();
+          } else {
+            document.getElementById(`invoice-customer-card-${firstErrIdx}`)?.scrollIntoView({
+              behavior: "smooth",
+              block: "nearest",
+            });
+          }
         }, 60);
       }
     }
@@ -1114,6 +1281,7 @@ export default function InvoiceCreator({
           phone: cust.phone.trim() || primaryInvoicePhone,
           profession: isPass ? cust.profession.trim() : "",
           applicantCapacity: isPass ? (cust.applicantCapacity?.trim() || "") : "",
+          passportReview: isPass ? cust.passportReview : undefined,
           services: formattedServices
         };
       });
@@ -1123,6 +1291,9 @@ export default function InvoiceCreator({
         .replace(/\s*\([^)]*\)$/i, "")
         .trim();
 
+      const parsedDeferred = Math.max(0, Number(deferredAmountInput) || 0);
+      const validDeferred = Math.min(totalAmount, Number(parsedDeferred.toFixed(2)));
+
       const invoiceData: Partial<Invoice> = {
         status: InvoiceStatus.NEW,
         employeeName: activeEmployee.name,
@@ -1130,7 +1301,18 @@ export default function InvoiceCreator({
         totalGov,
         totalOffice,
         totalAmount,
-        date: cleanDate
+        date: cleanDate,
+        ...(validDeferred > 0
+          ? {
+              deferredAmount: validDeferred,
+              deferredPaidAmount: 0,
+              deferredRemaining: validDeferred,
+              deferredNotes: deferredNotesInput.trim(),
+              deferredRecordedBy: activeEmployee.name,
+              deferredRecordedAt: cleanDate,
+              deferredPayments: [],
+            }
+          : {}),
       };
 
       const created = await createInvoiceOnServer(invoiceData);
@@ -1148,6 +1330,8 @@ export default function InvoiceCreator({
       setCollapsedCustomers({});
       setCollapsedServices({});
       setExpandedServiceDetails({});
+      setDeferredAmountInput("");
+      setDeferredNotesInput("");
       setScanFeedbackByCustomer({});
       setErrors({});
     } catch (err) {
@@ -1734,14 +1918,11 @@ export default function InvoiceCreator({
 
                           return (
                             <div key={sIdx} className={`rounded-2xl overflow-hidden transition-all ${sTheme.wrapper}`}>
-                              {/* Service Sub-Header (Clickable to expand/collapse once a service is selected) */}
+                              {/* Service Sub-Header (Clickable to expand/collapse once a service is selected; opening collapses other services) */}
                               <div
                                 onClick={() => {
                                   if (!selectedServiceObj) return;
-                                  setCollapsedServices((prev) => ({
-                                    ...prev,
-                                    [serviceKey]: !prev[serviceKey],
-                                  }));
+                                  toggleServiceCollapse(cIdx, sIdx);
                                 }}
                                 className={`px-4 ${
                                   isServiceCollapsed ? "py-2.5" : "py-2.5"
@@ -1791,13 +1972,10 @@ export default function InvoiceCreator({
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        setCollapsedServices((prev) => ({
-                                          ...prev,
-                                          [serviceKey]: !prev[serviceKey],
-                                        }));
+                                        toggleServiceCollapse(cIdx, sIdx);
                                       }}
                                       className="px-2.5 py-1 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors"
-                                      title={isServiceCollapsed ? "فتح الخدمة لتعديل البيانات أو إضافة غرامة" : "طي الخدمة لتوفير المساحة"}
+                                      title={isServiceCollapsed ? "فتح الخدمة لتعديل البيانات أو إضافة غرامة (وسيتم طي الخدمات الأخرى تلقائياً)" : "طي الخدمة لتوفير المساحة"}
                                     >
                                       <span>{isServiceCollapsed ? "تعديل" : "طي"}</span>
                                       {isServiceCollapsed ? (
@@ -1824,6 +2002,103 @@ export default function InvoiceCreator({
                                   )}
                                 </div>
                               </div>
+
+                              {/* Direct Compact Fines Bar while Passport Service (# / ##) is Collapsed */}
+                              {isServiceCollapsed && selectedServiceObj?.name.trim().startsWith("#") && (() => {
+                                const currentFines: { name: string; amount: number }[] = Array.isArray(srv.fines) && srv.fines.length > 0
+                                  ? srv.fines
+                                  : (srv.fineName || (srv.fineAmount && srv.fineAmount > 0))
+                                    ? [{ name: srv.fineName || "غرامة حكومية", amount: srv.fineAmount || 0 }]
+                                    : [];
+
+                                return (
+                                  <div className="px-3.5 py-2 bg-amber-50/60 border-t border-amber-200/80 space-y-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-xs font-black text-amber-950 whitespace-nowrap shrink-0">
+                                        الغرامات الحكومية:
+                                      </span>
+                                      <select
+                                        value=""
+                                        onChange={(e) => {
+                                          if (e.target.value) {
+                                            handleAddFineToService(cIdx, sIdx, e.target.value);
+                                            e.target.value = "";
+                                          }
+                                        }}
+                                        className="flex-1 min-w-[210px] bg-white border border-amber-300 rounded-lg px-3 py-1.5 text-xs sm:text-sm text-amber-950 font-extrabold cursor-pointer hover:bg-amber-50/40 focus:outline-hidden focus:ring-2 focus:ring-amber-300 transition-colors"
+                                      >
+                                        <option value="">
+                                          {currentFines.length === 0
+                                            ? "+ اختيار غرامة حكومية مباشرة (بدون فتح الطي)..."
+                                            : "+ إضافة غرامة أخرى..."}
+                                        </option>
+                                        {governmentFines.map((f) => (
+                                          <option key={f.id} value={f.name}>
+                                            {f.name} (+{f.amount} ج.م)
+                                          </option>
+                                        ))}
+                                        <option value="__custom__">غرامة أخرى بمبلغ مخصص...</option>
+                                      </select>
+
+                                      {currentFines.length > 0 && (
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          <span className="px-2 py-1 rounded-md bg-amber-100 border border-amber-300 text-amber-950 text-xs font-mono font-black tabular-nums whitespace-nowrap">
+                                            إجمالي الغرامات: +{(srv.fineAmount || 0) * srv.quantity} ج.م
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveAllFines(cIdx, sIdx)}
+                                            className="px-2 py-1 rounded-md bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-extrabold cursor-pointer whitespace-nowrap transition-colors"
+                                          >
+                                            إلغاء الكل ✕
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {currentFines.length > 0 && (
+                                      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                                        {currentFines.map((fine, fIdx) => (
+                                          <div
+                                            key={fIdx}
+                                            className="flex items-center gap-1.5 bg-white border border-amber-300 rounded-lg px-2 py-1"
+                                          >
+                                            <input
+                                              type="text"
+                                              value={fine.name}
+                                              onChange={(e) =>
+                                                handleUpdateFineInService(cIdx, sIdx, fIdx, { name: e.target.value })
+                                              }
+                                              placeholder="مسمى الغرامة..."
+                                              className="flex-1 min-w-0 bg-amber-50/30 border border-amber-200 rounded px-2 py-1 text-xs text-amber-950 font-bold focus:outline-hidden focus:ring-1 focus:ring-amber-500"
+                                            />
+                                            <input
+                                              type="number"
+                                              min="0"
+                                              value={fine.amount}
+                                              onChange={(e) =>
+                                                handleUpdateFineInService(cIdx, sIdx, fIdx, {
+                                                  amount: parseFloat(e.target.value) || 0,
+                                                })
+                                              }
+                                              className="w-20 shrink-0 bg-amber-50/30 border border-amber-200 rounded px-2 py-1 text-xs font-mono font-black text-left tabular-nums text-amber-950 focus:outline-hidden focus:ring-1 focus:ring-amber-500"
+                                            />
+                                            <span className="text-[11px] font-bold text-amber-900 shrink-0">ج.م</span>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleRemoveFineFromService(cIdx, sIdx, fIdx)}
+                                              className="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded cursor-pointer shrink-0"
+                                              title="حذف الغرامة"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
 
                               {/* Full-Width Single-Row Service Selector + Qty + Total (Hidden when collapsed) */}
                               {!isServiceCollapsed && (
@@ -2259,25 +2534,16 @@ export default function InvoiceCreator({
                         /* Passport Services (# / ##): Strict Vertical 3-Row Flow */
                         <div className="space-y-5 animate-fade-in">
 
-                          {/* ROW 1: Arabic Name (National ID is completed in Passport Translation & Completion screen) */}
+                          {/* ROW 1: Arabic Name + Mandatory 14-digit National ID (Birth Date stays hidden) */}
                           <div className="rounded-2xl border-2 border-indigo-200/90 bg-indigo-50/35 p-4 sm:p-5 space-y-4">
-                            <div className="grid grid-cols-1 gap-4">
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
                               {/* 1. Arabic Name */}
-                              <div className="space-y-1.5">
+                              <div className="md:col-span-7 space-y-1.5">
                                 <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-sm sm:text-base font-extrabold text-black flex items-center justify-between gap-2">
                                   <span className="flex items-center gap-1">
                                     <span>الاسم العربي</span>
                                     <span className="text-rose-500 font-mono">*</span>
                                   </span>
-                                  {customer.nationalId.trim().length === 14 ? (
-                                    <span className="text-xs font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
-                                      الرقم القومي مسجل: {customer.nationalId}
-                                    </span>
-                                  ) : (
-                                    <span className="text-xs font-bold text-indigo-700 bg-white/80 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
-                                      يُستكمل الرقم القومي لاحقاً من شاشة ترجمة الجوازات
-                                    </span>
-                                  )}
                                 </label>
                                 <input
                                   id={`customer-arabic-name-${cIdx}`}
@@ -2294,6 +2560,49 @@ export default function InvoiceCreator({
                                   }`}
                                   required
                                 />
+                                {(() => {
+                                  const trimmedAr = customer.arabicName.trim();
+                                  if (trimmedAr.length < 2) return null;
+                                  const dictBreakdown = breakdownArabicName(trimmedAr, dictionary);
+                                  const matchedTokens = dictBreakdown.tokens.filter((t) => t.found && t.variants.length > 0);
+                                  if (matchedTokens.length === 0) return null;
+                                  return (
+                                    <div className="bg-white border border-blue-200 rounded-xl px-3.5 py-2.5 space-y-2 shadow-2xs">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-extrabold text-blue-900 flex items-center gap-1.5">
+                                          <BookOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                          <span>مقترح الاسم الإنجليزي من القاموس (للاستدلال أمام العميل):</span>
+                                        </span>
+                                        {dictBreakdown.assembledEnglish && (
+                                          <span dir="ltr" className="font-mono font-black text-sm text-slate-950 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-lg tracking-wide">
+                                            {dictBreakdown.assembledEnglish}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {dictBreakdown.tokens.map((tok, tIdx) => (
+                                          <div
+                                            key={`${tok.word}-${tIdx}`}
+                                            className={`inline-flex flex-wrap items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold ${
+                                              tok.found
+                                                ? "bg-emerald-50/70 border-emerald-200 text-emerald-950"
+                                                : "bg-slate-50 border-slate-200 text-slate-500"
+                                            }`}
+                                          >
+                                            <span>{tok.word}:</span>
+                                            {tok.found ? (
+                                              <span dir="ltr" className="font-mono font-black text-emerald-900">
+                                                {tok.variants.join(" / ")}
+                                              </span>
+                                            ) : (
+                                              <span className="text-[10px]">غير مسجل</span>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
                                 {/[a-zA-Z]/.test(customer.arabicName) && (
                                   <div className="bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 animate-pulse">
                                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
@@ -2307,7 +2616,109 @@ export default function InvoiceCreator({
                                   </p>
                                 )}
                               </div>
+
+                              {/* 2. Mandatory 14-digit National ID for Passport Services */}
+                              {(() => {
+                                const parsedNid = parseEgyptianNationalId(
+                                  customer.nationalId,
+                                  passportRules.abroadGovCode
+                                );
+                                const nidLen = customer.nationalId.length;
+                                const isInvalidCompleteNid = nidLen === 14 && !parsedNid.valid;
+                                return (
+                                  <div className="md:col-span-5 space-y-1.5">
+                                    <label
+                                      htmlFor={`customer-national-id-${cIdx}`}
+                                      className="text-sm sm:text-base font-extrabold text-black flex items-center justify-between gap-2"
+                                    >
+                                      <span className="flex items-center gap-1">
+                                        <span>الرقم القومي</span>
+                                        <span className="text-rose-500 font-mono">*</span>
+                                      </span>
+                                      <span
+                                        className={`text-xs sm:text-sm font-mono tabular-nums font-black ${
+                                          parsedNid.valid
+                                            ? "text-emerald-700"
+                                            : isInvalidCompleteNid
+                                              ? "text-rose-600"
+                                              : "text-amber-700"
+                                        }`}
+                                      >
+                                        {nidLen}/14
+                                      </span>
+                                    </label>
+                                    <input
+                                      id={`customer-national-id-${cIdx}`}
+                                      name={`c-${cIdx}-nationalId`}
+                                      type="text"
+                                      inputMode="numeric"
+                                      dir="ltr"
+                                      maxLength={14}
+                                      value={customer.nationalId}
+                                      onChange={(e) => handleNationalIdChange(cIdx, e.target.value)}
+                                      placeholder="اكتب الـ 14 رقماً..."
+                                      className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-mono font-black tracking-wider text-black text-center placeholder:text-slate-400 placeholder:font-cairo placeholder:tracking-normal focus:outline-hidden focus:ring-2 transition-all ${
+                                        errors[`c-${cIdx}-nationalId`] || isInvalidCompleteNid
+                                          ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                          : parsedNid.valid
+                                            ? "border-emerald-400 focus:border-emerald-500 focus:ring-emerald-100 bg-emerald-50/20"
+                                            : "border-amber-400 focus:border-indigo-500 focus:ring-indigo-100 bg-amber-50/30"
+                                      }`}
+                                      required
+                                    />
+                                    {parsedNid.valid && (
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-black">
+                                        <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                          {parsedNid.gender === "male" ? "ذكر" : "أنثى"}
+                                        </span>
+                                        {parsedNid.age !== null && (
+                                          <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white">
+                                            {parsedNid.age === 0 ? "أقل من سنة" : `${parsedNid.age} سنة`}
+                                          </span>
+                                        )}
+                                        {parsedNid.birthYear !== null && (
+                                          <span className="px-2 py-0.5 rounded-md bg-white border border-slate-300 text-slate-800 font-mono">
+                                            مواليد {parsedNid.birthYear}
+                                          </span>
+                                        )}
+                                        {parsedNid.isBornAbroad && (
+                                          <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 border border-amber-400">
+                                            مواليد الخارج ({parsedNid.govCode})
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                    {isInvalidCompleteNid && !errors[`c-${cIdx}-nationalId`] && (
+                                      <p className="text-xs text-rose-600 flex items-center gap-1 font-bold">
+                                        <AlertCircle className="w-4 h-4 shrink-0" />
+                                        <span>الرقم القومي غير صحيح (تأكد من القرن 2 أو 3 وتاريخ الميلاد).</span>
+                                      </p>
+                                    )}
+                                    {errors[`c-${cIdx}-nationalId`] && (
+                                      <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
+                                        <AlertCircle className="w-4 h-4 shrink-0" />
+                                        <span>{errors[`c-${cIdx}-nationalId`]}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
+
+                            {/* MANDATORY PASSPORT DOCUMENT REVIEW CHECKLIST (Auto-triggered from National ID: Age/Gender/Education/Travel/Abroad88/Military + Auto-Profession) */}
+                            <PassportReviewSelector
+                              customer={customer}
+                              rules={passportRules}
+                              requireNationalId
+                              errors={
+                                errors[`c-${cIdx}-passportReview`]
+                                  ? errors[`c-${cIdx}-passportReview`].split(" | ").filter(Boolean)
+                                  : []
+                              }
+                              onChange={(nextReview, suggestedProf) =>
+                                handlePassportReviewChange(cIdx, nextReview, suggestedProf)
+                              }
+                            />
 
                             {/* ROW 2: 3 Fields Side-by-Side (Profession + Phone + Applicant Capacity) */}
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-indigo-200/70">
@@ -2568,7 +2979,7 @@ export default function InvoiceCreator({
                                   {(customer.englishNameOption === "different_from_previous" ||
                                     customer.englishNameOption === "client_authorization") && (
                                     <span className="text-xs bg-white/90 px-2.5 py-1 rounded-lg border border-current/20">
-                                      سيظهر في قسم (ترجمة أسماء الجوازات) لكتابة الاسم الإنجليزي لاحقاً
+                                      سيظهر في قسم (بيانات الجوازات A5) لكتابة الاسم الإنجليزي واستكمال البيانات لاحقاً
                                     </span>
                                   )}
                                 </div>
@@ -2594,6 +3005,57 @@ export default function InvoiceCreator({
               </React.Fragment>
             );
           })}
+        </div>
+
+        {/* Optional Deferred Balance Strip */}
+        <div className="bg-white border-2 border-slate-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="text-xs sm:text-sm font-extrabold text-slate-800 whitespace-nowrap flex items-center gap-1.5">
+              <span>متبقي مبلغ آجل على العميل (اختياري):</span>
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={0}
+                max={Math.max(0, liveTotals.grand)}
+                step="any"
+                value={deferredAmountInput}
+                onChange={(e) => setDeferredAmountInput(e.target.value)}
+                placeholder="0"
+                className={`w-28 rounded-xl border-2 px-3 py-1.5 text-sm font-mono font-black text-center focus:outline-hidden ${
+                  (Number(deferredAmountInput) || 0) > 0
+                    ? "bg-rose-50 border-rose-400 text-rose-900"
+                    : "bg-slate-50 border-slate-300 text-slate-900"
+                }`}
+              />
+              <span className="text-xs font-bold text-slate-500">ج.م</span>
+            </div>
+            {(Number(deferredAmountInput) || 0) > 0 && (
+              <input
+                type="text"
+                value={deferredNotesInput}
+                onChange={(e) => setDeferredNotesInput(e.target.value)}
+                placeholder="ملاحظة الآجل (مثال: سيسدد عند الاستلام)"
+                className="w-60 sm:w-72 bg-rose-50/50 border border-rose-300 rounded-xl px-3 py-1.5 text-xs font-bold text-rose-950 placeholder:text-rose-400 focus:outline-hidden focus:border-rose-500"
+              />
+            )}
+          </div>
+          {(Number(deferredAmountInput) || 0) > 0 && (
+            <div className="flex flex-wrap items-center gap-3 text-xs font-black">
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">
+                المدفوع الآن:{" "}
+                <span className="font-mono">
+                  {Math.max(0, liveTotals.grand - Math.min(liveTotals.grand, Number(deferredAmountInput) || 0)).toFixed(2)} ج.م
+                </span>
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-rose-900">
+                المتبقي آجل:{" "}
+                <span className="font-mono">
+                  {Math.min(liveTotals.grand, Math.max(0, Number(deferredAmountInput) || 0)).toFixed(2)} ج.م
+                </span>
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Spacious Totals & Primary Action Bar */}
@@ -2932,6 +3394,12 @@ export default function InvoiceCreator({
           invoice={printInvoice}
           settings={settings}
           services={services}
+          activeEmployee={activeEmployee}
+          onInvoiceUpdated={(updated) => {
+            setPrintInvoice(updated);
+            setLastCreatedInvoice(updated);
+            onInvoiceUpdated?.(updated);
+          }}
           onClose={() => setPrintInvoice(null)}
           onSendWhatsApp={() => handleSendWhatsAppWelcome(printInvoice)}
           sendingWhatsApp={sendingWhatsApp}

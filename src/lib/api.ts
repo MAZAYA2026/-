@@ -206,11 +206,15 @@ export async function createClosingOnServer(closing: Partial<CollectionClosing>)
   return result.closing;
 }
 
-export async function saveDictionaryWord(arabic: string, english: string): Promise<DictionaryItem[]> {
+export async function saveDictionaryWord(
+  arabic: string,
+  english: string,
+  mode: "suggest" | "replace" = "replace"
+): Promise<DictionaryItem[]> {
   const response = await fetch("/api/db/dictionary", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ arabic, english: english.toUpperCase() }),
+    body: JSON.stringify({ arabic, english: english.toUpperCase(), mode }),
   });
   if (!response.ok) {
     throw new Error("Failed to save dictionary word");
@@ -236,11 +240,14 @@ export async function updateDictionaryWord(originalArabic: string, newArabic: st
   return result.dictionary;
 }
 
-export async function saveDictionaryBatch(items: { arabic: string; english: string }[]): Promise<DictionaryItem[]> {
+export async function saveDictionaryBatch(
+  items: { arabic: string; english: string; mode?: "suggest" | "replace" }[],
+  defaultMode: "suggest" | "replace" = "suggest"
+): Promise<DictionaryItem[]> {
   const response = await fetch("/api/db/dictionary", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ items }),
+    body: JSON.stringify({ items, mode: defaultMode }),
   });
   if (!response.ok) {
     throw new Error("Failed to save dictionary batch");
@@ -470,6 +477,7 @@ export async function syncAmanReportToGoogleSheets(payload: {
     invoiceId?: number;
     date?: string;
     passportSerial?: string;
+    isReviewed?: boolean;
   }>;
   webhookUrl?: string;
 }): Promise<{
@@ -502,6 +510,7 @@ export async function fetchAmanReportFromGoogleSheets(params?: {
     invoiceId?: number;
     date?: string;
     passportSerial?: string;
+    isReviewed?: boolean;
   }>;
   totalRows: number;
   message: string;

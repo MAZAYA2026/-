@@ -1292,11 +1292,12 @@ app.post("/api/db/closings", (req, res) => {
   res.json({ status: "success", closing });
 });
 
-// 9. Dictionary updates
+// 9. Dictionary updates (supports saving alternate English spellings as suggestions without losing primary spelling)
 app.post("/api/db/dictionary", (req, res) => {
-  const { arabic, english, items } = req.body;
+  const { arabic, english, items, mode } = req.body || {};
+  const defaultMode: "suggest" | "replace" = mode === "replace" ? "replace" : "suggest";
   const db = readDB();
-  db.dictionary = db.dictionary || [];
+  db.dictionary = Array.isArray(db.dictionary) ? db.dictionary : [];
 
   const normalizeArabic = (str: string) => {
     return (str || "")
@@ -1307,29 +1308,43 @@ app.post("/api/db/dictionary", (req, res) => {
       .trim();
   };
 
-  const rawList: { arabic: string; english: string }[] = [];
+  const rawList: { arabic: string; english: string; mode?: "suggest" | "replace" }[] = [];
   if (Array.isArray(items)) {
-    rawList.push(...items);
-  } else if (arabic && english) {
-    rawList.push({ arabic, english });
+    for (const it of items) {
+      if (it && typeof it.arabic === "string" && typeof it.english === "string") {
+        rawList.push({
+          arabic: it.arabic,
+          english: it.english,
+          mode: it.mode === "replace" ? "replace" : it.mode === "suggest" ? "suggest" : defaultMode,
+        });
+      }
+    }
+  } else if (typeof arabic === "string" && typeof english === "string" && arabic.trim() && english.trim()) {
+    rawList.push({ arabic, english, mode: mode === "suggest" ? "suggest" : "replace" });
   }
 
   // Break down items into atomic words (individual segments) rather than whole compound sentences
-  const toAdd: { arabic: string; english: string }[] = [];
+  const toAdd: { arabic: string; english: string; mode: "suggest" | "replace" }[] = [];
   for (const item of rawList) {
-    if (!item.arabic || !item.english) continue;
-    const arWords = item.arabic.trim().split(/\s+/).filter(Boolean);
-    const enWords = item.english.trim().toUpperCase().split(/\s+/).filter(Boolean);
+    const cleanArInput = item.arabic.trim().slice(0, 80);
+    const cleanEnInput = item.english.trim().toUpperCase().slice(0, 80);
+    if (!cleanArInput || !cleanEnInput) continue;
+
+    const arWords = cleanArInput.split(/\s+/).filter(Boolean);
+    const enWords = cleanEnInput.split(/\s+/).filter(Boolean);
+    const itemMode = item.mode || defaultMode;
 
     if (arWords.length === 1) {
-      toAdd.push({ arabic: arWords[0], english: enWords.join("") });
+      toAdd.push({ arabic: arWords[0], english: enWords.join(""), mode: itemMode });
+    } else if (arWords.length === 2 && normalizeArabic(arWords[0]) === "عبد") {
+      // Keep compound "عبد ..." intact as a single dictionary entry
+      toAdd.push({ arabic: cleanArInput, english: enWords.join(" "), mode: itemMode });
     } else if (arWords.length === enWords.length) {
       for (let i = 0; i < arWords.length; i++) {
-        toAdd.push({ arabic: arWords[i], english: enWords[i] });
+        toAdd.push({ arabic: arWords[i], english: enWords[i], mode: itemMode });
       }
     } else {
-      // If words count does not match 1-to-1, add each distinct Arabic word if mapping provided, or clean token
-      toAdd.push({ arabic: item.arabic.trim(), english: item.english.trim().toUpperCase() });
+      toAdd.push({ arabic: cleanArInput, english: cleanEnInput, mode: itemMode });
     }
   }
 
@@ -1337,29 +1352,68 @@ app.post("/api/db/dictionary", (req, res) => {
   for (const item of toAdd) {
     if (!item.arabic || !item.english) continue;
     const cleanAr = item.arabic.trim();
-    const cleanEn = item.english.trim().toUpperCase();
+    const cleanEn = item.english.replace(/\s+/g, " ").trim().toUpperCase();
     const norm = normalizeArabic(cleanAr);
+    if (!norm || !cleanEn) continue;
 
-    db.dictionary = db.dictionary.filter((d: any) => normalizeArabic(d.arabic) !== norm);
-    db.dictionary.push({ arabic: cleanAr, english: cleanEn });
-    updated = true;
+    const existingIdx = db.dictionary.findIndex((d: any) => normalizeArabic(d.arabic) === norm);
+    if (existingIdx === -1) {
+      db.dictionary.push({ arabic: cleanAr, english: cleanEn, alternatives: [] });
+      updated = true;
+    } else {
+      const existing = db.dictionary[existingIdx];
+      const existingPrimary = String(existing.english || "").replace(/\s+/g, " ").trim().toUpperCase();
+      const existingAlts: string[] = Array.isArray(existing.alternatives)
+        ? existing.alternatives
+            .map((a: any) => String(a || "").replace(/\s+/g, " ").trim().toUpperCase())
+            .filter((a: string) => a.length > 0 && a !== existingPrimary)
+        : [];
+
+      if (item.mode === "suggest") {
+        // Keep primary spelling intact and save any different spelling as an alternative suggestion
+        if (cleanEn !== existingPrimary && !existingAlts.includes(cleanEn)) {
+          db.dictionary[existingIdx] = {
+            ...existing,
+            english: existingPrimary || cleanEn,
+            alternatives: [...existingAlts, cleanEn].slice(0, 12),
+          };
+          updated = true;
+        }
+      } else {
+        // Replace primary spelling while preserving the previous primary as an alternative suggestion
+        const nextAlts = Array.from(
+          new Set(
+            [
+              ...(existingPrimary && existingPrimary !== cleanEn ? [existingPrimary] : []),
+              ...existingAlts.filter((a) => a !== cleanEn),
+            ]
+          )
+        ).slice(0, 12);
+        db.dictionary[existingIdx] = {
+          arabic: cleanAr,
+          english: cleanEn,
+          alternatives: nextAlts,
+        };
+        updated = true;
+      }
+    }
   }
 
   if (updated) {
     writeDB(db);
-    triggerBackgroundWebhookSync(db, "تحديث وحفظ قاموس الأسماء الإنجليزية");
+    triggerBackgroundWebhookSync(db, "تحديث وحفظ قاموس الأسماء الإنجليزية والمقترحات");
   }
   res.json({ status: "success", dictionary: db.dictionary });
 });
 
 // Update an existing word in the dictionary
 app.put("/api/db/dictionary", (req, res) => {
-  const { originalArabic, arabic, english } = req.body;
-  if (!originalArabic || !english) {
+  const { originalArabic, arabic, english, alternatives } = req.body || {};
+  if (typeof originalArabic !== "string" || !originalArabic.trim() || typeof english !== "string" || !english.trim()) {
     return res.status(400).json({ error: "originalArabic and english are required" });
   }
   const db = readDB();
-  db.dictionary = db.dictionary || [];
+  db.dictionary = Array.isArray(db.dictionary) ? db.dictionary : [];
 
   const normalizeArabic = (str: string) => {
     return (str || "")
@@ -1371,19 +1425,34 @@ app.put("/api/db/dictionary", (req, res) => {
   };
 
   const origNorm = normalizeArabic(originalArabic);
-  const targetArabic = (arabic || originalArabic).trim();
-  const targetEnglish = english.trim().toUpperCase();
+  const targetArabic = (typeof arabic === "string" && arabic.trim() ? arabic : originalArabic).trim().slice(0, 80);
+  const targetEnglish = english.replace(/\s+/g, " ").trim().toUpperCase().slice(0, 80);
 
   const index = db.dictionary.findIndex((d: any) => normalizeArabic(d.arabic) === origNorm);
   if (index !== -1) {
+    const prev = db.dictionary[index];
+    const prevAlts: string[] = Array.isArray(alternatives)
+      ? alternatives
+      : Array.isArray(prev.alternatives)
+        ? prev.alternatives
+        : [];
+    const cleanAlts = Array.from(
+      new Set(
+        prevAlts
+          .map((a: any) => String(a || "").replace(/\s+/g, " ").trim().toUpperCase())
+          .filter((a: string) => a.length > 0 && a !== targetEnglish)
+      )
+    ).slice(0, 12);
     db.dictionary[index] = {
       arabic: targetArabic,
       english: targetEnglish,
+      alternatives: cleanAlts,
     };
   } else {
     db.dictionary.push({
       arabic: targetArabic,
       english: targetEnglish,
+      alternatives: [],
     });
   }
 
@@ -2465,15 +2534,18 @@ app.post("/api/sheets/webhook/pull-aman", async (req, res) => {
     }
 
     rawAman.forEach((row: any) => {
-      // Retain or restore passportSerial
+      const local =
+        (row.invoiceId ? localAmanMap.get(`inv-${row.invoiceId}-${row.customerIndex ?? 0}`) : null) ||
+        (row.arabicName ? localAmanMap.get(`name-${row.arabicName.trim()}`) : null);
+
+      // Retain or restore isReviewed checkmark
+      if (row.isReviewed === undefined) {
+        row.isReviewed = Boolean(local?.isReviewed);
+      }
+
+      // Retain or restore passportSerial (legacy compatibility)
       if (!row.passportSerial) {
-        const local = (row.invoiceId ? localAmanMap.get(`inv-${row.invoiceId}-${row.customerIndex ?? 0}`) : null) ||
-                      (row.arabicName ? localAmanMap.get(`name-${row.arabicName.trim()}`) : null);
-        if (local && local.passportSerial) {
-          row.passportSerial = local.passportSerial;
-        } else {
-          row.passportSerial = "";
-        }
+        row.passportSerial = local?.passportSerial || "";
       }
 
       if (!row.serviceType || row.hasFine === undefined) {
