@@ -753,17 +753,18 @@ export async function deletePotentialCustomerOnServer(id: string): Promise<void>
   }
 }
 
-export type OcrProvider = "gemini" | "openai";
+export type OpenAiOcrModelOption = "auto_best" | "gpt-5.4" | "o3" | "gpt-4.1" | "gpt-4o";
 
 export async function scanDocumentWithAI(params: {
   image?: string;
   frontImage?: string;
   backImage?: string;
   documentType: "national_id_both" | "national_id_front" | "national_id_back";
-  preferredProvider?: OcrProvider;
+  preferredProvider?: "openai";
+  preferredModel?: OpenAiOcrModelOption;
 }): Promise<{
   status: string;
-  provider?: OcrProvider;
+  provider?: "openai";
   model?: string;
   pipeline?: string;
   rawText?: {
@@ -860,10 +861,10 @@ export async function scanDocumentWithAI(params: {
 export async function parseExtractedIdTextWithAI(params: {
   frontText?: string;
   backText?: string;
-  preferredProvider?: OcrProvider;
+  preferredModel?: OpenAiOcrModelOption;
 }): Promise<{
   status: string;
-  provider?: OcrProvider;
+  provider?: "openai";
   model?: string;
   extracted: {
     arabicName?: string;
@@ -886,7 +887,7 @@ export async function parseExtractedIdTextWithAI(params: {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error || "تعذر تحليل النص المستخرج حالياً، يرجى إعادة المحاولة.");
+    throw new Error(data.error || "تعذر تحليل النص المستخرج عبر OpenAI، يرجى إعادة المحاولة.");
   }
   return data;
 }
@@ -1396,6 +1397,36 @@ export async function syncPotentialCustomersToGoogleSheets(webhookUrl?: string):
     throw new Error(errData.error || "فشل مزامنة العملاء المحتملين مع جوجل شيت");
   }
   return response.json();
+}
+
+export async function importPotentialCustomersFromGoogleSheet(params: {
+  sheetUrl?: string;
+  sheetName?: string;
+  saveUrlToSettings?: boolean;
+}): Promise<{
+  status: string;
+  potentialCustomers: PotentialCustomer[];
+  addedCount: number;
+  updatedCount: number;
+  totalParsed: number;
+  skippedConvertedCount: number;
+  settings?: AppSettings;
+  message: string;
+}> {
+  const response = await fetch("/api/potential-customers/import-google-sheet", {
+    method: "POST",
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || "فشل جلب العملاء المحتملين من جوجل شيت، تأكد من الرابط وصلاحية المشاركة.");
+  }
+  return data;
 }
 
 // Export Potential Customers to Excel-compatible CSV with UTF-8 BOM

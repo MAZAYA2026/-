@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { 
   Users, 
   Search, 
@@ -13,7 +13,14 @@ import {
   Square,
   Zap,
   MessageCircle,
-  Keyboard
+  Keyboard,
+  FileSpreadsheet,
+  Download,
+  Link2,
+  AlertCircle,
+  ChevronDown,
+  ChevronUp,
+  X
 } from "lucide-react";
 import { PotentialCustomer, DictionaryItem, AppSettings } from "../types";
 import OnScreenEnglishKeyboard from "./OnScreenEnglishKeyboard";
@@ -21,7 +28,8 @@ import {
   savePotentialCustomers, 
   updatePotentialCustomerOnServer, 
   deletePotentialCustomerOnServer, 
-  syncPotentialCustomersToGoogleSheets
+  syncPotentialCustomersToGoogleSheets,
+  importPotentialCustomersFromGoogleSheet
 } from "../lib/api";
 import FastPotentialCustomerModal from "./FastPotentialCustomerModal";
 
@@ -31,6 +39,7 @@ interface PotentialCustomersPanelProps {
   onUseCustomerInInvoice: (customers: PotentialCustomer | PotentialCustomer[]) => void;
   dictionary?: DictionaryItem[];
   settings?: AppSettings;
+  onSettingsUpdated?: (updatedSettings: AppSettings) => void;
   onOpenFirstContact?: (preset?: { customerName?: string; phone?: string; topic?: string }) => void;
 }
 
@@ -40,6 +49,7 @@ export default function PotentialCustomersPanel({
   onUseCustomerInInvoice,
   dictionary = [],
   settings,
+  onSettingsUpdated,
   onOpenFirstContact,
 }: PotentialCustomersPanelProps) {
   // Search & Filter state
@@ -55,13 +65,62 @@ export default function PotentialCustomersPanel({
   const [editingCustomer, setEditingCustomer] = useState<PotentialCustomer | null>(null);
   const [showEnKeyboard, setShowEnKeyboard] = useState(false);
 
+  // Dedicated Google Sheet Import state
+  const [sheetUrlInput, setSheetUrlInput] = useState(settings?.potentialCustomersSheetUrl || "");
+  const [sheetNameInput, setSheetNameInput] = useState(settings?.potentialCustomersSheetName || "");
+  const [isSheetConfigOpen, setIsSheetConfigOpen] = useState(!settings?.potentialCustomersSheetUrl);
+  const [isImportingSheet, setIsImportingSheet] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (settings?.potentialCustomersSheetUrl && !sheetUrlInput) {
+      setSheetUrlInput(settings.potentialCustomersSheetUrl);
+      setIsSheetConfigOpen(false);
+    }
+    if (settings?.potentialCustomersSheetName !== undefined && !sheetNameInput) {
+      setSheetNameInput(settings.potentialCustomersSheetName || "");
+    }
+  }, [settings?.potentialCustomersSheetUrl, settings?.potentialCustomersSheetName]);
+
   // Syncing state
   const [isSyncing, setIsSyncing] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
   const showNotice = (msg: string) => {
     setNoticeMessage(msg);
-    setTimeout(() => setNoticeMessage(null), 4000);
+    setTimeout(() => setNoticeMessage(null), 5000);
+  };
+
+  // Import Potential Customers from the user's dedicated Google Sheet
+  const handleImportFromGoogleSheet = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const targetUrl = sheetUrlInput.trim() || settings?.potentialCustomersSheetUrl || "";
+    if (!targetUrl) {
+      setIsSheetConfigOpen(true);
+      setSheetError("يرجى لصق رابط ملف جوجل شيت أولاً ثم الضغط على (حفظ وجلب العملاء).");
+      return;
+    }
+
+    setIsImportingSheet(true);
+    setSheetError(null);
+    try {
+      const result = await importPotentialCustomersFromGoogleSheet({
+        sheetUrl: targetUrl,
+        sheetName: sheetNameInput.trim(),
+        saveUrlToSettings: true,
+      });
+      onCustomersUpdated(result.potentialCustomers);
+      if (result.settings && onSettingsUpdated) {
+        onSettingsUpdated(result.settings);
+      }
+      setIsSheetConfigOpen(false);
+      showNotice(result.message || "تم جلب العملاء المحتملين من جوجل شيت بنجاح!");
+    } catch (err: any) {
+      setSheetError(err?.message || "حدث خطأ أثناء جلب البيانات من جوجل شيت.");
+      setIsSheetConfigOpen(true);
+    } finally {
+      setIsImportingSheet(false);
+    }
   };
 
   // Filtered List
@@ -307,7 +366,7 @@ export default function PotentialCustomersPanel({
                 </span>
               </h1>
               <p className="text-xs text-slate-300">
-                تسجيل ومسح بيانات العملاء من البطاقات الشخصية وشهادات الميلاد وتجهيزها للاستخدام المباشر في الفواتير
+                جلب وتجهيز بيانات العملاء (الاسم، الرقم القومي، المهنة، الهاتف) مباشرة من ملف جوجل شيت الخاص بك للاستخدام الفوري في الفواتير عند حضور العميل
               </p>
             </div>
           </div>
@@ -317,12 +376,38 @@ export default function PotentialCustomersPanel({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => void handleImportFromGoogleSheet()}
+            disabled={isImportingSheet}
+            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-xl text-xs font-extrabold flex items-center gap-2 shadow-md hover:shadow-emerald-500/20 transition-all cursor-pointer"
+            title="جلب وتحديث العملاء المحتملين مباشرة من ملف جوجل شيت المربوط"
+          >
+            {isImportingSheet ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <Download className="w-4 h-4 text-emerald-100" />
+            )}
+            <span>{isImportingSheet ? "جاري الجلب من الشيت..." : "جلب من جوجل شيت"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsSheetConfigOpen((v) => !v)}
+            className="px-3.5 py-2.5 bg-indigo-600/90 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+            title="إعداد أو تعديل رابط ملف جوجل شيت العملاء المحتملين"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-300" />
+            <span>رابط الشيت</span>
+            {isSheetConfigOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setIsFastModalOpen(true)}
-            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-md hover:shadow-emerald-500/20 transition-all cursor-pointer"
-            title="العملاء المحتملين"
+            className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+            title="إضافة سريعة عبر اللصق من واتساب أو الإدخال اليدوي"
           >
             <Zap className="w-4 h-4 text-amber-300" />
-            <span>العملاء المحتملين</span>
+            <span>إضافة سريعة</span>
           </button>
 
           <button
@@ -330,12 +415,120 @@ export default function PotentialCustomersPanel({
             onClick={handleSyncToGoogleSheets}
             disabled={isSyncing}
             className="p-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl transition-all cursor-pointer disabled:opacity-50"
-            title="مزامنة مع ورقة (العملاء المحتملين) بجوجل شيت"
+            title="مزامنة ورفع القائمة إلى ورقة (العملاء المحتملين) بملف الشيت الرئيسي"
           >
             <RefreshCw className={`w-4 h-4 ${isSyncing ? "animate-spin text-indigo-400" : ""}`} />
           </button>
         </div>
       </div>
+
+      {/* Dedicated Google Sheet Import Configuration Card */}
+      {isSheetConfigOpen && (
+        <form
+          onSubmit={handleImportFromGoogleSheet}
+          className="bg-white border-2 border-emerald-200 rounded-3xl p-5 shadow-xs space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 bg-emerald-100 text-emerald-700 rounded-2xl shrink-0">
+                <FileSpreadsheet className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-900">
+                  ربط ملف جوجل شيت العملاء المحتملين (الاسم • الرقم القومي • المهنة • الهاتف)
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  الصق رابط ملف جوجل شيت الذي جمعت فيه بيانات العملاء، وسيقوم النظام بقراءة الأعمدة تلقائياً واستخراج تاريخ الميلاد وترجمة الأسماء وإضافتها هنا.
+                </p>
+              </div>
+            </div>
+            {settings?.potentialCustomersSheetUrl && (
+              <button
+                type="button"
+                onClick={() => setIsSheetConfigOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                title="إغلاق لوحة الإعداد"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+            <div className="md:col-span-7 space-y-1">
+              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>رابط ملف جوجل شيت *</span>
+              </label>
+              <input
+                type="text"
+                dir="ltr"
+                value={sheetUrlInput}
+                onChange={(e) => {
+                  setSheetUrlInput(e.target.value);
+                  setSheetError(null);
+                }}
+                placeholder="https://docs.google.com/spreadsheets/d/..."
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono font-bold text-slate-900 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="md:col-span-2 space-y-1">
+              <label className="text-xs font-bold text-slate-700 block">
+                اسم الورقة (اختياري)
+              </label>
+              <input
+                type="text"
+                value={sheetNameInput}
+                onChange={(e) => setSheetNameInput(e.target.value)}
+                placeholder="مثال: العملاء"
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-900 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="md:col-span-3">
+              <button
+                type="submit"
+                disabled={isImportingSheet || !sheetUrlInput.trim()}
+                className="w-full px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
+              >
+                {isImportingSheet ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                <span>{isImportingSheet ? "جاري القراءة..." : "حفظ الرابط وجلب العملاء"}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-xl px-3.5 py-2.5 text-[11px] text-emerald-950 space-y-1">
+            <p className="font-bold">
+              📌 خطوة واحدة فقط في ملف جوجل شيت ليتمكن النظام من قراءته:
+            </p>
+            <p className="text-emerald-900">
+              افتح الملف ← اضغط زر <strong>مشاركة (Share)</strong> ← اختر <strong>أي شخص لديه الرابط (Anyone with the link)</strong> ← بصلاحية <strong>عارض (Viewer)</strong> ← انسخ الرابط والصقه هنا.
+            </p>
+          </div>
+        </form>
+      )}
+
+      {/* Sheet Import Error Banner */}
+      {sheetError && (
+        <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl text-xs font-bold text-rose-900 flex items-start justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{sheetError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSheetError(null)}
+            className="p-0.5 text-rose-500 hover:text-rose-800 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Notice Message */}
       {noticeMessage && (
@@ -519,7 +712,7 @@ export default function PotentialCustomersPanel({
                     <Users className="w-10 h-10 mx-auto text-slate-300 mb-2" />
                     <p className="font-bold text-sm text-slate-600">لا يوجد عملاء محتملون يطابقون البحث</p>
                     <p className="text-xs text-slate-400 mt-1">
-                      اضغط زر "العملاء المحتملين" لإضافة بيانات عميل أو أسرة فوراً
+                      اضغط زر «جلب من جوجل شيت» لسحب بيانات العملاء من ملفك، أو «إضافة سريعة» لإدخال عميل يدوياً
                     </p>
                   </td>
                 </tr>

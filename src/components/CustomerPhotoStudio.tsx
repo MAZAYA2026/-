@@ -29,11 +29,9 @@ import {
   Maximize2,
   ZoomIn,
   ZoomOut,
-  Crop,
 } from "lucide-react";
 import { AppSettings, Invoice, PotentialCustomer } from "../types";
 import {
-  detectPortraitFace,
   DetectedPortraitGeometry,
   enhancePassportPhotoWithAI,
   enhancePassportPhotoWithArtguru,
@@ -583,8 +581,7 @@ export default function CustomerPhotoStudio({
     savedSettingsPhotoTpl?.freeMediaCaption,
   ]);
 
-  // Pipeline Options: Framing (default manual instant centering — no upload delay) + Free Details + Optional Suit/Hijab
-  const [centerFraming, setCenterFraming] = useState<boolean>(false);
+  // Pipeline Options: Free Details + Optional Suit/Hijab
   const [suitStyle, setSuitStyle] = useState<PassportPhotoSuitStyle>("keep_original");
   const [straightenHead, setStraightenHead] = useState<boolean>(false);
   const [changeHijabColor, setChangeHijabColor] = useState<boolean>(false);
@@ -594,7 +591,6 @@ export default function CustomerPhotoStudio({
   // Stage 1: Original + Pre-Framing Geometry
   const [originalImage, setOriginalImage] = useState<string | null>(null);
   const [detectedGeometry, setDetectedGeometry] = useState<DetectedPortraitGeometry | null>(null);
-  const [isDetectingFace, setIsDetectingFace] = useState<boolean>(false);
   const [alignZoom, setAlignZoom] = useState<number>(1.0);
   const [alignOffsetX, setAlignOffsetX] = useState<number>(0);
   const [alignOffsetY, setAlignOffsetY] = useState<number>(0);
@@ -765,37 +761,6 @@ export default function CustomerPhotoStudio({
     }
   }, [customerFullName, captionManuallyEdited]);
 
-  // Automatic Face Detection when a new source image is captured/uploaded
-  const runFaceDetectionForSource = useCallback(
-    async (srcDataUrl: string) => {
-      setIsDetectingFace(true);
-      setDetectedGeometry(null);
-      setAlignZoom(1.0);
-      setAlignOffsetX(0);
-      setAlignOffsetY(0);
-      setPortraitScale(1.0);
-      setTopMarginPct(DEFAULT_TOP_MARGIN_PCT);
-      setPortraitOffsetX(0);
-      setCompositeOffsetX(0);
-      setCompositeOffsetY(0);
-      try {
-        const res = await detectPortraitFace({
-          image: srcDataUrl,
-          preferredProvider: "openai",
-        });
-        setDetectedGeometry(res.geometry || DEFAULT_GEOMETRY);
-        if (res.geometry?.hasHijab && suitStyle === "mens_suit_tie") {
-          setSuitStyle("womens_blazer");
-        }
-      } catch {
-        setDetectedGeometry(DEFAULT_GEOMETRY);
-      } finally {
-        setIsDetectingFace(false);
-      }
-    },
-    [suitStyle]
-  );
-
   // Stage 1: Pre-frame original to exact 2:3 official passport proportions BEFORE AI call
   useEffect(() => {
     let cancelled = false;
@@ -811,7 +776,7 @@ export default function CustomerPhotoStudio({
       zoomAdjust: alignZoom,
       offsetX: alignOffsetX,
       offsetY: alignOffsetY,
-      autoCenter: centerFraming,
+      autoCenter: false,
     })
       .then((res) => {
         if (cancelled) return;
@@ -824,7 +789,7 @@ export default function CustomerPhotoStudio({
     return () => {
       cancelled = true;
     };
-  }, [originalImage, detectedGeometry, alignZoom, alignOffsetX, alignOffsetY, centerFraming]);
+  }, [originalImage, detectedGeometry, alignZoom, alignOffsetX, alignOffsetY]);
 
   // Stage 3: Live Pro Studio Finishing (Skin Glow + Optical Detail Sharpen + Exposure/Contrast + Feathered Original Face Blend)
   useEffect(() => {
@@ -989,9 +954,8 @@ export default function CustomerPhotoStudio({
         setCustomerSearch("");
         setMojeebResult(null);
       }
-      // Instant load for fast manual centering — skip slow remote AI face-detection call on upload
+      // Instant load for fast manual centering
       setDetectedGeometry(DEFAULT_GEOMETRY);
-      setIsDetectingFace(false);
       setAlignZoom(1.0);
       setAlignOffsetX(0);
       setAlignOffsetY(0);
@@ -1010,8 +974,8 @@ export default function CustomerPhotoStudio({
       setInfoNotice(
         notice ||
           (hadExistingPhoto
-            ? "تم مسح اسم العميل السابق تلقائياً — اضبط أبعاد الصورة داخل إطار 4×6 ثم اضغط «اقتصاص وتأكيد مقاس 4×6» لتنشيط زر التحسين."
-            : "اضبط أبعاد الصورة داخل إطار 4×6 ثم اضغط «اقتصاص وتأكيد مقاس 4×6» لتنشيط زر التنفيذ والتحسين.")
+            ? "تم مسح اسم العميل السابق تلقائياً — اضبط أبعاد الصورة داخل إطار 4×6 ثم اضغط زر التنفيذ ليتم الاقتصاص والتحسين تلقائياً."
+            : "اضبط أبعاد الصورة داخل إطار 4×6 ثم اضغط زر التنفيذ ليتم الاقتصاص لمقاس 4×6 والتحسين تلقائياً.")
       );
       stopCamera();
     },
@@ -1076,37 +1040,9 @@ export default function CustomerPhotoStudio({
     return () => window.removeEventListener("paste", onPaste);
   }, [isProcessing, acceptNewSourceImage]);
 
-  // Commit the current framed 4x6 crop directly onto originalImage before AI enhancement
-  const handleCommit4x6Crop = useCallback(async () => {
-    if (!originalImage || isProcessing || isCroppedTo4x6) return;
-    const geo = detectedGeometry || DEFAULT_GEOMETRY;
-    const cropped = await alignOriginalToPassportFrame(originalImage, geo, {
-      zoomAdjust: alignZoom,
-      offsetX: alignOffsetX,
-      offsetY: alignOffsetY,
-      autoCenter: centerFraming,
-    });
-    setOriginalImage(cropped.alignedHighResDataUrl);
-    setAlignedHighRes(cropped.alignedHighResDataUrl);
-    setAlignedAiPng(cropped.alignedAiPngDataUrl);
-    setAlignedRegion(cropped.region);
-    setDetectedGeometry(DEFAULT_GEOMETRY);
-    setCenterFraming(false);
-    setAlignZoom(1.0);
-    setAlignOffsetX(0);
-    setAlignOffsetY(0);
-    setIsCroppedTo4x6(true);
-    setErrorNotice(null);
-    setInfoNotice("تم تأكيد اقتصاص الصورة لمقاس 4×6 سم (1200×1800) بنجاح — تم تنشيط زر التنفيذ للتحسين عبر OpenAI أو Art.");
-  }, [originalImage, isProcessing, isCroppedTo4x6, detectedGeometry, alignZoom, alignOffsetX, alignOffsetY, centerFraming]);
-
-  // Execute user-selected ordered processing pipeline (Artguru BG / OpenAI BG / OpenAI Enhance & Details / Artguru HD)
+  // Execute 4x6 crop + user-selected ordered processing pipeline (Artguru BG / OpenAI BG / OpenAI Enhance & Details / Artguru HD)
   const handleProcessPhoto = async (overrideSteps?: PipelineStepId[]) => {
     if (!originalImage || isProcessing) return;
-    if (!isCroppedTo4x6) {
-      setErrorNotice("يرجى تأكيد اقتصاص الصورة بمقاس 4×6 أولاً بالضغط على زر «اقتصاص وتأكيد مقاس 4×6 قبل التحسين» لتنشيط المعالجة.");
-      return;
-    }
     if (!ensurePhotoNameIfRequired()) return;
 
     const activeSteps = overrideSteps || pipelineSteps;
@@ -1210,22 +1146,14 @@ export default function CustomerPhotoStudio({
     try {
       const totalSteps = execGroups.length + 1;
       setProcessingStageLabel(`1/${totalSteps} جاري اقتصاص الصورة لمقاس 4×6 سم (1200×1800) قبل إرسالها للتحسين...`);
-      let geo = detectedGeometry || DEFAULT_GEOMETRY;
-      if (centerFraming && !detectedGeometry) {
-        const det = await detectPortraitFace({
-          image: originalImage,
-          preferredProvider: "openai",
-        });
-        geo = det.geometry || DEFAULT_GEOMETRY;
-        setDetectedGeometry(geo);
-      }
+      const geo = detectedGeometry || DEFAULT_GEOMETRY;
 
       // Strictly crop the captured photo to exact 4x6 portrait (1200x1800) BEFORE any OpenAI or Artguru call
       const stage1 = await alignOriginalToPassportFrame(originalImage, geo, {
         zoomAdjust: alignZoom,
         offsetX: alignOffsetX,
         offsetY: alignOffsetY,
-        autoCenter: centerFraming,
+        autoCenter: false,
       });
 
       // Lock the cropped 4x6 portrait as the active pre-enhancement image so the full captured shot is discarded
@@ -1233,7 +1161,7 @@ export default function CustomerPhotoStudio({
       setAlignedHighRes(stage1.alignedHighResDataUrl);
       setAlignedAiPng(stage1.alignedAiPngDataUrl);
       setAlignedRegion(stage1.region);
-      setCenterFraming(false);
+      setDetectedGeometry(DEFAULT_GEOMETRY);
       setAlignZoom(1.0);
       setAlignOffsetX(0);
       setAlignOffsetY(0);
@@ -1300,7 +1228,7 @@ export default function CustomerPhotoStudio({
             openAiModel: activeOpenAiModel,
             whiteBackground: group.whiteBackground,
             enhanceQuality: group.enhanceQuality,
-            centerFraming,
+            centerFraming: false,
             suitStyle: group.includeCustom ? suitStyle : "keep_original",
             customOpenAiPrompt: group.includeCustom ? combinedCustomPrompt || undefined : undefined,
             allowFallback: false,
@@ -1707,7 +1635,7 @@ export default function CustomerPhotoStudio({
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>{errorNotice}</span>
           </div>
-          {originalImage && isCroppedTo4x6 && !isProcessing && (
+          {originalImage && !isProcessing && (
             <button
               type="button"
               onClick={() => void handleProcessPhoto(["art_bg", "art_enhance"])}
@@ -2229,25 +2157,6 @@ export default function CustomerPhotoStudio({
                 </div>
               )}
             </div>
-
-            <label className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={centerFraming}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setCenterFraming(checked);
-                  setIsCroppedTo4x6(false);
-                  if (checked && originalImage) {
-                    void runFaceDetectionForSource(originalImage);
-                  }
-                }}
-                className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
-              />
-              <span className="text-xs font-bold text-slate-900">
-                توسيط تلقائي بالذكاء الاصطناعي (اختياري — مُعطَّل افتراضياً للتحميل الفوري والتوسيط اليدوي)
-              </span>
-            </label>
           </div>
 
           {/* Mandatory Name Reminder when "إظهار الاسم" is checked and name is empty */}
@@ -2260,24 +2169,12 @@ export default function CustomerPhotoStudio({
             </div>
           )}
 
-          {/* Mandatory 4x6 Crop Confirmation Reminder before enabling AI enhancement */}
-          {originalImage && !isCroppedTo4x6 && !isProcessing && !isDetectingFace && (
-            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs font-extrabold text-amber-950 flex items-center gap-2">
-              <Crop className="w-4 h-4 text-amber-700 shrink-0" />
-              <span>
-                يرجى ضبط الصورة داخل إطار 4×6 ثم الضغط على «اقتصاص وتأكيد مقاس 4×6 قبل التحسين» لتنشيط زر التنفيذ.
-              </span>
-            </div>
-          )}
-
-          {/* Primary Pipeline Execution Action */}
+          {/* Primary Pipeline Execution Action (Automatically crops to 4x6 before AI enhancement) */}
           <button
             type="button"
             disabled={
               !originalImage ||
-              !isCroppedTo4x6 ||
               isProcessing ||
-              isDetectingFace ||
               (pipelineSteps.length === 0 &&
                 !customDetails.trim() &&
                 suitStyle === "keep_original" &&
@@ -2292,23 +2189,13 @@ export default function CustomerPhotoStudio({
                 <RefreshCw className="w-5 h-5 animate-spin shrink-0" />
                 <span className="truncate">{processingStageLabel || "جاري معالجة الصورة..."}</span>
               </>
-            ) : isDetectingFace ? (
-              <>
-                <RefreshCw className="w-5 h-5 animate-spin shrink-0" />
-                <span>جاري ضبط إطار الوجه تلقائياً...</span>
-              </>
-            ) : originalImage && !isCroppedTo4x6 ? (
-              <>
-                <Crop className="w-5 h-5 shrink-0" />
-                <span className="truncate">يلزم تأكيد اقتصاص مقاس 4×6 أولاً لتنشيط التنفيذ</span>
-              </>
             ) : (
               <>
                 <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
                 <span className="truncate">
                   {pipelineSteps.length > 0
-                    ? `تنفيذ: ${pipelineSteps.map((s) => PIPELINE_STEP_META[s].shortLabel).join(" ← ")}`
-                    : "تنفيذ التفاصيل المطلوبة عبر OpenAI"}
+                    ? `اقتصاص 4×6 وتنفيذ: ${pipelineSteps.map((s) => PIPELINE_STEP_META[s].shortLabel).join(" ← ")}`
+                    : "اقتصاص 4×6 وتنفيذ التفاصيل المطلوبة عبر OpenAI"}
                 </span>
               </>
             )}
@@ -2606,7 +2493,7 @@ export default function CustomerPhotoStudio({
 
                       <div
                         onPointerDown={(e) => {
-                          if (isProcessing || isDetectingFace) return;
+                          if (isProcessing) return;
                           const rect = e.currentTarget.getBoundingClientRect();
                           e.currentTarget.setPointerCapture(e.pointerId);
                           cropDragRef.current = {
@@ -2648,13 +2535,7 @@ export default function CustomerPhotoStudio({
                           draggable={false}
                           className="w-full h-full object-cover bg-white pointer-events-none"
                         />
-                        {showHeadGuide && !isDetectingFace && <PassportHeadGuideOverlay hasBottomNameStrip />}
-                        {isDetectingFace && (
-                          <div className="absolute inset-0 bg-slate-950/45 flex flex-col items-center justify-center text-white gap-2 z-20">
-                            <RefreshCw className="w-7 h-7 animate-spin" />
-                            <span className="text-xs font-bold">جاري توسيط الوجه تلقائياً...</span>
-                          </div>
-                        )}
+                        {showHeadGuide && <PassportHeadGuideOverlay hasBottomNameStrip />}
                         <span className="absolute bottom-1.5 right-1.5 z-20 px-2 py-0.5 rounded bg-slate-950/75 text-white text-[10px] font-bold pointer-events-none">
                           مقاس 4×6 (اسحب للتوسيط)
                         </span>
@@ -2664,37 +2545,18 @@ export default function CustomerPhotoStudio({
                         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-black text-slate-800">ضبط واقتصاص مقاس 4×6 قبل التحسين</span>
-                            <div className="flex items-center gap-2">
-                              {originalImage && (
-                                <button
-                                  type="button"
-                                  disabled={isDetectingFace || isProcessing}
-                                  onClick={() => {
-                                    setCenterFraming(true);
-                                    setIsCroppedTo4x6(false);
-                                    void runFaceDetectionForSource(originalImage);
-                                  }}
-                                  className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10.5px] font-bold text-emerald-800 flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                  title="تشغيل التوسيط التلقائي بالذكاء الاصطناعي عند الحاجة فقط"
-                                >
-                                  <ScanFace className="w-3 h-3" />
-                                  <span>توسيط تلقائي</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCenterFraming(false);
-                                  setAlignZoom(1.0);
-                                  setAlignOffsetX(0);
-                                  setAlignOffsetY(0);
-                                  setIsCroppedTo4x6(false);
-                                }}
-                                className="text-[11px] font-bold text-indigo-700 hover:underline cursor-pointer"
-                              >
-                                إعادة ضبط
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAlignZoom(1.0);
+                                setAlignOffsetX(0);
+                                setAlignOffsetY(0);
+                                setIsCroppedTo4x6(false);
+                              }}
+                              className="text-[11px] font-bold text-indigo-700 hover:underline cursor-pointer"
+                            >
+                              إعادة ضبط
+                            </button>
                           </div>
 
                           {/* Head Size / Zoom Controls (50% .. 300%) */}
@@ -2840,36 +2702,6 @@ export default function CustomerPhotoStudio({
                           </div>
                         </div>
                       )}
-
-                      {/* Explicit 4x6 Crop Confirmation Button (Always visible — disables after success until photo is moved) */}
-                      <div className="space-y-1.5">
-                        <button
-                          type="button"
-                          disabled={!originalImage || isProcessing || isDetectingFace || isCroppedTo4x6}
-                          onClick={() => void handleCommit4x6Crop()}
-                          className={`w-full py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all shadow-sm ${
-                            isCroppedTo4x6
-                              ? "bg-emerald-50 text-emerald-800 border-2 border-emerald-400 cursor-not-allowed opacity-90"
-                              : "bg-indigo-600 hover:bg-indigo-700 text-white ring-2 ring-amber-400 ring-offset-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                          }`}
-                        >
-                          {isCroppedTo4x6 ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          ) : (
-                            <Crop className="w-4 h-4 shrink-0" />
-                          )}
-                          <span>
-                            {isCroppedTo4x6
-                              ? "تم تأكيد الاقتصاص لمقاس 4×6 بنجاح ✓"
-                              : "اقتصاص وتأكيد مقاس 4×6 قبل التحسين"}
-                          </span>
-                        </button>
-                        <p className="text-[10.5px] font-bold text-slate-500 text-center">
-                          {isCroppedTo4x6
-                            ? "تم تنفيذ الاقتصاص بنجاح — الزر معطّل لمنع التكرار، ويعود للتنشيط تلقائياً عند تحريك أو تقريب الصورة."
-                            : "اضغط لتأكيد الاقتصاص بمقاس 4×6 أولاً حتى يتم تنشيط زر التنفيذ والتحسين."}
-                        </p>
-                      </div>
                     </div>
 
                     {/* Final 4.5x6.5 cm High-Res Card with Two-Word Arabic Name */}

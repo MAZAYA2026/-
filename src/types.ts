@@ -267,6 +267,8 @@ export interface AppSettings {
   googleSheetId?: string; // Spreadsheet ID for database integration
   googleSheetUrl?: string; // URL for direct access
   googleSheetsConnected?: boolean; // Integration toggle
+  potentialCustomersSheetUrl?: string; // رابط ملف جوجل شيت المخصص لجلب العملاء المحتملين
+  potentialCustomersSheetName?: string; // اسم ورقة العمل داخل شيت العملاء المحتملين (اختياري)
   customHolidays?: HolidayItem[]; // العطلات الرسمية المخصصة والمضافة
   includeSaturdayAsWeekend?: boolean; // اعتبار يوم السبت عطلة أسبوعية للمصالح الحكومية (افتراضياً: نعم)
   applicantCapacities?: string[]; // خيارات صفة مقدم الطلب لمعاملات الجوازات (# و ##)

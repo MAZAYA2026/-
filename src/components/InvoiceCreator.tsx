@@ -1,13 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { Service, CustomerInput, Invoice, InvoiceStatus, AppSettings, Employee, DictionaryItem, GovernmentFine, DEFAULT_APPLICANT_CAPACITIES, PotentialCustomer } from "../types";
-import { createInvoiceOnServer, saveDictionaryWord } from "../lib/api";
+import { createInvoiceOnServer, saveDictionaryWord, importPotentialCustomersFromGoogleSheet } from "../lib/api";
 import { calculateWorkingDaysDeliveryDate, getArabicDayName, isNonWorkingDay, recalculateCustomerServicesDeliveryDates } from "../lib/businessDays";
-import { generateWhatsAppWelcomeMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart, invoiceHasPassportService, generateFirstContactWhatsAppMessage, buildFirstContactTemplateVariables, normalizePhoneToE164 } from "../lib/whatsapp";
+import { generateWhatsAppWelcomeMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart, invoiceHasPassportService } from "../lib/whatsapp";
 import { breakdownArabicName, extractAtomicWordTokens, normalizeArabic } from "../lib/dictionary";
 import { playLanguageWarningSound } from "../lib/audio";
-import { Plus, Trash2, FileText, UserPlus, Sparkles, Printer, Send, Check, CheckCircle2, AlertCircle, Info, Calendar, BookOpen, ShieldAlert, CalendarCheck, AlertTriangle, Volume2, Users, Camera, CheckSquare, Square, Search, X, RefreshCw, ChevronDown, ChevronUp, Lock } from "lucide-react";
+import { Plus, Trash2, FileText, UserPlus, Sparkles, Printer, Send, Check, CheckCircle2, AlertCircle, Info, Calendar, BookOpen, ShieldAlert, CalendarCheck, AlertTriangle, Volume2, Users, CheckSquare, Square, Search, X, RefreshCw, ChevronDown, ChevronUp, Lock } from "lucide-react";
 import ThermalReceipt from "./ThermalReceipt";
-import DocumentScannerModal, { DocumentScanMeta } from "./DocumentScannerModal";
 import { getCustomerTheme, getArabicOrdinalLabel, getServiceItemTheme } from "../lib/customerVisualThemes";
 import PassportReviewSelector from "./PassportReviewSelector";
 import {
@@ -31,6 +30,7 @@ interface InvoiceCreatorProps {
   onDictionaryUpdated?: (newDict: DictionaryItem[]) => void;
   governmentFines?: GovernmentFine[];
   potentialCustomers?: PotentialCustomer[];
+  onPotentialCustomersUpdated?: (updatedList: PotentialCustomer[]) => void;
   initialCustomerToCreate?: PotentialCustomer | null;
   initialCustomersToCreate?: PotentialCustomer[] | null;
   onPotentialCustomerConverted?: (convertedId: string) => void;
@@ -46,6 +46,7 @@ export default function InvoiceCreator({
   onDictionaryUpdated,
   governmentFines = [],
   potentialCustomers = [],
+  onPotentialCustomersUpdated,
   initialCustomerToCreate = null,
   initialCustomersToCreate = null,
   onPotentialCustomerConverted
@@ -64,11 +65,6 @@ export default function InvoiceCreator({
   const [collapsedStep2ByCustomer, setCollapsedStep2ByCustomer] = useState<Record<number, boolean>>({});
   const [activePassportZone, setActivePassportZone] = useState<Record<number, "row1" | "row2">>({});
   const [collapsedRow2Inputs, setCollapsedRow2Inputs] = useState<Record<number, boolean>>({});
-  // Automatic first-contact WhatsApp verification status per customer phone
-  const [phoneVerifyStatus, setPhoneVerifyStatus] = useState<
-    Record<number, { phone: string; state: "sending" | "sent" | "error"; message: string }>
-  >({});
-  const verifiedPhonesRef = useRef<Set<string>>(new Set());
   const [deferredAmountInput, setDeferredAmountInput] = useState<string>("");
   const [deferredNotesInput, setDeferredNotesInput] = useState<string>("");
   const [loading, setLoading] = useState(false);
@@ -78,11 +74,12 @@ export default function InvoiceCreator({
   const isSubmittingRef = useRef<boolean>(false);
   const lastSubmitTimeRef = useRef<number>(0);
   
-  // Potential Customers modal & AI OCR scanner states
-  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  // Potential Customers picker modal states
   const [isSelectProspectModalOpen, setIsSelectProspectModalOpen] = useState(false);
   const [selectedProspectIds, setSelectedProspectIds] = useState<string[]>([]);
   const [prospectSearchTerm, setProspectSearchTerm] = useState("");
+  const [isRefreshingProspectsSheet, setIsRefreshingProspectsSheet] = useState(false);
+  const [prospectSheetNotice, setProspectSheetNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Missing word translation inputs and saving state
   const [missingWordInputs, setMissingWordInputs] = useState<{ [word: string]: string }>({});
@@ -98,15 +95,24 @@ export default function InvoiceCreator({
   const [whatsAppGateResolvedInvoiceId, setWhatsAppGateResolvedInvoiceId] = useState<number | null>(null);
   const [whatsAppSentInvoiceId, setWhatsAppSentInvoiceId] = useState<number | null>(null);
 
-  // Per-customer Document Photography / OCR targeting & feedback
-  const [scannerTargetIdx, setScannerTargetIdx] = useState<number | null>(null);
-  const [scanFeedbackByCustomer, setScanFeedbackByCustomer] = useState<
-    Record<number, { type: "success" | "error"; text: string }>
-  >({});
-
-  const openDocumentScannerForCustomer = (cIdx: number | null) => {
-    setScannerTargetIdx(cIdx);
-    setIsScannerOpen(true);
+  const handleRefreshProspectsFromSheet = async () => {
+    setIsRefreshingProspectsSheet(true);
+    setProspectSheetNotice(null);
+    try {
+      const result = await importPotentialCustomersFromGoogleSheet({ saveUrlToSettings: false });
+      onPotentialCustomersUpdated?.(result.potentialCustomers);
+      setProspectSheetNotice({
+        type: "success",
+        text: result.message || "تم تحديث قائمة العملاء المحتملين من جوجل شيت بنجاح.",
+      });
+    } catch (err: any) {
+      setProspectSheetNotice({
+        type: "error",
+        text: err?.message || "تعذر التحديث من جوجل شيت.",
+      });
+    } finally {
+      setIsRefreshingProspectsSheet(false);
+    }
   };
 
   const buildCustomerInputFromProspect = (p: PotentialCustomer): CustomerInput => {
@@ -260,165 +266,6 @@ export default function InvoiceCreator({
     }
 
     insertProspectsIntoInvoice(orderedSelected);
-  };
-
-  // Handle scanned customer direct insertion (supports targeting a specific customer card or appending)
-  const handleScannedCustomerDirect = (
-    cust: Partial<PotentialCustomer>,
-    _useImmediately?: boolean,
-    meta?: DocumentScanMeta
-  ) => {
-    const cleanArabic = (cust.arabicName || "").trim();
-    const cleanNid = (cust.nationalId || "").replace(/\D/g, "").slice(0, 14);
-    const computedBirth =
-      (cust.birthDate || "").trim() ||
-      (cleanNid.length >= 7 ? calculateBirthDateFromNationalId(cleanNid) : "");
-
-    let resolvedEnglish = (cust.englishName || "").trim().toUpperCase();
-    if (!resolvedEnglish && cleanArabic) {
-      try {
-        const breakdown = breakdownArabicName(cleanArabic, dictionary);
-        if (breakdown?.assembledEnglish) {
-          resolvedEnglish = breakdown.assembledEnglish.toUpperCase();
-        }
-      } catch {}
-    }
-
-    const filledFields: string[] = [];
-    if (cleanArabic) filledFields.push("الاسم العربي");
-    if (resolvedEnglish) filledFields.push("الاسم الإنجليزي");
-    if (cleanNid) filledFields.push("الرقم القومي");
-    if (computedBirth) filledFields.push("تاريخ الميلاد");
-    if (cust.profession?.trim()) filledFields.push("المهنة");
-    if (cust.phone?.trim()) filledFields.push("الهاتف");
-    if (cust.applicantCapacity?.trim()) filledFields.push("صفة مقدم الطلب");
-
-    const targetIdx =
-      scannerTargetIdx !== null && customers[scannerTargetIdx]
-        ? scannerTargetIdx
-        : customers.length === 1 && !customers[0].arabicName.trim() && !customers[0].nationalId.trim()
-          ? 0
-          : null;
-
-    if (targetIdx !== null) {
-      setCustomers((prev) => {
-        if (!prev[targetIdx]) return prev;
-        const next = [...prev];
-        const current = { ...next[targetIdx] };
-
-        if (cleanArabic) current.arabicName = cleanArabic;
-        if (resolvedEnglish) {
-          current.englishName = resolvedEnglish;
-        }
-        if (cleanNid) current.nationalId = cleanNid;
-        if (computedBirth) current.birthDate = computedBirth;
-        if (cust.profession?.trim()) current.profession = cust.profession.trim().slice(0, 32);
-        if (cust.phone?.trim()) {
-          current.phone = cust.phone.replace(/\D/g, "");
-        } else if (targetIdx > 0 && !current.phone.trim() && prev[0]?.phone?.trim()) {
-          current.phone = prev[0].phone.trim();
-        }
-        if (cust.applicantCapacity?.trim()) current.applicantCapacity = cust.applicantCapacity.trim();
-
-        current.passportReview = syncPassportReviewForDemographics(current, passportRules);
-        const evalRes = evaluatePassportRequirements(current, passportRules);
-        if (evalRes.autoProfession) {
-          current.profession = evalRes.autoProfession;
-        } else if (
-          evalRes.demographics.age !== null &&
-          evalRes.demographics.age > passportRules.studentMaxAge &&
-          !cust.profession?.trim() &&
-          (current.profession === "طفل" || current.profession === "طالب")
-        ) {
-          current.profession = "";
-        }
-
-        next[targetIdx] = current;
-        return next;
-      });
-
-      setErrors((prev) => {
-        const next = { ...prev };
-        [
-          `c-${targetIdx}-arabicName`,
-          `c-${targetIdx}-englishName`,
-          `c-${targetIdx}-nationalId`,
-          `c-${targetIdx}-profession`,
-          `c-${targetIdx}-phone`,
-          `c-${targetIdx}-applicantCapacity`,
-        ].forEach((k) => delete next[k]);
-        return next;
-      });
-
-      if (filledFields.length > 0) {
-        setScanFeedbackByCustomer((prev) => ({
-          ...prev,
-          [targetIdx]: {
-            type: "success",
-            text: `تم استخراج وإدراج الحقول من الصورة: ${filledFields.join("، ")}`,
-          },
-        }));
-      }
-    } else {
-      const newIdx = customers.length;
-      const newCustomerInput: CustomerInput = {
-        arabicName: cleanArabic,
-        englishName: resolvedEnglish,
-        englishNameOption: "",
-        nationalId: cleanNid,
-        birthDate: computedBirth,
-        profession: (cust.profession || "").trim().slice(0, 32),
-        phone: (cust.phone || "").replace(/\D/g, ""),
-        applicantCapacity: (cust.applicantCapacity || "").trim(),
-        passportReview: {},
-        services: [
-          {
-            serviceId: "",
-            quantity: 1,
-            price: 0,
-            deliveryDate: "",
-          },
-        ],
-      };
-      newCustomerInput.passportReview = syncPassportReviewForDemographics(newCustomerInput, passportRules);
-      const newEval = evaluatePassportRequirements(newCustomerInput, passportRules);
-      if (newEval.autoProfession) {
-        newCustomerInput.profession = newEval.autoProfession;
-      }
-
-      setCustomers((prev) => [
-        ...prev,
-        {
-          ...newCustomerInput,
-          phone: newCustomerInput.phone || prev[0]?.phone?.trim() || "",
-        },
-      ]);
-      setCollapsedCustomers(() => {
-        const next: Record<number, boolean> = {};
-        for (let i = 0; i < newIdx; i++) {
-          next[i] = true;
-        }
-        next[newIdx] = false;
-        return next;
-      });
-      if (filledFields.length > 0) {
-        setScanFeedbackByCustomer((prev) => ({
-          ...prev,
-          [newIdx]: {
-            type: "success",
-            text: `تم إضافة العميل من الصورة: ${filledFields.join("، ")}`,
-          },
-        }));
-      }
-      setTimeout(() => {
-        document.getElementById(`invoice-customer-card-${newIdx}`)?.scrollIntoView({
-          behavior: "smooth",
-          block: "nearest",
-        });
-      }, 60);
-    }
-
-    setScannerTargetIdx(null);
   };
 
   function createEmptyCustomer(): CustomerInput {
@@ -1058,108 +905,6 @@ export default function InvoiceCreator({
         return cust;
       });
     });
-    // Clear stale verification banner if the phone number changed
-    setPhoneVerifyStatus((prev) => {
-      if (prev[cIdx] && prev[cIdx].phone !== numeric) {
-        const next = { ...prev };
-        delete next[cIdx];
-        return next;
-      }
-      return prev;
-    });
-  };
-
-  // Automatically send First-Contact WhatsApp template when exiting the phone field to verify the number is valid & registered
-  const handlePhoneBlur = async (cIdx: number, forceRetry = false) => {
-    const cust = customers[cIdx];
-    const rawPhone = (cust?.phone || "").trim();
-    if (!rawPhone) return;
-
-    // Require a complete phone number (11 digits for Egyptian mobile or valid international E.164 >= 10 digits)
-    const digitsOnly = rawPhone.replace(/\D/g, "");
-    const e164 = normalizePhoneToE164(rawPhone);
-    if (!e164 || digitsOnly.length < 11) return;
-
-    if (!forceRetry && verifiedPhonesRef.current.has(digitsOnly)) {
-      return;
-    }
-
-    verifiedPhonesRef.current.add(digitsOnly);
-    setPhoneVerifyStatus((prev) => ({
-      ...prev,
-      [cIdx]: {
-        phone: rawPhone,
-        state: "sending",
-        message: "جاري إرسال رسالة قالب عميل أول مرة للتحقق من صحة الرقم...",
-      },
-    }));
-
-    try {
-      const customerName = cust?.arabicName?.trim() || "";
-      const topic = "تأكيد تسجيل رقم الواتساب الخاص بمعاملتكم في المكتب";
-      const freeTextBody = generateFirstContactWhatsAppMessage({
-        customerName,
-        topic,
-        employeeName: activeEmployee?.name,
-        settings,
-      });
-      const variables = buildFirstContactTemplateVariables({
-        customerName,
-        topic,
-        employeeName: activeEmployee?.name,
-        settings,
-        fullMessage: freeTextBody,
-      });
-
-      const result = await dispatchWhatsAppViaMojeebSmart({
-        scenario: "firstContact",
-        settings,
-        to: rawPhone,
-        freeTextBody,
-        variables,
-        idempotencyKey: `phone-verify-${digitsOnly}-${Math.floor(Date.now() / 15000)}`,
-      });
-
-      if (!result.success) {
-        verifiedPhonesRef.current.delete(digitsOnly);
-        playLanguageWarningSound(true);
-        setPhoneVerifyStatus((prev) => ({
-          ...prev,
-          [cIdx]: {
-            phone: rawPhone,
-            state: "error",
-            message: result.error
-              ? `تعذر التحقق من الرقم (قد يكون غير صحيح أو غير مسجل): ${result.error}`
-              : "تعذر إرسال رسالة التحقق — تأكد من صحة الرقم أو تسجيله على واتساب.",
-          },
-        }));
-        return;
-      }
-
-      const modeText =
-        result.dispatchMode === "template" && result.templateName
-          ? `قالب "${result.templateName}"`
-          : "رسالة أول مرة";
-      setPhoneVerifyStatus((prev) => ({
-        ...prev,
-        [cIdx]: {
-          phone: rawPhone,
-          state: "sent",
-          message: `تم إرسال ${modeText} للرقم بنجاح للتحقق من صحته ✓`,
-        },
-      }));
-    } catch (err: any) {
-      verifiedPhonesRef.current.delete(digitsOnly);
-      playLanguageWarningSound(true);
-      setPhoneVerifyStatus((prev) => ({
-        ...prev,
-        [cIdx]: {
-          phone: rawPhone,
-          state: "error",
-          message: err?.message || "حدث خطأ أثناء إرسال رسالة التحقق للرقم.",
-        },
-      }));
-    }
   };
 
   const handleProfessionChange = (cIdx: number, val: string) => {
@@ -1258,7 +1003,6 @@ export default function InvoiceCreator({
     setCustomers(updated);
     setCollapsedCustomers({});
     setCollapsedServices({});
-    setScanFeedbackByCustomer({});
   };
 
   // Accordion behavior: opening a service automatically collapses every other selected service AND collapses Step 2 to eliminate distraction
@@ -1615,12 +1359,9 @@ export default function InvoiceCreator({
       setCollapsedStep2ByCustomer({});
       setActivePassportZone({});
       setCollapsedRow2Inputs({});
-      setPhoneVerifyStatus({});
-      verifiedPhonesRef.current.clear();
       setExpandedServiceDetails({});
       setDeferredAmountInput("");
       setDeferredNotesInput("");
-      setScanFeedbackByCustomer({});
       setErrors({});
     } catch (err) {
       console.error(err);
@@ -1814,6 +1555,7 @@ export default function InvoiceCreator({
             onClick={() => {
               setSelectedProspectIds([]);
               setProspectSearchTerm("");
+              setProspectSheetNotice(null);
               setIsSelectProspectModalOpen(true);
             }}
             className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -1822,16 +1564,6 @@ export default function InvoiceCreator({
             <span>
               العملاء المحتملين{potentialCustomers.length > 0 ? ` (${potentialCustomers.length})` : ""}
             </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openDocumentScannerForCustomer(null)}
-            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-500 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
-            title="تصوير وجه وظهر البطاقة الشخصية لاستخراج بيانات العميل دفعة واحدة"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span>تصوير البطاقة الشخصية</span>
           </button>
 
           <button
@@ -2699,44 +2431,6 @@ export default function InvoiceCreator({
                         });
                       };
 
-                      const renderPhoneVerifyBadge = () => {
-                        const status = phoneVerifyStatus[cIdx];
-                        if (!status) return null;
-                        if (status.state === "sending") {
-                          return (
-                            <div className="bg-blue-50 border border-blue-200 text-blue-900 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5">
-                              <RefreshCw className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
-                              <span>{status.message}</span>
-                            </div>
-                          );
-                        }
-                        if (status.state === "sent") {
-                          return (
-                            <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center justify-between gap-1.5">
-                              <span className="flex items-center gap-1.5">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                <span>{status.message}</span>
-                              </span>
-                            </div>
-                          );
-                        }
-                        return (
-                          <div className="bg-rose-50 border-2 border-rose-400 text-rose-900 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold space-y-1">
-                            <div className="flex items-start gap-1.5">
-                              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
-                              <span>{status.message}</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => void handlePhoneBlur(cIdx, true)}
-                              className="px-2 py-0.5 bg-white border border-rose-300 hover:bg-rose-100 text-rose-800 rounded text-[10px] font-black cursor-pointer"
-                            >
-                              إعادة إرسال رسالة التحقق
-                            </button>
-                          </div>
-                        );
-                      };
-
                       if (isStep2Collapsed) {
                         return (
                           <div
@@ -2826,52 +2520,7 @@ export default function InvoiceCreator({
                             </span>
                           )}
                         </div>
-
-                        {/* Direct National ID Photography / OCR Control */}
-                        <button
-                          type="button"
-                          onClick={() => openDocumentScannerForCustomer(cIdx)}
-                          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors shadow-xs"
-                          title="تصوير وجه وظهر البطاقة الشخصية لتعبئة بيانات هذا العميل دفعة واحدة"
-                        >
-                          <Camera className="w-4 h-4 shrink-0" />
-                          <span>تصوير البطاقة (OCR)</span>
-                        </button>
                       </div>
-
-                      {/* Photo Scan Result / Error Feedback */}
-                      {scanFeedbackByCustomer[cIdx] && (
-                        <div
-                          className={`rounded-xl px-3.5 py-2.5 text-xs sm:text-sm flex items-start justify-between gap-2 border ${
-                            scanFeedbackByCustomer[cIdx].type === "success"
-                              ? "bg-emerald-50 border-emerald-200 text-emerald-900"
-                              : "bg-rose-50 border-rose-200 text-rose-900"
-                          }`}
-                        >
-                          <div className="min-w-0 font-bold flex items-center gap-2">
-                            {scanFeedbackByCustomer[cIdx].type === "success" ? (
-                              <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                            ) : (
-                              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                            )}
-                            <span>{scanFeedbackByCustomer[cIdx].text}</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setScanFeedbackByCustomer((prev) => {
-                                const next = { ...prev };
-                                delete next[cIdx];
-                                return next;
-                              })
-                            }
-                            className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer shrink-0"
-                            title="إغلاق التنبيه"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
-                      )}
 
                       <fieldset className="space-y-5">
                       {!isPass ? (
@@ -2932,7 +2581,6 @@ export default function InvoiceCreator({
                               type="text"
                               value={customer.phone}
                               onChange={(e) => handlePhoneChange(cIdx, e.target.value)}
-                              onBlur={() => void handlePhoneBlur(cIdx)}
                               placeholder={cIdx === 0 ? "01XXXXXXXXX" : "اختياري (يُعتمد هاتف الفاتورة)"}
                               dir={cIdx === 0 || customer.phone.length > 0 ? "ltr" : "rtl"}
                               className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-bold text-black placeholder:text-slate-400 text-right focus:outline-hidden focus:ring-2 transition-all ${
@@ -2944,7 +2592,6 @@ export default function InvoiceCreator({
                               }`}
                               required={cIdx === 0}
                             />
-                            {renderPhoneVerifyBadge()}
                             {errors[`c-${cIdx}-phone`] && (
                               <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
                                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -2987,16 +2634,6 @@ export default function InvoiceCreator({
                                 {isMandatoryPassportTranslationOption(customer.englishNameOption) && (
                                   <span className="px-2 py-0.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-xs">
                                     {getFixedEnglishOptionText(customer.englishNameOption)}
-                                  </span>
-                                )}
-                                {phoneVerifyStatus[cIdx]?.state === "sent" && (
-                                  <span className="px-2 py-0.5 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px]">
-                                    ✓ تم التحقق من الرقم
-                                  </span>
-                                )}
-                                {phoneVerifyStatus[cIdx]?.state === "error" && (
-                                  <span className="px-2 py-0.5 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-[11px]">
-                                    ⚠️ خطأ بالرقم
                                   </span>
                                 )}
                               </div>
@@ -3069,7 +2706,6 @@ export default function InvoiceCreator({
                                     type="text"
                                     value={customer.phone}
                                     onChange={(e) => handlePhoneChange(cIdx, e.target.value)}
-                                    onBlur={() => void handlePhoneBlur(cIdx)}
                                     placeholder={cIdx === 0 ? "01XXXXXXXXX" : "اختياري (يُعتمد هاتف الفاتورة)"}
                                     dir={cIdx === 0 || customer.phone.length > 0 ? "ltr" : "rtl"}
                                     className={`w-full bg-white border-2 rounded-xl px-3.5 py-3 text-base sm:text-lg font-extrabold text-black placeholder:text-slate-400 text-right focus:outline-hidden focus:ring-2 transition-all ${
@@ -3081,7 +2717,6 @@ export default function InvoiceCreator({
                                     }`}
                                     required={cIdx === 0}
                                   />
-                                  {renderPhoneVerifyBadge()}
                                   {errors[`c-${cIdx}-phone`] && (
                                     <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
                                       <AlertCircle className="w-4 h-4 shrink-0" />
@@ -3781,14 +3416,54 @@ export default function InvoiceCreator({
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsSelectProspectModalOpen(false)}
-                className="p-2 text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {settings?.potentialCustomersSheetUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshProspectsFromSheet()}
+                    disabled={isRefreshingProspectsSheet}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs"
+                    title="جلب أحدث العملاء المضافين في ملف جوجل شيت العملاء المحتملين"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingProspectsSheet ? "animate-spin" : ""}`} />
+                    <span>{isRefreshingProspectsSheet ? "جاري التحديث..." : "تحديث من الشيت"}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsSelectProspectModalOpen(false)}
+                  className="p-2 text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
+
+            {prospectSheetNotice && (
+              <div
+                className={`rounded-xl px-3.5 py-2 text-xs font-bold flex items-center justify-between gap-2 border ${
+                  prospectSheetNotice.type === "success"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                    : "bg-rose-50 border-rose-200 text-rose-900"
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  {prospectSheetNotice.type === "success" ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
+                  <span>{prospectSheetNotice.text}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setProspectSheetNotice(null)}
+                  className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
             {/* Search within available prospects */}
             <div className="relative">
@@ -4006,25 +3681,6 @@ export default function InvoiceCreator({
           </div>
         </div>
       )}
-
-      {/* AI Document Photography / OCR Scanner Modal */}
-      <DocumentScannerModal
-        isOpen={isScannerOpen}
-        onClose={() => {
-          setIsScannerOpen(false);
-          setScannerTargetIdx(null);
-        }}
-        onSaveCustomer={(cust, useImmediately, meta) => handleScannedCustomerDirect(cust, useImmediately, meta)}
-        dictionary={dictionary}
-        applicantCapacities={applicantCapacityOptions}
-        allowDirectUse={true}
-        invoiceDirectMode={true}
-        targetCustomerLabel={
-          scannerTargetIdx !== null
-            ? `العميل ${getArabicOrdinalLabel(scannerTargetIdx)}`
-            : undefined
-        }
-      />
 
       {/* Embedded Thermal receipt rendering when active */}
       {printInvoice && (

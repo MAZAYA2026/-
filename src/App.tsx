@@ -609,6 +609,7 @@ export default function App() {
               onDictionaryUpdated={(newDict) => setDictionary(newDict)}
               governmentFines={governmentFines}
               potentialCustomers={potentialCustomers}
+              onPotentialCustomersUpdated={(updatedList) => setPotentialCustomers(updatedList)}
               initialCustomersToCreate={customersToCreate}
             />
           )}
@@ -744,6 +745,7 @@ export default function App() {
               }}
               dictionary={dictionary}
               settings={settings || undefined}
+              onSettingsUpdated={handleSettingsUpdated}
               onOpenFirstContact={openFirstContactModal}
             />
           )}

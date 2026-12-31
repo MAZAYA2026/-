@@ -3639,32 +3639,25 @@ app.post("/api/db/settings", async (req, res) => {
 let lastWorkingOpenAiOcrModel: string | null = null;
 const openAiModelBlockedUntil = new Map<string, number>();
 
-let geminiOcrClientCache: { key: string; client: GoogleGenAI } | null = null;
-function getGeminiOcrClient(): GoogleGenAI | null {
-  const key = (process.env.GEMINI_API_KEY || "").trim();
-  if (!key || key === "MY_GEMINI_API_KEY") return null;
-  if (geminiOcrClientCache && geminiOcrClientCache.key === key) {
-    return geminiOcrClientCache.client;
-  }
-  const client = new GoogleGenAI({
-    apiKey: key,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
-  geminiOcrClientCache = { key, client };
-  return client;
-}
-
-// 1. AI Document Scanner (Egyptian National ID — Gemini Interactions API & OpenAI Vision OCR)
+// 1. AI Document Scanner (Egyptian National ID — OpenAI Vision OCR Only)
 // Supports single-side ("national_id_front", "national_id_back") and dual-side ("national_id_both" in parallel).
+// Uses OpenAI Vision API exclusively (server-side OPENAI_API_KEY).
 app.post("/api/ocr/scan-document", async (req, res) => {
   const startedAt = Date.now();
-  const { image, frontImage, backImage, documentType, preferredProvider } = req.body || {};
-  const activeProvider: "gemini" | "openai" =
-    preferredProvider === "gemini" ? "gemini" : "openai";
+  const { image, frontImage, backImage, documentType, preferredModel } = req.body || {};
+  const requestedModelRaw = typeof preferredModel === "string" ? preferredModel.trim() : "";
+  const allowedRequestedModels = new Set([
+    "gpt-5.4",
+    "o3",
+    "gpt-5.2",
+    "gpt-5",
+    "gpt-4.1",
+    "gpt-4o",
+    "o4-mini",
+  ]);
+  const explicitRequestedModel = allowedRequestedModels.has(requestedModelRaw)
+    ? requestedModelRaw
+    : "";
   const isBackOnly = documentType === "national_id_back" && !frontImage && !image && typeof backImage === "string" && backImage.trim().length > 0;
   const primaryImage = isBackOnly ? undefined : (frontImage || image);
 
@@ -3720,20 +3713,14 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   }
 
   const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
-  const envPreferredOpenAiModel = (process.env.OPENAI_OCR_MODEL || "").trim();
-  const preferredOpenAiModel = envPreferredOpenAiModel || "gpt-5.4";
-  const geminiOcrClient = activeProvider === "gemini" ? getGeminiOcrClient() : null;
-  const geminiOcrModel = (process.env.GEMINI_OCR_MODEL || "").trim() || "gemini-helium";
+  const envRawModel = (process.env.OPENAI_OCR_MODEL || "").trim();
+  // Never allow a legacy mini env var (e.g. gpt-4o-mini) to downgrade flagship National ID OCR accuracy
+  const envPreferredOpenAiModel = envRawModel && !/mini/i.test(envRawModel) ? envRawModel : "";
+  const preferredOpenAiModel = explicitRequestedModel || envPreferredOpenAiModel || "gpt-5.4";
 
-  if (activeProvider === "gemini" && !geminiOcrClient) {
+  if (!openAiKey) {
     return res.status(503).json({
-      error: "ميزة قراءة البطاقة عبر Gemini تتطلب ضبط مفتاح GEMINI_API_KEY في إعدادات الخادم (Settings > Secrets)."
-    });
-  }
-
-  if (activeProvider === "openai" && !openAiKey) {
-    return res.status(503).json({
-      error: "ميزة قراءة البطاقة عبر OpenAI تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم (Settings > Secrets)."
+      error: "ميزة قراءة البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم (Settings > Secrets)."
     });
   }
 
@@ -3792,6 +3779,13 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     // Prefer any candidate that passes full Egyptian structural validation (14 digits + real date + valid governorate)
     const strictValid = cleaned.find((c) => isStructurallyValidEgyptianNationalId(c));
     if (strictValid) return strictValid;
+    // Check if an Arabic RTL-reversed 14-digit string becomes a structurally valid Egyptian National ID
+    for (const c of cleaned) {
+      if (c.length === 14) {
+        const rev = c.split("").reverse().join("");
+        if (isStructurallyValidEgyptianNationalId(rev)) return rev;
+      }
+    }
     // Next prefer any 14-digit candidate starting with 2 or 3
     const valid14 = cleaned.find((c) => /^[23]\d{13}$/.test(c));
     if (valid14) return valid14;
@@ -3866,10 +3860,20 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     if (line1 && line2) {
       const norm1 = normalizeHamzasForCompare(line1);
       const norm2 = normalizeHamzasForCompare(line2);
-      combined =
-        norm2 === norm1 || norm2.startsWith(`${norm1} `)
-          ? line2
-          : `${line1} ${line2}`;
+      const line1Words = norm1.split(" ").filter(Boolean);
+      const line2Words = norm2.split(" ").filter(Boolean);
+      const normFullCheck = normalizeHamzasForCompare(full);
+      // Preserve repeated Egyptian first+father names (e.g. "محمد محمد السيد حسن", "أحمد أحمد ..."):
+      // only suppress line1 when line2 is identical or clearly already contains the full repeated multi-word prefix.
+      const line2AlreadyContainsLine1 =
+        norm2 === norm1 ||
+        (line1Words.length >= 2 && norm2.startsWith(`${norm1} `)) ||
+        (line1Words.length === 1 &&
+          line2Words.length >= 4 &&
+          norm2.startsWith(`${norm1} `) &&
+          Boolean(normFullCheck) &&
+          !normFullCheck.startsWith(`${norm1} ${norm1}`));
+      combined = line2AlreadyContainsLine1 ? line2 : `${line1} ${line2}`;
     } else {
       combined = line1 || line2 || "";
     }
@@ -3995,29 +3999,34 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   };
 
   // Flagship-first OpenAI Vision + Reasoning model chain:
-  // Prioritizes gpt-5.4 (supports Responses API detail:"original" + reasoning), then gpt-5.2, gpt-5, gpt-4.1, gpt-4o.
-  const buildOpenAiCandidateModels = (): string[] => {
+  // Prioritizes gpt-5.4 (detail:"original" + reasoning), o3 (deep visual reasoning), gpt-5.2, gpt-5, gpt-4.1, gpt-4o.
+  const buildOpenAiCandidateModels = (excludeModel?: string): string[] => {
     const now = Date.now();
     const flagshipOrder = [
+      ...(explicitRequestedModel ? [explicitRequestedModel] : []),
       ...(envPreferredOpenAiModel ? [envPreferredOpenAiModel] : []),
       "gpt-5.4",
+      "o3",
       "gpt-5.2",
       "gpt-5",
       "gpt-4.1",
       "gpt-4o",
+      "o4-mini",
       "gpt-5-mini",
       "gpt-4.1-mini",
       "gpt-4o-mini",
     ];
 
-    // If lastWorkingOpenAiOcrModel is a flagship model (not mini), try it right after env override
     const rawList = [
+      ...(explicitRequestedModel ? [explicitRequestedModel] : []),
       ...(envPreferredOpenAiModel ? [envPreferredOpenAiModel] : []),
-      ...(lastWorkingOpenAiOcrModel && !/mini/i.test(lastWorkingOpenAiOcrModel)
+      ...(!explicitRequestedModel &&
+      lastWorkingOpenAiOcrModel &&
+      !/mini/i.test(lastWorkingOpenAiOcrModel)
         ? [lastWorkingOpenAiOcrModel]
         : []),
       ...flagshipOrder,
-    ].filter((m): m is string => Boolean(m && m.trim()));
+    ].filter((m): m is string => Boolean(m && m.trim() && m !== excludeModel));
 
     const unique = Array.from(new Set(rawList));
     const available = unique.filter((m) => (openAiModelBlockedUntil.get(m) || 0) <= now);
@@ -4051,6 +4060,10 @@ app.post("/api/ocr/scan-document", async (req, res) => {
                 items: { type: "string" },
               },
               nationalIdArabicDigits: { type: "string" },
+              nationalIdDigitsLeftToRight: {
+                type: "array",
+                items: { type: "string" },
+              },
               nationalId: { type: "string" },
               confidenceNotes: { type: "string" },
             },
@@ -4062,6 +4075,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
               "fullArabicName",
               "addressLines",
               "nationalIdArabicDigits",
+              "nationalIdDigitsLeftToRight",
               "nationalId",
               "confidenceNotes",
             ],
@@ -4082,6 +4096,10 @@ app.post("/api/ocr/scan-document", async (req, res) => {
                 items: { type: "string" },
               },
               nationalIdFromBackArabicDigits: { type: "string" },
+              nationalIdFromBackDigitsLeftToRight: {
+                type: "array",
+                items: { type: "string" },
+              },
               nationalIdFromBack: { type: "string" },
               professionLines: {
                 type: "array",
@@ -4095,6 +4113,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
               "orientationDetected",
               "allVisibleLinesTopToBottom",
               "nationalIdFromBackArabicDigits",
+              "nationalIdFromBackDigitsLeftToRight",
               "nationalIdFromBack",
               "professionLines",
               "fullProfession",
@@ -4196,7 +4215,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
             model: candidateModel,
             store: false,
             instructions: params.systemInstruction,
-            max_output_tokens: isReasoningModel ? 4096 : 1800,
+            max_output_tokens: isReasoningModel ? 6000 : 2200,
             input: [
               {
                 role: "user",
@@ -4257,7 +4276,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
 
           const chatBody: Record<string, any> = {
             model: candidateModel,
-            max_completion_tokens: isReasoningModel ? 4096 : 1800,
+            max_completion_tokens: isReasoningModel ? 6000 : 2200,
             messages: [
               { role: "system", content: params.systemInstruction },
               { role: "user", content: userContent },
@@ -4313,7 +4332,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
           }
         }
 
-        if (!respResult.ok && respResult.status === 400) {
+        if ((!respResult.ok && respResult.status === 400) || respResult.ok) {
           const chatResult = await callChatCompletionsApi();
           if (chatResult.ok && chatResult.json?.choices?.[0]?.message?.content) {
             lastWorkingOpenAiOcrModel = candidateModel;
@@ -4376,269 +4395,140 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     };
   };
 
-  // Unified Gemini engine via Interactions API (gemini-helium) supporting multimodal image OCR & strict JSON schema
-  const callGeminiEngine = async (params: {
-    systemInstruction: string;
-    prompt: string;
-    img?: { mimeType: string; data: string };
-    strictSchema?: { name: string; schema: Record<string, any> };
-    reasoningEffort?: "low" | "medium" | "high";
-    timeoutMs?: number;
-  }): Promise<{ text: string; modelUsed: string; errorMessage?: string }> => {
-    if (!geminiOcrClient) {
-      return {
-        text: "",
-        modelUsed: "",
-        errorMessage: "مفتاح GEMINI_API_KEY غير مضبوط في إعدادات الخادم (Settings > Secrets).",
-      };
-    }
-
-    const thinkingLevel = params.reasoningEffort || "low";
-    const interactionInput: any = params.img
-      ? [
-          {
-            type: "image",
-            mime_type: params.img.mimeType,
-            data: params.img.data,
-          },
-          {
-            type: "text",
-            text: params.prompt,
-          },
-        ]
-      : params.prompt;
-
-    const requestPayload: Record<string, any> = {
-      model: geminiOcrModel,
-      system_instruction: params.systemInstruction,
-      input: interactionInput,
-      generation_config: {
-        thinking_level: thinkingLevel,
-      },
-      store: false,
-    };
-
-    if (params.strictSchema) {
-      requestPayload.response_format = {
-        type: "text",
-        mime_type: "application/json",
-        schema: params.strictSchema.schema,
-      };
-    }
-
-    let lastErrMessage = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const interaction: any = await geminiOcrClient.interactions.create(requestPayload as any);
-        let outputText =
-          typeof interaction?.output_text === "string" ? interaction.output_text.trim() : "";
-
-        if (!outputText && Array.isArray(interaction?.outputs)) {
-          outputText = interaction.outputs
-            .filter((o: any) => o?.type === "text" && typeof o?.text === "string")
-            .map((o: any) => o.text)
-            .join("")
-            .trim();
-        }
-
-        if (outputText) {
-          return { text: outputText, modelUsed: geminiOcrModel };
-        }
-        lastErrMessage = "أعاد Gemini استجابة فارغة أثناء قراءة البطاقة، يرجى إعادة المحاولة.";
-      } catch (err: any) {
-        const rawErr = String(err?.message || err || "");
-        const status = Number(err?.status || err?.code || 0);
-        const isTransient =
-          status === 503 ||
-          status === 504 ||
-          /503|UNAVAILABLE|DEADLINE_EXCEEDED|ECONNRESET|ETIMEDOUT|high demand/i.test(rawErr);
-
-        if (isTransient && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 700));
-          continue;
-        }
-
-        if (
-          status === 401 ||
-          status === 403 ||
-          /API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED/i.test(rawErr)
-        ) {
-          return {
-            text: "",
-            modelUsed: "",
-            errorMessage:
-              "مفتاح GEMINI_API_KEY غير صالح أو لا يملك صلاحية الوصول لـ Gemini. يرجى مراجعة إعدادات الأسرار (Settings > Secrets).",
-          };
-        }
-        if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(rawErr)) {
-          return {
-            text: "",
-            modelUsed: "",
-            errorMessage:
-              "تم تجاوز حد استخدام Gemini API مؤقتاً، يرجى الانتظار قليلاً أو التبديل إلى OpenAI.",
-          };
-        }
-
-        console.error("[Gemini OCR Error]", rawErr);
-        lastErrMessage = "تعذر قراءة البطاقة عبر Gemini حالياً، يرجى إعادة المحاولة.";
-        break;
-      }
-    }
-
-    return {
-      text: "",
-      modelUsed: "",
-      errorMessage: lastErrMessage || "تعذر قراءة البطاقة عبر Gemini حالياً، يرجى إعادة المحاولة.",
-    };
-  };
-
-  const callAiEngine = async (params: {
-    systemInstruction: string;
-    prompt: string;
-    img?: { mimeType: string; data: string };
-    strictSchema?: { name: string; schema: Record<string, any> };
-    reasoningEffort?: "low" | "medium" | "high";
-    forceModel?: string;
-    timeoutMs?: number;
-  }): Promise<{ text: string; modelUsed: string; errorMessage?: string }> => {
-    if (activeProvider === "gemini") {
-      return callGeminiEngine(params);
-    }
-    return callOpenAiEngine(params);
-  };
-
-  // STAGE 1: Pure Verbatim Image-to-Text Extraction (zero JSON overhead, zero truncation)
-  const extractRawTextFromIdImage = async (
+  // STAGE 1 (Direct-Vision Structured OCR): Sends the actual full-detail image directly with strict JSON schema
+  // capturing every visible line + every Arabic name line + every individual digit (1..14) of the Egyptian National ID.
+  const runDirectVisionStructuredOcr = async (
     img: { mimeType: string; data: string },
-    side: "front" | "back"
-  ): Promise<{ rawText: string; modelUsed: string; errorMessage?: string }> => {
-    const systemInstruction =
-      side === "front"
-        ? [
-            "You are a forensic-grade Arabic OCR transcriber for Egyptian National ID cards (الوجه الأمامي لبطاقة الرقم القومي المصرية).",
-            "Your ONLY task is to transcribe EVERY SINGLE visible printed Arabic word and digit on the card verbatim, line by line, from top to bottom.",
-            "First mentally rotate the card upright so 'جمهورية مصر العربية / بطاقة تحقيق الشخصية' is at top-right and the photo is on the left.",
-            "Do NOT summarize, do NOT skip any word of the full name (first line + second line + third line if any), do NOT skip any address line, and do NOT skip any of the 14 Arabic-Indic digits of the National ID at bottom-right.",
-            "Inspect Arabic dots closely (ب/ت/ث/ن/ي، ج/ح/خ، د/ذ، ر/ز، س/ش، ص/ض، ط/ظ، ع/غ، ف/ق، ه/ة) and output ONLY the raw transcribed lines with no markdown, no bullets, and no explanations.",
-          ].join(" ")
-        : [
-            "You are a forensic-grade Arabic OCR transcriber for Egyptian National ID cards (الوجه الخلفي لبطاقة الرقم القومي المصرية).",
-            "Your ONLY task is to transcribe EVERY SINGLE visible printed Arabic word and digit on the back of the card verbatim, line by line, from top to bottom.",
-            "First mentally rotate the card upright so the 14-digit National ID & issue date are at the top and 'البطاقة سارية حتى' is at the bottom.",
-            "Do NOT summarize or truncate ANY line of the profession/qualification/workplace (capture all 1, 2, or 3 lines completely!), keep the Gender/Religion/Marital-Status line verbatim, and transcribe all 14 Arabic-Indic digits at the top accurately.",
-            "Output ONLY the raw transcribed lines with no markdown, no bullets, and no explanations.",
-          ].join(" ");
-
-    const prompt =
-      side === "front"
-        ? "استخرج كل النصوص والأرقام المطبوعة على وجه بطاقة الرقم القومي المصرية سطراً بسطر من أعلى لأسفل حرفياً بدون حذف أي كلمة من الاسم أو العنوان أو أي رقم من الأرقام الـ 14 للرقم القومي. اكتب النص المستخرج فقط بدون أي مقدمات أو تعليقات."
-        : "استخرج كل النصوص والأرقام المطبوعة على ظهر بطاقة الرقم القومي المصرية سطراً بسطر من أعلى لأسفل حرفياً بدون حذف أو اختصار أي كلمة من أسطر المهنة أو المؤهل أو الرقم القومي العلوي (14 رقماً) أو سطر النوع والديانة والحالة الاجتماعية. اكتب النص المستخرج فقط بدون أي مقدمات أو تعليقات.";
-
-    const res = await callAiEngine({
-      systemInstruction,
-      prompt,
-      img,
-      reasoningEffort: "medium",
-    });
-
-    const cleanedRawText = res.text
-      .replace(/^```(?:\w+)?\n?/g, "")
-      .replace(/\n?```$/g, "")
-      .trim();
-
-    return {
-      rawText: cleanedRawText,
-      modelUsed: res.modelUsed,
-      errorMessage: res.errorMessage,
-    };
-  };
-
-  // STAGE 2: Parse Verbatim Extracted Transcript into Strict Structured Egyptian ID Fields via OpenAI
-  const parseTranscriptWithOpenAi = async (
-    rawTranscript: string,
     side: "front" | "back",
     forceModel?: string
-  ): Promise<{ data: Record<string, any>; modelUsed: string; errorMessage?: string }> => {
+  ): Promise<{ data: Record<string, any>; rawText: string; modelUsed: string; errorMessage?: string }> => {
     const strictSchema = buildStrictSchema(side);
     const systemInstruction =
       side === "front"
         ? [
-            "You are an expert parser for raw OCR transcripts extracted from the FRONT of an Egyptian National ID card.",
-            "Extract the fields STRICTLY from the provided transcript without dropping, shortening, or inventing any words.",
-            "The citizen's full name (usually 4 or 5 Arabic words) appears across 2 (or 3) lines immediately below 'بطاقة تحقيق الشخصية' and immediately ABOVE the address (street/village/district/governorate).",
-            "Put the first name line into firstNameLine, ALL remaining name lines into restOfNameLines, and the complete full name into fullArabicName. Never put address words inside the name.",
-            "Extract the exact 14-digit National ID verbatim into nationalIdArabicDigits and convert every digit to Latin 0-9 into nationalId (must be 14 digits starting with 2 or 3).",
+            "You are a forensic-grade Arabic OCR specialist for Egyptian National ID cards (الوجه الأمامي لبطاقة الرقم القومي المصرية).",
+            "First mentally rotate the card upright so 'جمهورية مصر العربية / بطاقة تحقيق الشخصية' is at top-right and the portrait photo is on the left.",
+            "1) Transcribe EVERY SINGLE visible printed Arabic line from top to bottom verbatim into allVisibleLinesTopToBottom.",
+            "2) Citizen Name: printed on 2 (or 3) lines immediately below 'بطاقة تحقيق الشخصية' and immediately ABOVE the address. Egyptian IDs almost always have 4 or 5 Arabic name words total (First Name on line 1; Father + Grandfather + Great-Grandfather/Family on line 2, and sometimes a 3rd name line). Put line 1 into firstNameLine, ALL remaining name lines into restOfNameLines, and the complete unabridged full name into fullArabicName. NEVER drop a repeated first/father name (e.g. 'محمد محمد ...') and NEVER mix address words into the name.",
+            "3) Inspect Arabic dots carefully (ب/ت/ث/ن/ي، ج/ح/خ، د/ذ، ر/ز، س/ش، ص/ض، ط/ظ، ع/غ، ف/ق، ه/ة).",
+            "4) National ID (الرقم القومي): printed at bottom-right as EXACTLY 14 Eastern Arabic-Indic digits (٠١٢٣٤٥٦٧٨٩) reading LEFT-TO-RIGHT. Watch tiny dot zeros '٠' carefully and distinguish ٢ vs ٣, ٥ vs ٠, ٧ vs ٨, ٦ vs ٩. Output the exact 14 Arabic-Indic digits in nationalIdArabicDigits, list all 14 individual Latin digits left-to-right as 14 array items in nationalIdDigitsLeftToRight (e.g. ['2','9','5',...]), and output the 14-digit Latin string in nationalId (must start with 2 or 3, followed by YYMMDD valid birth date and valid Egyptian governorate code).",
           ].join(" ")
         : [
-            "You are an expert parser for raw OCR transcripts extracted from the BACK of an Egyptian National ID card.",
-            "Extract the fields STRICTLY from the provided transcript without shortening or dropping any words.",
-            "Put the 14-digit National ID from the top into nationalIdFromBackArabicDigits and its Latin 0-9 version into nationalIdFromBack.",
-            "Locate the Gender/Religion/Marital-Status line (e.g. 'ذكر مسلم متزوج' / 'أنثى مسلمة متزوجة') and put it in statusRowIgnored.",
-            "Capture EVERY line (1, 2, or 3 lines) printed ABOVE statusRowIgnored and BELOW the top National ID/date into professionLines, and join all of them completely into fullProfession.",
-            "NEVER include gender, religion, marital status, husband's name ('زوجة ...'), expiry date ('البطاقة سارية حتى ...'), or factory serial numbers inside professionLines or fullProfession.",
+            "You are a forensic-grade Arabic OCR specialist for Egyptian National ID cards (الوجه الخلفي لبطاقة الرقم القومي المصرية).",
+            "First mentally rotate the card upright so the 14-digit National ID & issue date are at the top and 'البطاقة سارية حتى' is at the bottom.",
+            "1) Transcribe EVERY visible printed line top-to-bottom into allVisibleLinesTopToBottom.",
+            "2) Read the 14-digit National ID at the top left-to-right into nationalIdFromBackArabicDigits, nationalIdFromBackDigitsLeftToRight (14 individual Latin digits), and nationalIdFromBack.",
+            "3) Locate the Gender/Religion/Marital-Status line (e.g. 'ذكر مسلم متزوج' / 'أنثى مسلمة متزوجة') and place it in statusRowIgnored.",
+            "4) Capture EVERY line (1, 2, or 3 lines) printed ABOVE statusRowIgnored and BELOW the top National ID/date into professionLines and join them completely into fullProfession without dropping any words. NEVER include gender, religion, marital status, husband name ('زوجة ...'), or expiry date inside profession.",
           ].join(" ");
 
     const prompt =
       side === "front"
-        ? `فيما يلي النص الكامل المستخرج حرفياً من وجه بطاقة الرقم القومي المصرية:\n"""\n${rawTranscript}\n"""\n\nقسّم النص أعلاه بدقة تامة إلى الحقول المطلوبة بدون حذف أي مقطع من الاسم الرباعي/الخماسي وبدون نقص أي رقم من الرقم القومي الـ 14 رقماً.`
-        : `فيما يلي النص الكامل المستخرج حرفياً من ظهر بطاقة الرقم القومي المصرية:\n"""\n${rawTranscript}\n"""\n\nقسّم النص أعلاه بدقة تامة إلى الحقول المطلوبة مع استخراج كامل أسطر المهنة/المؤهل بدون بتر واستخراج الرقم القومي العلوي (14 رقماً).`;
+        ? "افحص صورة وجه بطاقة الرقم القومي المصرية بدقة مجهرية واستخرج: جميع الأسطر المرئية، والاسم بالكامل (السطر الأول + باقي سطور الاسم كاملةً 4 أو 5 مقاطع بدون حذف أي كلمة حتى لو تكرر اسم الأب)، والرقم القومي الـ 14 رقماً من اليسار لليمين رقماً برقم بدقة تامة بدون إسقاط أي صفر (٠)."
+        : "افحص صورة ظهر بطاقة الرقم القومي المصرية بدقة مجهرية واستخرج: جميع الأسطر المرئية، والرقم القومي العلوي الـ 14 رقماً من اليسار لليمين رقماً برقم، وكامل أسطر المهنة أو المؤهل بدون أي بتر أو اختصار.";
 
-    const res = await callAiEngine({
+    const res = await callOpenAiEngine({
       systemInstruction,
       prompt,
+      img,
       strictSchema,
-      reasoningEffort: "low",
+      reasoningEffort: "medium",
       forceModel,
-      timeoutMs: 25000,
+      timeoutMs: 40000,
     });
 
     if (res.errorMessage || !res.text) {
-      return { data: {}, modelUsed: res.modelUsed, errorMessage: res.errorMessage };
+      return { data: {}, rawText: "", modelUsed: res.modelUsed, errorMessage: res.errorMessage };
     }
 
     const parsed = parseJsonLoose(res.text);
-    // Deterministic cross-check against raw transcript so a valid 14-digit ID in the transcript is never lost
-    const transcriptNid = extractNationalIdFromRawTranscript(rawTranscript);
-    if (side === "front" && transcriptNid) {
-      const mergedNid = resolveBestNationalId(parsed.nationalId, parsed.nationalIdArabicDigits, transcriptNid);
+    const rawText = Array.isArray(parsed.allVisibleLinesTopToBottom)
+      ? parsed.allVisibleLinesTopToBottom.map((l: unknown) => String(l || "").trim()).filter(Boolean).join("\n")
+      : "";
+
+    const digitsArrayJoined = Array.isArray(
+      side === "front" ? parsed.nationalIdDigitsLeftToRight : parsed.nationalIdFromBackDigitsLeftToRight
+    )
+      ? (side === "front"
+          ? parsed.nationalIdDigitsLeftToRight
+          : parsed.nationalIdFromBackDigitsLeftToRight
+        )
+          .map((d: unknown) => toLatinDigits(d).replace(/\D/g, ""))
+          .join("")
+      : "";
+
+    const transcriptNid = extractNationalIdFromRawTranscript(rawText);
+    if (side === "front") {
+      const mergedNid = resolveBestNationalId(
+        parsed.nationalId,
+        digitsArrayJoined,
+        parsed.nationalIdArabicDigits,
+        transcriptNid
+      );
       if (mergedNid) parsed.nationalId = mergedNid;
-    } else if (side === "back" && transcriptNid) {
+    } else {
       const mergedBackNid = resolveBestNationalId(
         parsed.nationalIdFromBack,
+        digitsArrayJoined,
         parsed.nationalIdFromBackArabicDigits,
         transcriptNid
       );
       if (mergedBackNid) parsed.nationalIdFromBack = mergedBackNid;
     }
 
-    return { data: parsed, modelUsed: res.modelUsed };
+    return { data: parsed, rawText, modelUsed: res.modelUsed };
   };
 
-  // STAGE 3 (Conditional Visual Verification): Runs ONLY when Stage 1+2 still shows missing/incomplete fields
+  // STAGE 2 (Conditional High-Reasoning Visual Escalation): Runs ONLY when Pass 1 has incomplete name/ID/profession.
+  // Cross-checks with an alternate flagship model (e.g. gpt-5.4 <-> o3) when available + high reasoning effort.
   const runTargetedVisualVerify = async (
     img: { mimeType: string; data: string },
     side: "front" | "back",
     rawTranscript: string,
     verificationHint: string,
-    forceModel?: string
+    previousModel?: string
   ): Promise<{ data: Record<string, any>; modelUsed: string; errorMessage?: string }> => {
     const strictSchema = buildStrictSchema(side);
     const systemInstruction =
       side === "front"
-        ? "You are a forensic-grade Arabic OCR verifier for the FRONT of Egyptian National ID cards. Re-inspect the actual card image at pixel level alongside the initial transcript, fix any missing name words or misread/missing digits of the 14-digit National ID, and output strict complete JSON."
-        : "You are a forensic-grade Arabic OCR verifier for the BACK of Egyptian National ID cards. Re-inspect the actual card image at pixel level alongside the initial transcript, capture ALL lines (1-3 lines) of the profession above the gender/religion/marital-status line without truncation, verify the top 14-digit National ID, and output strict complete JSON.";
+        ? "You are a forensic-grade Arabic OCR verifier for the FRONT of Egyptian National ID cards. Re-inspect the actual card image at pixel level alongside the initial reading, fix EVERY missing Arabic name word (ensure all 4 or 5 name parts from line 1 + line 2 are present) and EVERY misread/missing digit of the 14-digit National ID (check tiny zero dots '٠' and left-to-right order carefully), and output strict complete JSON."
+        : "You are a forensic-grade Arabic OCR verifier for the BACK of Egyptian National ID cards. Re-inspect the actual card image at pixel level alongside the initial reading, capture ALL lines (1-3 lines) of the profession above the gender/religion/marital-status line without truncation, verify the top 14-digit National ID digit-by-digit, and output strict complete JSON.";
 
-    const prompt = `النص الأولي المستخرج من الصورة كان:\n"""\n${rawTranscript}\n"""\n\nملاحظات التدقيق الإلزامي (افحص الصورة الأصلية بدقة عالية وأصلح النقص بالكامل):\n${verificationHint}`;
+    const prompt = `القراءة الأولية من الصورة كانت:\n"""\n${rawTranscript || "(غير متاح)"}\n"""\n\nملاحظات التدقيق الإلزامي (افحص الصورة الأصلية بدقة عالية وأصلح النقص بالكامل):\n${verificationHint}`;
 
-    const res = await callAiEngine({
-      systemInstruction,
-      prompt,
-      img,
-      strictSchema,
-      reasoningEffort: "high",
-      forceModel,
-      timeoutMs: 45000,
-    });
+    // If user didn't lock a specific model, try cross-verifying with an alternate flagship model (gpt-5.4 <-> o3) first
+    const alternateFlagship =
+      !explicitRequestedModel && previousModel
+        ? previousModel === "gpt-5.4"
+          ? "o3"
+          : previousModel === "o3"
+            ? "gpt-5.4"
+            : undefined
+        : undefined;
+
+    let res = alternateFlagship
+      ? await callOpenAiEngine({
+          systemInstruction,
+          prompt,
+          img,
+          strictSchema,
+          reasoningEffort: "high",
+          forceModel: alternateFlagship,
+          timeoutMs: 45000,
+        })
+      : { text: "", modelUsed: "", errorMessage: "skip_alt" };
+
+    if (res.errorMessage || !res.text) {
+      res = await callOpenAiEngine({
+        systemInstruction,
+        prompt,
+        img,
+        strictSchema,
+        reasoningEffort: "high",
+        forceModel: previousModel || undefined,
+        timeoutMs: 45000,
+      });
+    }
 
     if (res.errorMessage || !res.text) {
       return { data: {}, modelUsed: res.modelUsed, errorMessage: res.errorMessage };
@@ -4647,56 +4537,55 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     return { data: parseJsonLoose(res.text), modelUsed: res.modelUsed };
   };
 
-  // Complete 2-Stage (+ Self-Healing Stage 3) Pipeline per card side
+  // Complete Direct-Vision + Self-Healing Escalation Pipeline per card side
   const runTextFirstVerifiedSideOcr = async (
     img: { mimeType: string; data: string },
     side: "front" | "back"
   ): Promise<{
     data: Record<string, any>;
     rawText: string;
-    provider: "gemini" | "openai";
+    provider: "openai";
     modelUsed?: string;
     errorMessage?: string;
   }> => {
-    // Stage 1: Pure verbatim text extraction from image
-    const stage1 = await extractRawTextFromIdImage(img, side);
-    if (stage1.errorMessage || !stage1.rawText) {
+    const pass1 = await runDirectVisionStructuredOcr(img, side);
+    if (pass1.errorMessage) {
       return {
         data: {},
         rawText: "",
-        provider: activeProvider,
-        modelUsed: stage1.modelUsed,
-        errorMessage:
-          stage1.errorMessage ||
-          `تعذر استخراج النص من صورة البطاقة عبر ${activeProvider === "gemini" ? "Gemini" : "OpenAI"}.`,
+        provider: "openai",
+        modelUsed: pass1.modelUsed,
+        errorMessage: pass1.errorMessage || "تعذر قراءة بيانات البطاقة عبر OpenAI.",
       };
     }
 
-    // Stage 2: Dedicated structured parsing from the extracted text
-    const stage2 = await parseTranscriptWithOpenAi(stage1.rawText, side, stage1.modelUsed || undefined);
-    const baseData: Record<string, any> = stage2.data || {};
-    const activeModel = stage2.modelUsed || stage1.modelUsed;
-    let finalRawText = stage1.rawText;
+    const baseData: Record<string, any> = pass1.data || {};
+    const activeModel = pass1.modelUsed;
+    let finalRawText = pass1.rawText;
 
     if (side === "front") {
       const name1 = assembleArabicName(baseData);
       const name1Words = name1.split(/\s+/).filter(Boolean);
+      const nid1DigitsArr = Array.isArray(baseData.nationalIdDigitsLeftToRight)
+        ? baseData.nationalIdDigitsLeftToRight.map((d: unknown) => toLatinDigits(d).replace(/\D/g, "")).join("")
+        : "";
       const nid1 = resolveBestNationalId(
         baseData.nationalId,
+        nid1DigitsArr,
         baseData.nationalIdArabicDigits,
-        extractNationalIdFromRawTranscript(stage1.rawText)
+        extractNationalIdFromRawTranscript(finalRawText)
       );
       const nid1Valid = isStructurallyValidEgyptianNationalId(nid1);
 
       const issues: string[] = [];
       if (name1Words.length < 4) {
         issues.push(
-          `الاستخراج الأول أعطى الاسم ("${name1 || "فارغ"}") بعدد (${name1Words.length}) مقاطع فقط! بطاقة الرقم القومي المصرية تحتوي على 4 أو 5 مقاطع للاسم على سطرين أعلى يمين البطاقة. اقرأ السطر الأول والسطر الثاني (والثالث إن وجد) بالكامل دون حذف أي مقطع.`
+          `القراءة الأولى أعطت الاسم ("${name1 || "فارغ"}") بعدد (${name1Words.length}) مقاطع فقط! بطاقة الرقم القومي المصرية تحتوي على 4 أو 5 مقاطع للاسم على سطرين أعلى يمين البطاقة. اقرأ السطر الأول والسطر الثاني (والثالث إن وجد) بالكامل دون حذف أي مقطع (حتى لو تكرر الاسم الأول مع اسم الأب مثل محمد محمد).`
         );
       }
       if (!nid1Valid) {
         issues.push(
-          `الاستخراج الأول أعطى الرقم القومي ("${nid1 || "فارغ"}") وهو غير مكتمل أو غير صالح (يجب أن يكون 14 رقماً بالضبط تبدأ بـ 2 أو 3 مع تاريخ ميلاد وكود محافظة صحيح). أعد قراءة الأرقام الـ 14 المطبوعة أسفل يمين البطاقة رقماً برقم بدقة.`
+          `القراءة الأولى أعطت الرقم القومي ("${nid1 || "فارغ"}") وهو غير مكتمل أو غير صالح (يجب أن يكون 14 رقماً بالضبط من اليسار لليمين تبدأ بـ 2 أو 3 مع تاريخ ميلاد وكود محافظة صحيح). افحص كل رقم من الأرقام الـ 14 المطبوعة أسفل يمين البطاقة بعناية خاصة النقطة (٠) والفرق بين ٢ و٣ و٥ و٠.`
         );
       }
 
@@ -4704,15 +4593,19 @@ app.post("/api/ocr/scan-document", async (req, res) => {
         const stage3 = await runTargetedVisualVerify(
           img,
           "front",
-          stage1.rawText,
+          finalRawText,
           issues.join("\n"),
           activeModel || undefined
         );
         if (!stage3.errorMessage && Object.keys(stage3.data).length > 0) {
           const name2 = assembleArabicName(stage3.data);
           const name2Words = name2.split(/\s+/).filter(Boolean);
+          const nid2DigitsArr = Array.isArray(stage3.data.nationalIdDigitsLeftToRight)
+            ? stage3.data.nationalIdDigitsLeftToRight.map((d: unknown) => toLatinDigits(d).replace(/\D/g, "")).join("")
+            : "";
           const nid2 = resolveBestNationalId(
             stage3.data.nationalId,
+            nid2DigitsArr,
             stage3.data.nationalIdArabicDigits
           );
           const nid2Valid = isStructurallyValidEgyptianNationalId(nid2);
@@ -4748,7 +4641,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
               nationalId: bestNid,
             },
             rawText: finalRawText,
-            provider: activeProvider,
+            provider: "openai",
             modelUsed: stage3.modelUsed || activeModel,
           };
         }
@@ -4762,27 +4655,31 @@ app.post("/api/ocr/scan-document", async (req, res) => {
           nationalId: nid1,
         },
         rawText: finalRawText,
-        provider: activeProvider,
+        provider: "openai",
         modelUsed: activeModel,
       };
     } else {
       const prof1 = cleanProfessionText(baseData);
+      const nidBack1Arr = Array.isArray(baseData.nationalIdFromBackDigitsLeftToRight)
+        ? baseData.nationalIdFromBackDigitsLeftToRight.map((d: unknown) => toLatinDigits(d).replace(/\D/g, "")).join("")
+        : "";
       const nidBack1 = resolveBestNationalId(
         baseData.nationalIdFromBack,
+        nidBack1Arr,
         baseData.nationalIdFromBackArabicDigits,
-        extractNationalIdFromRawTranscript(stage1.rawText)
+        extractNationalIdFromRawTranscript(finalRawText)
       );
       const nidBack1Valid = isStructurallyValidEgyptianNationalId(nidBack1);
 
       const issues: string[] = [];
       if (!prof1 || prof1.length < 3) {
         issues.push(
-          `الاستخراج الأول لم يلتقط المهنة كاملة ("${prof1 || "فارغ"}"). افحص ظهر البطاقة بدقة: المهنة تقع مباشرة أعلى سطر (ذكر/أنثى + مسلم/مسيحي + الحالة الاجتماعية) وتحت الرقم القومي العلوي، وقد تكون سطراً أو سطرين أو ثلاثة أسطر. استخرجها كاملة بدون اختصار.`
+          `القراءة الأولى لم تلتقط المهنة كاملة ("${prof1 || "فارغ"}"). افحص ظهر البطاقة بدقة: المهنة تقع مباشرة أعلى سطر (ذكر/أنثى + مسلم/مسيحي + الحالة الاجتماعية) وتحت الرقم القومي العلوي، وقد تكون سطراً أو سطرين أو ثلاثة أسطر. استخرجها كاملة بدون اختصار.`
         );
       }
-      if (nidBack1 && !nidBack1Valid) {
+      if (!nidBack1Valid) {
         issues.push(
-          `الرقم القومي المقروء من أعلى ظهر البطاقة ("${nidBack1}") غير مكتمل (يجب أن يكون 14 رقماً صالحاً). أعد قراءته بدقة.`
+          `الرقم القومي المقروء من أعلى ظهر البطاقة ("${nidBack1 || "فارغ"}") غير مكتمل أو غير صالح (يجب أن يكون 14 رقماً صالحاً من اليسار لليمين). أعد قراءته رقماً برقم بدقة.`
         );
       }
 
@@ -4790,14 +4687,18 @@ app.post("/api/ocr/scan-document", async (req, res) => {
         const stage3 = await runTargetedVisualVerify(
           img,
           "back",
-          stage1.rawText,
+          finalRawText,
           issues.join("\n"),
           activeModel || undefined
         );
         if (!stage3.errorMessage && Object.keys(stage3.data).length > 0) {
           const prof2 = cleanProfessionText(stage3.data);
+          const nidBack2Arr = Array.isArray(stage3.data.nationalIdFromBackDigitsLeftToRight)
+            ? stage3.data.nationalIdFromBackDigitsLeftToRight.map((d: unknown) => toLatinDigits(d).replace(/\D/g, "")).join("")
+            : "";
           const nidBack2 = resolveBestNationalId(
             stage3.data.nationalIdFromBack,
+            nidBack2Arr,
             stage3.data.nationalIdFromBackArabicDigits
           );
           const nidBack2Valid = isStructurallyValidEgyptianNationalId(nidBack2);
@@ -4830,7 +4731,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
               nationalIdFromBack: bestNidBack,
             },
             rawText: finalRawText,
-            provider: activeProvider,
+            provider: "openai",
             modelUsed: stage3.modelUsed || activeModel,
           };
         }
@@ -4844,20 +4745,20 @@ app.post("/api/ocr/scan-document", async (req, res) => {
           nationalIdFromBack: nidBack1,
         },
         rawText: finalRawText,
-        provider: activeProvider,
+        provider: "openai",
         modelUsed: activeModel,
       };
     }
   };
 
   try {
-    // Run front and back concurrently: Stage 1 (Verbatim Image-to-Text) -> Stage 2 (Structured Parsing) -> Stage 3 (Targeted Visual Verification if needed)
+    // Run front and back concurrently: Stage 1 (Verbatim Image-to-Text via OpenAI) -> Stage 2 (Structured Parsing via OpenAI) -> Stage 3 (Targeted Visual Verification if needed)
     const tasks: Promise<{
       side: "front" | "back";
       res: {
         data: Record<string, any>;
         rawText: string;
-        provider: "gemini" | "openai";
+        provider: "openai";
         modelUsed?: string;
         errorMessage?: string;
       };
@@ -4876,7 +4777,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     const results = await Promise.all(tasks);
     const extracted: any = {};
     const rawTextResult: { front?: string; back?: string } = {};
-    const provider: "gemini" | "openai" = activeProvider;
+    const provider: "openai" = "openai";
     let modelUsed = "";
     let anySuccess = false;
     let firstError = "";
@@ -4945,12 +4846,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     }
 
     const elapsedMs = Date.now() - startedAt;
-    const finalModelLabel =
-      modelUsed ||
-      (provider === "gemini"
-        ? geminiOcrModel
-        : lastWorkingOpenAiOcrModel || preferredOpenAiModel);
-    const providerDisplay = provider === "gemini" ? "Gemini" : "OpenAI";
+    const finalModelLabel = modelUsed || lastWorkingOpenAiOcrModel || preferredOpenAiModel;
     console.log(
       `[OCR 2-Stage Text->Parse] Done in ${elapsedMs}ms via ${provider} (${finalModelLabel}) type=${documentType || (isBackOnly ? "national_id_back" : hasBack ? "national_id_both" : "national_id_front")} nameWords=${(extracted.arabicName || "").split(/\s+/).filter(Boolean).length} nidLen=${(extracted.nationalId || "").length} profLen=${(extracted.profession || "").length}`
     );
@@ -4959,14 +4855,11 @@ app.post("/api/ocr/scan-document", async (req, res) => {
       status: "success",
       provider,
       model: finalModelLabel,
-      pipeline:
-        provider === "gemini"
-          ? "gemini_text_extract_then_parse"
-          : "openai_text_extract_then_parse",
+      pipeline: "openai_text_extract_then_parse",
       rawText: rawTextResult,
       extracted,
       documentType: documentType || (isBackOnly ? "national_id_back" : hasBack ? "national_id_both" : "national_id_front"),
-      message: `تم استخراج النص وبيانات البطاقة بنجاح عبر ${providerDisplay}`
+      message: "تم استخراج النص وبيانات البطاقة بنجاح عبر OpenAI"
     });
   } catch (err: any) {
     console.error("AI OCR Document Scanner Error:", err?.message || err);
@@ -4974,16 +4867,21 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   }
 });
 
-// 1A-1B. Re-parse Edited/Extracted Egyptian National ID Text via Gemini or OpenAI
+// 1A-1B. Re-parse Edited/Extracted Egyptian National ID Text via OpenAI
 app.post("/api/ocr/parse-text", async (req, res) => {
-  const { frontText, backText, preferredProvider } = req.body || {};
-  const activeProvider: "gemini" | "openai" =
-    preferredProvider === "gemini" ? "gemini" : "openai";
+  const { frontText, backText, preferredModel } = req.body || {};
   const cleanFrontText = typeof frontText === "string" ? frontText.trim().slice(0, 6000) : "";
   const cleanBackText = typeof backText === "string" ? backText.trim().slice(0, 6000) : "";
 
   if (!cleanFrontText && !cleanBackText) {
     return res.status(400).json({ error: "يرجى إدخال نص البطاقة لتحليله." });
+  }
+
+  const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+  if (!openAiKey) {
+    return res.status(503).json({
+      error: "ميزة تحليل نص البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم."
+    });
   }
 
   const toLatinDigits = (value: unknown): string =>
@@ -4999,6 +4897,18 @@ app.post("/api/ocr/parse-text", async (req, res) => {
     const sub = digits.match(/[23]\d{13}/);
     return sub ? sub[0] : "";
   };
+
+  const requestedParseModel =
+    typeof preferredModel === "string" && preferredModel.trim() && preferredModel !== "auto_best"
+      ? preferredModel.trim()
+      : "";
+  const envParseRaw = (process.env.OPENAI_OCR_MODEL || "").trim();
+  const envParseModel = envParseRaw && !/mini/i.test(envParseRaw) ? envParseRaw : "";
+  const preferredModelResolved =
+    requestedParseModel || envParseModel || lastWorkingOpenAiOcrModel || "gpt-5.4";
+  const candidateModels = Array.from(
+    new Set([preferredModelResolved, "gpt-5.4", "o3", "gpt-5.2", "gpt-5", "gpt-4.1", "gpt-4o", "gpt-4o-mini"])
+  );
 
   const schema = {
     type: "object",
@@ -5020,86 +4930,6 @@ app.post("/api/ocr/parse-text", async (req, res) => {
   ]
     .filter(Boolean)
     .join("\n");
-
-  const systemMsg =
-    "You extract structured Egyptian National ID fields (fullArabicName, 14-digit nationalId, nationalIdFromBack, fullProfession) verbatim from Arabic OCR text without dropping any words or digits.";
-
-  if (activeProvider === "gemini") {
-    const geminiClient = getGeminiOcrClient();
-    if (!geminiClient) {
-      return res.status(503).json({
-        error: "ميزة تحليل نص البطاقة عبر Gemini تتطلب ضبط مفتاح GEMINI_API_KEY في إعدادات الخادم (Settings > Secrets).",
-      });
-    }
-    const geminiOcrModel = (process.env.GEMINI_OCR_MODEL || "").trim() || "gemini-helium";
-    try {
-      const interaction: any = await geminiClient.interactions.create({
-        model: geminiOcrModel,
-        system_instruction: systemMsg,
-        input: prompt,
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema,
-        },
-        generation_config: {
-          thinking_level: "low",
-        },
-        store: false,
-      } as any);
-
-      const content = String(interaction?.output_text || "").trim();
-      const parsed = JSON.parse(content || "{}");
-      const frontNid =
-        toLatinDigits(parsed.nationalId || "").replace(/\D/g, "").slice(0, 14) ||
-        extractNidFromText(cleanFrontText);
-      const backNid =
-        toLatinDigits(parsed.nationalIdFromBack || "").replace(/\D/g, "").slice(0, 14) ||
-        extractNidFromText(cleanBackText);
-      const resolvedNid =
-        frontNid.length === 14 ? frontNid : backNid.length === 14 ? backNid : frontNid || backNid;
-
-      const extracted: Record<string, any> = {
-        arabicName: String(parsed.fullArabicName || "").replace(/\s+/g, " ").trim(),
-        nationalId: resolvedNid,
-        nationalIdFromBack: backNid,
-        profession: String(parsed.fullProfession || "").replace(/\s+/g, " ").trim(),
-      };
-
-      if (resolvedNid.length === 14) {
-        const nidInfo = parseEgyptianNationalId(resolvedNid);
-        if (nidInfo) {
-          extracted.birthDate = nidInfo.birthDate;
-          extracted.calculatedAge = nidInfo.age;
-          extracted.gender = nidInfo.gender;
-        }
-      }
-
-      return res.json({
-        status: "success",
-        provider: "gemini",
-        model: geminiOcrModel,
-        extracted,
-      });
-    } catch (err: any) {
-      console.error("[Gemini OCR Parse Text Error]", err?.message || err);
-      return res.status(502).json({
-        error: "تعذر تحليل النص عبر Gemini حالياً، يرجى إعادة المحاولة.",
-      });
-    }
-  }
-
-  const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
-  if (!openAiKey) {
-    return res.status(503).json({
-      error: "ميزة تحليل نص البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم."
-    });
-  }
-
-  const preferredModel = (process.env.OPENAI_OCR_MODEL || "").trim() || lastWorkingOpenAiOcrModel || "gpt-5.4";
-  const candidateModels = Array.from(
-    new Set([preferredModel, "gpt-5.4", "gpt-5.2", "gpt-5", "gpt-4.1", "gpt-4o", "gpt-4o-mini"])
-  );
 
   for (const model of candidateModels) {
     const isReasoning = /^(o1|o3|o4|gpt-5)/i.test(model);
@@ -7146,6 +6976,751 @@ app.post("/api/sheets/webhook/sync-potential-customers", async (req, res) => {
   } catch (err: any) {
     res.status(500).json({ error: "فشل إرسال العملاء المحتملين إلى السكربت: " + err.message });
   }
+});
+
+// 7. Import Potential Customers directly from a dedicated Google Sheet (CSV export / Published CSV / Apps Script JSON)
+function normalizeArabicTextServer(text: string): string {
+  return String(text || "")
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function normalizeDigitsServer(text: string): string {
+  return String(text || "")
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+function normalizeEgyptianPhoneFromSheet(raw: string): string {
+  const clean = normalizeDigitsServer(raw).replace(/^'+/, "").replace(/\D/g, "");
+  if (!clean) return "";
+  if (clean.length === 10 && clean.startsWith("1")) {
+    return "0" + clean;
+  }
+  if (clean.length === 12 && clean.startsWith("201")) {
+    return "0" + clean.slice(2);
+  }
+  if (clean.length === 14 && clean.startsWith("00201")) {
+    return "0" + clean.slice(4);
+  }
+  if (clean.length === 11 && clean.startsWith("01")) {
+    return clean;
+  }
+  return clean.slice(0, 15);
+}
+
+function normalizeDateFromSheet(raw: string): string {
+  const s = normalizeDigitsServer(raw).replace(/^'+/, "").trim();
+  if (!s) return "";
+  const iso = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (iso) {
+    return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
+  }
+  const dmy = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  }
+  return "";
+}
+
+function translateArabicNameUsingDictServer(arabicName: string, dictionary: any[]): string {
+  const words = String(arabicName || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0 || !Array.isArray(dictionary) || dictionary.length === 0) return "";
+  const map = new Map<string, string>();
+  for (const item of dictionary) {
+    if (item?.arabic && item?.english) {
+      const key = normalizeArabicTextServer(item.arabic);
+      if (key && !map.has(key)) {
+        map.set(key, String(item.english).trim().toUpperCase());
+      }
+    }
+  }
+  const translated: string[] = [];
+  for (const w of words) {
+    const found = map.get(normalizeArabicTextServer(w));
+    if (found) translated.push(found);
+  }
+  return translated.length === words.length ? translated.join(" ") : "";
+}
+
+function parseCsvRowsRfc4180(csvText: string): string[][] {
+  const text = csvText.replace(/^\uFEFF/, "");
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ",") {
+        row.push(field.trim());
+        field = "";
+      } else if (ch === "\r") {
+        if (text[i + 1] === "\n") i++;
+        row.push(field.trim());
+        rows.push(row);
+        row = [];
+        field = "";
+      } else if (ch === "\n") {
+        row.push(field.trim());
+        rows.push(row);
+        row = [];
+        field = "";
+      } else {
+        field += ch;
+      }
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((cell) => cell.trim() !== ""));
+}
+
+function resolveGoogleSheetFetchSpec(rawInput: string, sheetName?: string): {
+  mode: "csv" | "apps_script";
+  fetchUrl: string;
+  normalizedSettingUrl: string;
+} | { error: string } {
+  const trimmed = String(rawInput || "").trim();
+  if (!trimmed) {
+    return { error: "يرجى إدخال رابط ملف جوجل شيت أولاً." };
+  }
+
+  // Case 1: Bare Spreadsheet ID
+  if (/^[a-zA-Z0-9_-]{20,}$/.test(trimmed)) {
+    const fetchUrl = sheetName
+      ? `https://docs.google.com/spreadsheets/d/${trimmed}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`
+      : `https://docs.google.com/spreadsheets/d/${trimmed}/export?format=csv`;
+    return {
+      mode: "csv",
+      fetchUrl,
+      normalizedSettingUrl: `https://docs.google.com/spreadsheets/d/${trimmed}/edit`,
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { error: "الرابط المدخل غير صالح. يرجى نسخ رابط ملف جوجل شيت بالكامل من شريط العنوان." };
+  }
+
+  if (parsed.protocol !== "https:") {
+    return { error: "يُسمح فقط بروابط HTTPS الرسمية من Google Sheets أو Google Apps Script." };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+
+  // Case 2: Apps Script Web App (/macros/s/.../exec)
+  if (host === "script.google.com" && /^\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/i.test(parsed.pathname)) {
+    return {
+      mode: "apps_script",
+      fetchUrl: parsed.toString(),
+      normalizedSettingUrl: parsed.toString(),
+    };
+  }
+
+  // Case 3: Official Google Sheets URL
+  if (host === "docs.google.com") {
+    // Published to web link: /spreadsheets/d/e/{PUB_ID}/...
+    const pubMatch = parsed.pathname.match(/^\/spreadsheets\/d\/e\/([a-zA-Z0-9_-]+)/);
+    if (pubMatch) {
+      const pubId = pubMatch[1];
+      const gid = parsed.searchParams.get("gid") || (parsed.hash.match(/gid=(\d+)/)?.[1] ?? "");
+      const fetchUrl = gid
+        ? `https://docs.google.com/spreadsheets/d/e/${pubId}/pub?gid=${encodeURIComponent(gid)}&single=true&output=csv`
+        : `https://docs.google.com/spreadsheets/d/e/${pubId}/pub?output=csv`;
+      return {
+        mode: "csv",
+        fetchUrl,
+        normalizedSettingUrl: trimmed,
+      };
+    }
+
+    // Standard Spreadsheet link: /spreadsheets/d/{SPREADSHEET_ID}/...
+    const idMatch = parsed.pathname.match(/^\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+    if (idMatch) {
+      const spreadsheetId = idMatch[1];
+      const gid = parsed.searchParams.get("gid") || (parsed.hash.match(/gid=(\d+)/)?.[1] ?? "");
+      let fetchUrl: string;
+      if (sheetName) {
+        fetchUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`;
+      } else if (gid) {
+        fetchUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/export?format=csv&gid=${encodeURIComponent(gid)}`;
+      } else {
+        fetchUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/export?format=csv`;
+      }
+      return {
+        mode: "csv",
+        fetchUrl,
+        normalizedSettingUrl: trimmed,
+      };
+    }
+  }
+
+  return {
+    error: "الرابط ليس رابط جوجل شيت صالحاً. يرجى استخدام رابط يبدأ بـ https://docs.google.com/spreadsheets/d/...",
+  };
+}
+
+type SheetColumnField =
+  | "arabicName"
+  | "englishName"
+  | "nationalId"
+  | "profession"
+  | "phone"
+  | "birthDate"
+  | "applicantCapacity"
+  | "notes"
+  | "familyGroupLabel";
+
+function matchHeaderToField(rawHeader: string): SheetColumnField | null {
+  const h = normalizeArabicTextServer(rawHeader).replace(/[:\-_()[\]]/g, " ").replace(/\s+/g, " ").trim();
+  if (!h) return null;
+
+  // English name must be checked before generic "name" / "الاسم"
+  if (
+    h.includes("انجليز") ||
+    h.includes("انكليز") ||
+    h.includes("english") ||
+    h === "en" ||
+    h === "name en" ||
+    h === "en name"
+  ) {
+    return "englishName";
+  }
+
+  // National ID
+  if (
+    h.includes("رقم قومي") ||
+    h.includes("الرقم القومي") ||
+    h.includes("قومي") ||
+    h.includes("بطاقه") ||
+    h.includes("هويه") ||
+    h.includes("national") ||
+    h === "nid" ||
+    h === "id number" ||
+    h === "ssn"
+  ) {
+    return "nationalId";
+  }
+
+  // Phone
+  if (
+    h.includes("هاتف") ||
+    h.includes("موبايل") ||
+    h.includes("تليفون") ||
+    h.includes("تلفون") ||
+    h.includes("جوال") ||
+    h.includes("واتس") ||
+    h.includes("رقم التواصل") ||
+    h.includes("تواصل") ||
+    h.includes("phone") ||
+    h.includes("mobile") ||
+    h.includes("whatsapp") ||
+    h === "tel" ||
+    h === "contact"
+  ) {
+    return "phone";
+  }
+
+  // Profession
+  if (
+    h.includes("مهنه") ||
+    h.includes("وظيفه") ||
+    h.includes("عمل") ||
+    h.includes("مؤهل") ||
+    h.includes("profession") ||
+    h.includes("occupation") ||
+    h.includes("job") ||
+    h === "work"
+  ) {
+    return "profession";
+  }
+
+  // Birth date
+  if (
+    h.includes("ميلاد") ||
+    h.includes("birth") ||
+    h === "dob"
+  ) {
+    return "birthDate";
+  }
+
+  // Applicant capacity
+  if (
+    h.includes("صفه") ||
+    h.includes("مقدم الطلب") ||
+    h.includes("capacity")
+  ) {
+    return "applicantCapacity";
+  }
+
+  // Family group
+  if (
+    h.includes("اسره") ||
+    h.includes("عائله") ||
+    h.includes("مجموعه") ||
+    h.includes("family") ||
+    h === "group"
+  ) {
+    return "familyGroupLabel";
+  }
+
+  // Notes
+  if (
+    h.includes("ملاحظ") ||
+    h.includes("ملحوظ") ||
+    h.includes("note") ||
+    h.includes("comment") ||
+    h.includes("remark")
+  ) {
+    return "notes";
+  }
+
+  // Arabic Name
+  if (
+    h.includes("الاسم") ||
+    h.includes("اسم العميل") ||
+    h.includes("اسم المواطن") ||
+    h.includes("اسم صاحب") ||
+    h === "اسم" ||
+    h === "العميل" ||
+    h === "المواطن" ||
+    h.includes("full name") ||
+    h.includes("customer name") ||
+    h.includes("arabic name") ||
+    h === "name" ||
+    h === "client"
+  ) {
+    return "arabicName";
+  }
+
+  return null;
+}
+
+function extractCustomerFromRowHeuristic(cells: string[]): Partial<Record<SheetColumnField, string>> {
+  const out: Partial<Record<SheetColumnField, string>> = {};
+  const textCandidates: string[] = [];
+
+  for (const rawCell of cells) {
+    const cell = String(rawCell || "").replace(/^'+/, "").trim();
+    if (!cell) continue;
+    // Skip pure small row index numbers like "1", "2", "15"
+    if (/^\d{1,4}$/.test(normalizeDigitsServer(cell))) continue;
+
+    const digitsOnly = normalizeDigitsServer(cell).replace(/\D/g, "");
+
+    // 14-digit Egyptian National ID
+    if (!out.nationalId && digitsOnly.length === 14 && (digitsOnly.startsWith("2") || digitsOnly.startsWith("3"))) {
+      out.nationalId = digitsOnly;
+      continue;
+    }
+
+    // Egyptian Phone number (with or without leading 0 or +20)
+    if (
+      !out.phone &&
+      ((digitsOnly.length === 11 && digitsOnly.startsWith("01")) ||
+        (digitsOnly.length === 10 && digitsOnly.startsWith("1")) ||
+        (digitsOnly.length === 12 && digitsOnly.startsWith("201")))
+    ) {
+      out.phone = normalizeEgyptianPhoneFromSheet(cell);
+      continue;
+    }
+
+    // Date string
+    const parsedDate = normalizeDateFromSheet(cell);
+    if (!out.birthDate && parsedDate) {
+      out.birthDate = parsedDate;
+      continue;
+    }
+
+    // Pure Latin name
+    if (!out.englishName && /^[A-Za-z][A-Za-z\s.'-]{2,}$/.test(cell)) {
+      out.englishName = cell.toUpperCase();
+      continue;
+    }
+
+    textCandidates.push(cell);
+  }
+
+  if (textCandidates.length >= 1) out.arabicName = textCandidates[0];
+  if (textCandidates.length >= 2) out.profession = textCandidates[1];
+  if (textCandidates.length >= 3) out.notes = textCandidates.slice(2).join(" - ");
+
+  return out;
+}
+
+app.post("/api/potential-customers/import-google-sheet", async (req, res) => {
+  const { sheetUrl, sheetName, saveUrlToSettings = true } = req.body || {};
+  const db = readDB();
+  db.settings = db.settings || {};
+  db.potentialCustomers = db.potentialCustomers || [];
+  db.invoices = db.invoices || [];
+  db.dictionary = db.dictionary || [];
+
+  const targetUrl = String(sheetUrl ?? db.settings.potentialCustomersSheetUrl ?? "").trim();
+  const targetSheetName =
+    sheetName !== undefined
+      ? String(sheetName || "").trim()
+      : String(db.settings.potentialCustomersSheetName || "").trim();
+
+  const spec = resolveGoogleSheetFetchSpec(targetUrl, targetSheetName);
+  if ("error" in spec) {
+    return res.status(400).json({ error: spec.error });
+  }
+
+  // Persist link right away when requested so user doesn't have to re-paste after adjusting sharing permissions
+  if (saveUrlToSettings !== false) {
+    db.settings.potentialCustomersSheetUrl = spec.normalizedSettingUrl;
+    db.settings.potentialCustomersSheetName = targetSheetName;
+    writeDB(db);
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+
+  let rawResponseText = "";
+  let responseStatus = 0;
+  let finalUrl = "";
+
+  try {
+    const response = await fetch(spec.fetchUrl, {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "MazayaPassportsERP/1.0",
+        Accept: spec.mode === "apps_script" ? "application/json, text/plain, */*" : "text/csv, text/plain, */*",
+      },
+    });
+    responseStatus = response.status;
+    finalUrl = response.url || "";
+    rawResponseText = await response.text();
+  } catch (err: any) {
+    clearTimeout(timeout);
+    if (err?.name === "AbortError") {
+      return res.status(504).json({ error: "انتهت مهلة الاتصال بجوجل شيت (20 ثانية). يرجى التأكد من اتصال الإنترنت والمحاولة مرة أخرى." });
+    }
+    return res.status(502).json({ error: "تعذر الاتصال بجوجل شيت: " + (err?.message || "خطأ في الشبكة") });
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  const trimmedBody = rawResponseText.trim();
+  const looksLikeHtmlLogin =
+    finalUrl.includes("accounts.google.com") ||
+    /^<!doctype\s+html/i.test(trimmedBody) ||
+    /^<html/i.test(trimmedBody) ||
+    trimmedBody.includes("ServiceLogin");
+
+  if (looksLikeHtmlLogin || responseStatus === 401 || responseStatus === 403) {
+    return res.status(403).json({
+      error:
+        "لا يمكن قراءة الملف لأن صلاحية المشاركة مقيدة. يرجى فتح ملف جوجل شيت ثم الضغط على (مشاركة / Share) ← اختيار (أي شخص لديه الرابط / Anyone with the link) ← بصلاحية (عارض / Viewer) ثم المحاولة مرة أخرى.",
+    });
+  }
+
+  if (responseStatus < 200 || responseStatus >= 300) {
+    return res.status(400).json({
+      error: targetSheetName
+        ? `تعذر قراءة الورقة «${targetSheetName}» من جوجل شيت (رمز ${responseStatus}). تأكد من تطابق اسم الورقة أو اترك حقل اسم الورقة فارغاً لقراءة الورقة الأولى.`
+        : `تعذر تحميل بيانات جوجل شيت (رمز ${responseStatus}). تأكد من صحة الرابط وصلاحية المشاركة.`,
+    });
+  }
+
+  const extractedRecords: Partial<Record<SheetColumnField, string>>[] = [];
+
+  if (spec.mode === "apps_script") {
+    try {
+      const json = JSON.parse(trimmedBody);
+      const list = Array.isArray(json)
+        ? json
+        : Array.isArray(json?.potentialCustomers)
+          ? json.potentialCustomers
+          : Array.isArray(json?.data)
+            ? json.data
+            : Array.isArray(json?.rows)
+              ? json.rows
+              : [];
+
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        if (Array.isArray(item)) {
+          extractedRecords.push(extractCustomerFromRowHeuristic(item.map((v: any) => String(v ?? ""))));
+        } else {
+          const rec: Partial<Record<SheetColumnField, string>> = {};
+          for (const [k, v] of Object.entries(item)) {
+            const val = String(v ?? "").trim();
+            if (!val) continue;
+            const field = matchHeaderToField(k);
+            if (field && !rec[field]) rec[field] = val;
+          }
+          if (!rec.arabicName && (item as any).arabicName) rec.arabicName = String((item as any).arabicName).trim();
+          if (!rec.englishName && (item as any).englishName) rec.englishName = String((item as any).englishName).trim();
+          if (!rec.nationalId && (item as any).nationalId) rec.nationalId = String((item as any).nationalId).trim();
+          if (!rec.profession && (item as any).profession) rec.profession = String((item as any).profession).trim();
+          if (!rec.phone && (item as any).phone) rec.phone = String((item as any).phone).trim();
+          if (!rec.birthDate && (item as any).birthDate) rec.birthDate = String((item as any).birthDate).trim();
+          if (!rec.notes && (item as any).notes) rec.notes = String((item as any).notes).trim();
+          extractedRecords.push(rec);
+        }
+      }
+    } catch {
+      return res.status(400).json({ error: "رابط Apps Script لم يُرجع بيانات JSON صالحة." });
+    }
+  } else {
+    const csvRows = parseCsvRowsRfc4180(rawResponseText);
+    if (csvRows.length === 0) {
+      return res.status(400).json({ error: "ملف جوجل شيت فارغ ولا يحتوي على صفوف بيانات." });
+    }
+
+    // Detect header row among first 3 rows
+    let headerRowIndex = -1;
+    let columnMap: Partial<Record<SheetColumnField, number>> = {};
+
+    const maxScan = Math.min(3, csvRows.length);
+    for (let r = 0; r < maxScan; r++) {
+      const candidateMap: Partial<Record<SheetColumnField, number>> = {};
+      let matchCount = 0;
+      csvRows[r].forEach((cell, colIdx) => {
+        const field = matchHeaderToField(cell);
+        if (field && candidateMap[field] === undefined) {
+          candidateMap[field] = colIdx;
+          matchCount++;
+        }
+      });
+      if (matchCount >= 2 || (matchCount === 1 && (candidateMap.arabicName !== undefined || candidateMap.nationalId !== undefined))) {
+        headerRowIndex = r;
+        columnMap = candidateMap;
+        break;
+      }
+    }
+
+    if (headerRowIndex >= 0) {
+      for (let r = headerRowIndex + 1; r < csvRows.length; r++) {
+        const row = csvRows[r];
+        const rec: Partial<Record<SheetColumnField, string>> = {};
+        (Object.keys(columnMap) as SheetColumnField[]).forEach((field) => {
+          const idx = columnMap[field];
+          if (idx !== undefined && row[idx] !== undefined) {
+            const val = String(row[idx]).replace(/^'+/, "").trim();
+            if (val) rec[field] = val;
+          }
+        });
+        extractedRecords.push(rec);
+      }
+    } else {
+      for (const row of csvRows) {
+        extractedRecords.push(extractCustomerFromRowHeuristic(row));
+      }
+    }
+  }
+
+  // Build lookup of already-invoiced 14-digit national IDs so we don't re-import completed clients
+  const invoicedNids = new Set<string>();
+  for (const inv of db.invoices) {
+    const custs = Array.isArray(inv?.customers) ? inv.customers : [];
+    for (const c of custs) {
+      const nid = normalizeDigitsServer(c?.nationalId || "").replace(/\D/g, "");
+      if (nid.length === 14) invoicedNids.add(nid);
+    }
+  }
+
+  let totalParsed = 0;
+  let addedCount = 0;
+  let updatedCount = 0;
+  let skippedConvertedCount = 0;
+  const newlyAdded: any[] = [];
+  const seenNidsInBatch = new Set<string>();
+  const seenNamesInBatch = new Set<string>();
+
+  for (let i = 0; i < extractedRecords.length; i++) {
+    const rec = extractedRecords[i];
+    const arabicName = String(rec.arabicName || "").replace(/\s+/g, " ").trim();
+    const rawNid = normalizeDigitsServer(rec.nationalId || "").replace(/^'+/, "").replace(/\D/g, "").slice(0, 14);
+    const phone = normalizeEgyptianPhoneFromSheet(rec.phone || "");
+    const profession = String(rec.profession || "").replace(/\s+/g, " ").trim().slice(0, 48);
+    const notes = String(rec.notes || "").trim();
+    const applicantCapacity = String(rec.applicantCapacity || "").trim();
+    const familyGroupLabel = String(rec.familyGroupLabel || "").trim();
+
+    if (!arabicName && rawNid.length < 14) continue;
+
+    // Skip duplicate header-like lines inside data
+    if (arabicName && matchHeaderToField(arabicName) === "arabicName" && !rawNid && !phone) {
+      continue;
+    }
+
+    totalParsed++;
+
+    if (rawNid.length === 14 && invoicedNids.has(rawNid)) {
+      skippedConvertedCount++;
+      continue;
+    }
+
+    const nidInfo = rawNid.length === 14 ? parseEgyptianNationalId(rawNid) : null;
+    const birthDate = normalizeDateFromSheet(rec.birthDate || "") || nidInfo?.birthDate || "";
+    const documentType =
+      nidInfo && nidInfo.age < 15
+        ? "شهادة_ميلاد"
+        : rawNid.length === 14
+          ? "بطاقة_رقم_قومي"
+          : "يدوي";
+
+    const englishName =
+      String(rec.englishName || "").trim().toUpperCase() ||
+      (arabicName ? translateArabicNameUsingDictServer(arabicName, db.dictionary) : "");
+
+    const normalizedNameKey = normalizeArabicTextServer(arabicName);
+
+    // Deduplicate within the same sheet
+    if (rawNid.length === 14) {
+      if (seenNidsInBatch.has(rawNid)) continue;
+      seenNidsInBatch.add(rawNid);
+    } else if (normalizedNameKey) {
+      const namePhoneKey = `${normalizedNameKey}|${phone}`;
+      if (seenNamesInBatch.has(namePhoneKey)) continue;
+      seenNamesInBatch.add(namePhoneKey);
+    }
+
+    // Match existing potential customer
+    const existingIdx = db.potentialCustomers.findIndex((existing: any) => {
+      const exNid = normalizeDigitsServer(existing?.nationalId || "").replace(/\D/g, "");
+      if (rawNid.length === 14 && exNid.length === 14) {
+        return exNid === rawNid;
+      }
+      if (!rawNid && !exNid && normalizedNameKey) {
+        const exName = normalizeArabicTextServer(existing?.arabicName || "");
+        const exPhone = normalizeEgyptianPhoneFromSheet(existing?.phone || "");
+        if (exName === normalizedNameKey && (!phone || !exPhone || exPhone === phone)) {
+          return true;
+        }
+      }
+      return false;
+    });
+
+    if (existingIdx !== -1) {
+      const cur = db.potentialCustomers[existingIdx];
+      let changed = false;
+      const next = { ...cur };
+
+      if (arabicName && arabicName !== cur.arabicName) {
+        next.arabicName = arabicName;
+        changed = true;
+      }
+      if (englishName && englishName !== cur.englishName) {
+        next.englishName = englishName;
+        changed = true;
+      }
+      if (rawNid && rawNid !== cur.nationalId) {
+        next.nationalId = rawNid;
+        changed = true;
+      }
+      if (birthDate && birthDate !== cur.birthDate) {
+        next.birthDate = birthDate;
+        changed = true;
+      }
+      if (profession && profession !== cur.profession) {
+        next.profession = profession;
+        changed = true;
+      }
+      if (phone && phone !== cur.phone) {
+        next.phone = phone;
+        changed = true;
+      }
+      if (applicantCapacity && applicantCapacity !== cur.applicantCapacity) {
+        next.applicantCapacity = applicantCapacity;
+        changed = true;
+      }
+      if (notes && notes !== cur.notes) {
+        next.notes = notes;
+        changed = true;
+      }
+      if (familyGroupLabel && familyGroupLabel !== cur.familyGroupLabel) {
+        next.familyGroupLabel = familyGroupLabel;
+        changed = true;
+      }
+      if (documentType && !cur.documentType) {
+        next.documentType = documentType;
+        changed = true;
+      }
+
+      if (changed) {
+        db.potentialCustomers[existingIdx] = next;
+        updatedCount++;
+      }
+    } else {
+      const newEntry = {
+        id: `pot-sheet-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        arabicName: arabicName || rawNid,
+        englishName,
+        nationalId: rawNid,
+        birthDate,
+        profession,
+        phone,
+        applicantCapacity,
+        documentType,
+        notes,
+        familyGroupLabel: familyGroupLabel || undefined,
+        status: "جديد",
+        source: "google_sheet",
+        createdAt: new Date().toISOString(),
+      };
+      newlyAdded.push(newEntry);
+      addedCount++;
+    }
+  }
+
+  if (newlyAdded.length > 0) {
+    db.potentialCustomers.unshift(...newlyAdded);
+  }
+
+  writeDB(db);
+
+  const summaryParts: string[] = [];
+  if (addedCount > 0) summaryParts.push(`تمت إضافة ${addedCount} عميل جديد`);
+  if (updatedCount > 0) summaryParts.push(`تحديث ${updatedCount} عميل`);
+  if (skippedConvertedCount > 0) summaryParts.push(`تخطي ${skippedConvertedCount} تم عمل فاتورة لهم مسبقاً`);
+  if (summaryParts.length === 0) {
+    summaryParts.push(
+      totalParsed > 0
+        ? `البيانات محدّثة بالفعل (${totalParsed} سجل بالشيت دون تغييرات جديدة)`
+        : "لم يتم العثور على سجلات عملاء صالحة في الورقة"
+    );
+  }
+
+  return res.json({
+    status: "success",
+    potentialCustomers: db.potentialCustomers,
+    addedCount,
+    updatedCount,
+    totalParsed,
+    skippedConvertedCount,
+    settings: db.settings,
+    message: `تم الجلب من جوجل شيت بنجاح — ${summaryParts.join("، ")}.`,
+  });
 });
 
 // ==========================================
