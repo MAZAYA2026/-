@@ -387,11 +387,16 @@ export const EDUCATION_QUALIFIED_OPTIONS: {
   value: Exclude<PassportEducationProof, "" | "no_qualification" | "not_required_minor">;
   label: string;
 }[] = [
-  { value: "student", label: "طالب (إثبات قيد / كارنيه)" },
+  { value: "student", label: "مثبت بالبطاقة طالب مع إقرار بالاستمارة" },
+  { value: "recent_enrollment", label: "قيد دراسي حديث" },
   { value: "id_card", label: "المؤهل مثبت بالبطاقة" },
   { value: "previous_passport", label: "المؤهل مثبت بجواز سفر سابق" },
   { value: "attached_certificate", label: "مرفق شهادة المؤهل" },
   { value: "commercial_register", label: "سجل تجاري فردي" },
+  { value: "dual_nationality", label: "مزدوج الجنسية" },
+  { value: "five_trips", label: "خمس سفريات" },
+  { value: "valid_residency", label: "إقامة سارية" },
+  { value: "employee_or_retired", label: "موظف أو بالمعاش" },
 ];
 
 export const ABROAD_BIRTH_PROOF_OPTIONS: {
@@ -423,10 +428,15 @@ export const MILITARY_NOT_REQUIRED_PROOFS: {
 export function isQualifiedEducationProof(proof?: PassportEducationProof): boolean {
   return (
     proof === "student" ||
+    proof === "recent_enrollment" ||
     proof === "id_card" ||
     proof === "previous_passport" ||
     proof === "attached_certificate" ||
-    proof === "commercial_register"
+    proof === "commercial_register" ||
+    proof === "dual_nationality" ||
+    proof === "five_trips" ||
+    proof === "valid_residency" ||
+    proof === "employee_or_retired"
   );
 }
 
@@ -522,7 +532,7 @@ export function validatePassportCustomerReview(
 
   if (evalRes.needsEducationCheck) {
     if (!review.educationProof || review.educationProof === "not_required_minor") {
-      errors.push("إلزامي: اختر إثبات التعليم / المؤهل للعميل (فوق 15 سنة).");
+      errors.push("إلزامي: اختر مستند الضمان المالي للعميل (فوق 15 سنة).");
     } else if (review.educationProof === "no_qualification") {
       if (evalRes.isSeniorGuaranteeAge) {
         if (
@@ -535,7 +545,7 @@ export function validatePassportCustomerReview(
         }
       } else if (review.travelValidity !== "all_countries_guarantee") {
         errors.push(
-          `للأعمار أقل من ${rules.seniorGuaranteeMinAge} سنة لا يتاح خيار السعودية والأردن فقط؛ يلزم اختيار أحد بدائل إثبات التعليم أو دفع ضمان مالي ${rules.guaranteeAmountEgp} ج.م.`
+          `للأعمار أقل من ${rules.seniorGuaranteeMinAge} سنة لا يتاح خيار السعودية والأردن فقط؛ يلزم اختيار أحد بدائل مستند الضمان المالي أو دفع ضمان مالي ${rules.guaranteeAmountEgp} ج.م.`
         );
       }
     }
@@ -615,7 +625,7 @@ export function formatPassportReviewLabels(
     if (matchedEdu) {
       educationLabel = matchedEdu.label;
     } else if (review.educationProof === "no_qualification") {
-      educationLabel = "بدون مؤهل (لا يوجد إثبات تعليم)";
+      educationLabel = "بدون مؤهل (لا يوجد مستند ضمان مالي)";
     }
   }
 

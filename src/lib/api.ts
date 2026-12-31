@@ -426,6 +426,49 @@ export async function importInvoicesFromGoogleSheet(webhookUrl?: string): Promis
   return response.json();
 }
 
+export async function syncDeferredToGoogleSheets(webhookUrl?: string): Promise<{
+  status: string;
+  sheetSynced: boolean;
+  dedicatedSheetSynced?: boolean;
+  needsScriptUpdate?: boolean;
+  count: number;
+  unpaidCount: number;
+  totalRemaining: number;
+  message: string;
+  sheetError?: string;
+}> {
+  const response = await fetch("/api/sheets/webhook/sync-deferred", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ webhookUrl }),
+  });
+  const data = await safeReadJson<any>(response, "فشل حفظ بنود الآجل على جوجل شيت");
+  if (!response.ok) {
+    throw new Error(data.error || data.message || "فشل حفظ بنود الآجل على جوجل شيت");
+  }
+  return data;
+}
+
+export async function pullDeferredFromGoogleSheets(webhookUrl?: string): Promise<{
+  status: string;
+  invoices: Invoice[];
+  deferredCount: number;
+  unpaidCount: number;
+  restoredCount: number;
+  message: string;
+}> {
+  const response = await fetch("/api/sheets/webhook/pull-deferred", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ webhookUrl }),
+  });
+  const data = await safeReadJson<any>(response, "فشل استرجاع بنود الآجل من جوجل شيت");
+  if (!response.ok) {
+    throw new Error(data.error || data.message || "فشل استرجاع بنود الآجل من جوجل شيت");
+  }
+  return data;
+}
+
 export async function fetchGovernmentFines(): Promise<GovernmentFine[]> {
   const response = await fetch("/api/db/government-fines");
   if (!response.ok) {

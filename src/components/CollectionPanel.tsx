@@ -1,8 +1,8 @@
 import React, { useState, useMemo } from "react";
 import { Invoice, CollectionClosing, Employee } from "../types";
-import { createClosingOnServer, saveDB, fetchDB } from "../lib/api";
+import { createClosingOnServer, syncDeferredToGoogleSheets } from "../lib/api";
 import { getInvoiceDeferredSummary } from "../lib/deferred";
-import { DollarSign, Coins, TrendingUp, Calendar, Lock, BookOpen, AlertCircle, Sparkles, Check, FileText, Wallet } from "lucide-react";
+import { DollarSign, Coins, TrendingUp, Calendar, Lock, BookOpen, AlertCircle, Sparkles, Check, FileText, Wallet, RefreshCw } from "lucide-react";
 
 interface CollectionPanelProps {
   invoices: Invoice[];
@@ -22,6 +22,21 @@ export default function CollectionPanel({ invoices, closings, activeEmployee, on
   const [cashAmount, setCashAmount] = useState(0);
   const [deferredAmount, setDeferredAmount] = useState(0);
   const [closingNotes, setClosingNotes] = useState("");
+  const [syncingDeferred, setSyncingDeferred] = useState(false);
+  const [deferredSyncNotice, setDeferredSyncNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const handleSyncDeferredToSheet = async () => {
+    setSyncingDeferred(true);
+    setDeferredSyncNotice(null);
+    try {
+      const res = await syncDeferredToGoogleSheets();
+      setDeferredSyncNotice({ type: "success", text: res.message || "تم حفظ بنود الآجل على جوجل شيت بنجاح." });
+    } catch (err: any) {
+      setDeferredSyncNotice({ type: "error", text: err?.message || "تعذر حفظ بنود الآجل على جوجل شيت." });
+    } finally {
+      setSyncingDeferred(false);
+    }
+  };
 
   // Determine invoices that are active (created after the latest closing)
   const getLatestClosingDate = () => {
@@ -205,35 +220,61 @@ export default function CollectionPanel({ invoices, closings, activeEmployee, on
         </div>
 
         {(deferredOverview.unpaidCount > 0 || deferredOverview.recentPayments.length > 0) && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
-            <div className="bg-rose-950/50 border border-rose-700/60 rounded-xl p-3.5 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-bold text-rose-200 flex items-center gap-1.5">
-                  <Wallet className="w-4 h-4 text-rose-400" />
-                  <span>إجمالي الآجل غير المسدد حالياً ({deferredOverview.unpaidCount} فاتورة)</span>
+          <div className="space-y-3 pt-2 border-t border-slate-800">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="bg-rose-950/50 border border-rose-700/60 rounded-xl p-3.5 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-rose-200 flex items-center gap-1.5">
+                    <Wallet className="w-4 h-4 text-rose-400" />
+                    <span>إجمالي الآجل غير المسدد حالياً ({deferredOverview.unpaidCount} فاتورة)</span>
+                  </div>
+                  <div className="text-[10px] text-rose-300/80 mt-0.5">
+                    محفوظ تلقائياً في ورقة الآجل بجوجل شيت عند التسجيل أو السداد
+                  </div>
                 </div>
-                <div className="text-[10px] text-rose-300/80 mt-0.5">
-                  يظهر باللون الأحمر في شاشة الاستعلام ويمكن سداده وتوثيق الموظف المحصّل
+                <div className="font-mono text-xl font-black text-rose-400 whitespace-nowrap">
+                  {deferredOverview.totalUnpaid.toFixed(2)} ج.م
                 </div>
               </div>
-              <div className="font-mono text-xl font-black text-rose-400 whitespace-nowrap">
-                {deferredOverview.totalUnpaid.toFixed(2)} ج.م
+
+              <div className="bg-emerald-950/40 border border-emerald-700/50 rounded-xl p-3.5 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-emerald-200 flex items-center gap-1.5">
+                    <Check className="w-4 h-4 text-emerald-400" />
+                    <span>إجمالي سدادات الآجل المسجلة ({deferredOverview.recentPayments.length} عملية)</span>
+                  </div>
+                  <div className="text-[10px] text-emerald-300/80 mt-0.5">
+                    موثقة باسم الموظف الذي قام بالتحصيل وتاريخ السداد
+                  </div>
+                </div>
+                <div className="font-mono text-xl font-black text-emerald-400 whitespace-nowrap">
+                  {deferredOverview.recentPayments.reduce((s, p) => s + p.amount, 0).toFixed(2)} ج.م
+                </div>
               </div>
             </div>
 
-            <div className="bg-emerald-950/40 border border-emerald-700/50 rounded-xl p-3.5 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-bold text-emerald-200 flex items-center gap-1.5">
-                  <Check className="w-4 h-4 text-emerald-400" />
-                  <span>إجمالي سدادات الآجل المسجلة ({deferredOverview.recentPayments.length} عملية)</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={syncingDeferred}
+                onClick={handleSyncDeferredToSheet}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingDeferred ? "animate-spin" : ""}`} />
+                <span>{syncingDeferred ? "جاري حفظ بنود الآجل..." : "حفظ بنود الآجل على جوجل شيت"}</span>
+              </button>
+
+              {deferredSyncNotice && (
+                <div
+                  className={`text-xs font-bold px-3 py-1.5 rounded-lg border ${
+                    deferredSyncNotice.type === "success"
+                      ? "bg-emerald-950/70 border-emerald-600 text-emerald-200"
+                      : "bg-rose-950/70 border-rose-600 text-rose-200"
+                  }`}
+                >
+                  {deferredSyncNotice.text}
                 </div>
-                <div className="text-[10px] text-emerald-300/80 mt-0.5">
-                  موثقة باسم الموظف الذي قام بالتحصيل وتاريخ السداد
-                </div>
-              </div>
-              <div className="font-mono text-xl font-black text-emerald-400 whitespace-nowrap">
-                {deferredOverview.recentPayments.reduce((s, p) => s + p.amount, 0).toFixed(2)} ج.م
-              </div>
+              )}
             </div>
           </div>
         )}

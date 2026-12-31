@@ -1,8 +1,11 @@
 import { DetectedPortraitGeometry } from "./api";
 
 // Exact physical print proportions at 360 px/cm:
+// - Pre-AI cropped 4x6 cm personal portrait (2:3 ratio at 300 px/cm): 1200 x 1800 px
 // - Net portrait subject area: 4.5 cm x 5.5 cm -> 1620 x 1980 px (9:11)
 // - Outer card with 1.0 cm Arabic name strip: 4.5 cm x 6.5 cm -> 1620 x 2340 px (9:13)
+export const PORTRAIT_4X6_W = 1200;
+export const PORTRAIT_4X6_H = 1800;
 export const MASTER_W = 1620;
 export const MASTER_H = 1980;
 export const CARD_W = 1620;
@@ -229,8 +232,9 @@ function drawCropSafe(
 }
 
 /**
- * Stage 1: Pre-frames and centers the original portrait onto exact 2:3 official passport proportions
- * BEFORE AI retouching so the AI does not need to rotate, zoom, or warp facial geometry.
+ * Stage 1: Strictly crops the captured photo to exact 4x6 cm (2:3 ratio, 1200x1800 px) personal portrait
+ * dimensions BEFORE sending to OpenAI or Artguru, so AI enhancement processes ONLY the framed 4x6 portrait
+ * instead of the entire raw camera image.
  */
 export async function alignOriginalToPassportFrame(
   sourceDataUrl: string,
@@ -240,7 +244,8 @@ export async function alignOriginalToPassportFrame(
   const img = await loadImageElement(sourceDataUrl);
   const srcW = img.naturalWidth || img.width;
   const srcH = img.naturalHeight || img.height;
-  const targetRatio = MASTER_W / MASTER_H;
+  // Exact 4x6 personal photo aspect ratio (2:3)
+  const targetRatio = PORTRAIT_4X6_W / PORTRAIT_4X6_H;
 
   let cropX = 0;
   let cropY = 0;
@@ -253,26 +258,23 @@ export async function alignOriginalToPassportFrame(
     const rawFaceCenterX = (geometry.faceCenterX / 1000) * srcW;
 
     const headHeightPx = Math.max(srcH * 0.14, Math.min(srcH * 0.82, rawChin - rawHeadTop));
-    // Calibrated directly to 5.0 cm net from bottom of photo to top of head inside 4.5 x 5.5 cm (45 x 55 mm) net area:
-    // - Bottom of photo to top of head = EXACTLY 5.0 cm (50 mm = 90.9% of 55 mm), leaving 0.5 cm (9.09%) clean white headroom above head.
-    // - Head height (top of hair/hijab to chin) = ~3.1 cm (31 mm = 56.5% of 55 mm) + ~1.9 cm neck/shoulders = 5.0 cm net!
-    const desiredHeadFraction = Math.max(0.24, Math.min(0.82, 0.565 * options.zoomAdjust));
+    // Calibrated to exact 4x6 cm portrait (0.5 cm = 8.33% headroom, ~3.1 cm = 51.7% head height, ~2.4 cm chest/shoulders)
+    const desiredHeadFraction = Math.max(0.22, Math.min(0.84, 0.517 * options.zoomAdjust));
 
     cropH = headHeightPx / desiredHeadFraction;
     cropW = cropH * targetRatio;
 
     cropX = rawFaceCenterX - cropW * 0.5 - options.offsetX * cropW;
-    cropY = rawHeadTop - cropH * 0.0909 - options.offsetY * cropH;
+    cropY = rawHeadTop - cropH * 0.0833 - options.offsetY * cropH;
 
-    // Bottom-edge safety guard: if the original photo ends before cropY + cropH, gently reclaim up to 4%
-    // top headroom and shrink cropH cleanly so the torso never floats above a white strip at the bottom.
+    // Bottom-edge safety guard so shoulders stay cleanly anchored at the bottom edge
     if (Math.abs(options.offsetY) < 0.001 && cropY + cropH > srcH) {
       const overflow = cropY + cropH - srcH;
       const maxSafeShiftUp = Math.max(0, cropH * 0.04);
       cropY -= Math.min(overflow, maxSafeShiftUp);
       if (cropY + cropH > srcH) {
         const availableH = srcH - cropY;
-        const minAllowedCropH = headHeightPx / 0.82;
+        const minAllowedCropH = headHeightPx / 0.84;
         if (availableH >= minAllowedCropH) {
           cropH = availableH;
           cropW = cropH * targetRatio;
@@ -290,22 +292,21 @@ export async function alignOriginalToPassportFrame(
       cropH = cropW / targetRatio;
     }
     cropX = (srcW - cropW) / 2 - options.offsetX * cropW;
-    cropY = (srcH - cropH) * 0.0909 - options.offsetY * cropH;
+    cropY = (srcH - cropH) * 0.2 - options.offsetY * cropH;
   }
 
-  // Preserve FULL native resolution of the cropped original portrait — NEVER downsize!
-  const nativeWidth = Math.max(MASTER_W, Math.round(cropW));
-  const nativeHeight = Math.max(MASTER_H, Math.round(cropH));
+  // Output exact 4x6 (1200x1800) cropped portrait canvas — discards all surrounding captured background
+  const nativeWidth = PORTRAIT_4X6_W;
+  const nativeHeight = PORTRAIT_4X6_H;
 
   const masterCanvas = document.createElement("canvas");
   masterCanvas.width = nativeWidth;
   masterCanvas.height = nativeHeight;
   const masterCtx = masterCanvas.getContext("2d");
-  if (!masterCtx) throw new Error("تعذر تهيئة لوحة المعالجة عالية الدقة.");
+  if (!masterCtx) throw new Error("تعذر تهيئة لوحة القص لمقاس 4×6.");
   drawCropSafe(masterCtx, img, cropX, cropY, cropW, cropH, nativeWidth, nativeHeight);
 
-  // Preserve FULL native pixel dimensions (NEVER downsize!) while encoding as high-quality JPEG
-  // so uploads stay compact (~400KB-1.5MB instead of 10-20MB uncompressed PNG) and never trip proxy size/timeout limits.
+  // Encode cropped 4x6 portrait as crisp 0.95 JPEG ready for OpenAI / Artguru
   let nativeEditDataUrl = masterCanvas.toDataURL("image/jpeg", 0.95);
   if (nativeEditDataUrl.length > 6_000_000) {
     nativeEditDataUrl = masterCanvas.toDataURL("image/jpeg", 0.90);

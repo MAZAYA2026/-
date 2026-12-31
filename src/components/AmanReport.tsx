@@ -1110,6 +1110,8 @@ export default function AmanReport({
         }).filter(Boolean);
 
         const isPassportService = resolvedNames.some((n) => n.startsWith("#"));
+        // Restrict Citizens Movement Sheet customer insertion strictly to passport services starting with #
+        if (!isPassportService) return;
         const primaryService =
           resolvedNames.find((n) => n.startsWith("#") && !n.startsWith("##")) ||
           resolvedNames.find((n) => n.startsWith("##")) ||
@@ -1199,9 +1201,8 @@ export default function AmanReport({
   const filteredInvoiceCandidates = useMemo(() => {
     const rawQ = normalizeSearchDigits(invoiceSearchQuery).trim();
     if (!rawQ) {
-      // Show latest passport-service customers by default for instant access
-      const passportOnly = allInvoiceCandidates.filter((c) => c.isPassportService);
-      return (passportOnly.length > 0 ? passportOnly : allInvoiceCandidates).slice(0, 40);
+      // Show latest passport-service (#) customers by default for instant access
+      return allInvoiceCandidates.slice(0, 40);
     }
 
     const qLower = rawQ.toLowerCase();
@@ -2655,12 +2656,12 @@ export default function AmanReport({
                 </span>
                 <div>
                   <h3 className="font-black text-base sm:text-lg">
-                    إدراج عميل من الفواتير في كشف حركة المواطنين
+                    إدراج عميل من فواتير الجوازات (#) في كشف حركة المواطنين
                   </h3>
                   <p className="text-xs text-indigo-100 font-normal">
                     {targetInsertRowIndex !== null
-                      ? `ابحث برقم الفاتورة أو الاسم لإدراج العميل بحالته وغراماته في الصف رقم (${targetInsertRowIndex + 1})`
-                      : "ابحث برقم الفاتورة أو الاسم لإدراج العميل بكل حالاته وغراماته مباشرةً في الكشف"}
+                      ? `البحث في نطاق خدمات الجوازات (#) فقط — ابحث برقم الفاتورة أو الاسم للإدراج في الصف رقم (${targetInsertRowIndex + 1})`
+                      : "البحث في نطاق خدمات الجوازات (#) فقط — ابحث برقم الفاتورة أو الاسم لإدراج العميل بحالته وغراماته"}
                   </p>
                 </div>
               </div>

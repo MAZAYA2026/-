@@ -28,56 +28,13 @@ function doPost(e) {
 
       // --- Sheet 1: Invoices_الفواتير ---
       if (db.invoices && Array.isArray(db.invoices)) {
-        var invSheet = getOrCreateSheet(ss, "Invoices_الفواتير");
-        invSheet.clearContents();
-        var invHeaders = [
-          "رقم الفاتورة", "التاريخ", "الحالة", "الموظف", "مكان الحفظ (رقم الدرج)", 
-          "رسوم حكومية", "رسوم مكتب", "الإجمالي الكلي", "أسماء العملاء", "أرقام الهواتف", 
-          "الخدمات المطلوبة", "تفاصيل العملاء كاملة (JSON)"
-        ];
-        var invRows = [invHeaders];
-        for (var i = 0; i < db.invoices.length; i++) {
-          var inv = db.invoices[i];
-          var custNames = [];
-          var custPhones = [];
-          var servicesList = [];
-          if (inv.customers && Array.isArray(inv.customers)) {
-            for (var k = 0; k < inv.customers.length; k++) {
-              var c = inv.customers[k];
-              custNames.push(c.arabicName + (c.englishName ? " (" + c.englishName + ")" : ""));
-              if (c.phone) custPhones.push(c.phone);
-              if (c.services && Array.isArray(c.services)) {
-                for (var sIdx = 0; sIdx < c.services.length; sIdx++) {
-                  var srvObj = c.services[sIdx];
-                  var srvTxt = srvObj.serviceId + " x" + (srvObj.quantity || 1);
-                  if (srvObj.fineName || (srvObj.fineAmount && srvObj.fineAmount > 0)) {
-                    var fDisplay = srvObj.fineName ? (srvObj.fineName.indexOf("غرامة") === 0 ? srvObj.fineName : "غرامة " + srvObj.fineName) : "غرامة حكومية";
-                    srvTxt += " [" + fDisplay + " +" + (srvObj.fineAmount || 0) + " ج.م]";
-                  }
-                  servicesList.push(srvTxt);
-                }
-              }
-            }
-          }
-          invRows.push([
-            inv.invoiceId || "",
-            inv.date || "",
-            inv.status || "",
-            inv.employeeName || "",
-            inv.archiveDrawer || "",
-            inv.totalGov || 0,
-            inv.totalOffice || 0,
-            inv.totalAmount || 0,
-            custNames.join(" | "),
-            custPhones.join(" | "),
-            servicesList.join(" , "),
-            JSON.stringify(inv.customers || [])
-          ]);
-        }
-        if (invRows.length > 0) {
-          invSheet.getRange(1, 1, invRows.length, invRows[0].length).setValues(invRows);
-          formatHeader(invSheet, invHeaders.length);
-        }
+        writeInvoicesSheet(ss, db.invoices);
+      }
+
+      // --- Sheet 1B: Deferred_الآجل (بنود الآجل وسجل السداد) ---
+      var deferredInput = contents.deferredRecords || db.deferredRecords || null;
+      if (Array.isArray(deferredInput) || (db.invoices && Array.isArray(db.invoices))) {
+        writeDeferredSheet(ss, db.invoices || [], deferredInput);
       }
 
       // --- Sheet 2: Services_الخدمات_والاسعار ---
@@ -702,65 +659,37 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 6. Direct Specific Invoices Push / Sync
+    // 6. Direct Specific Invoices Push / Sync (also updates Deferred_الآجل automatically)
     if (action === "push_invoices") {
       var invoicesList = contents.invoices || (contents.db && contents.db.invoices) || [];
       if (Array.isArray(invoicesList)) {
-        var invSheet = getOrCreateSheet(ss, "Invoices_الفواتير");
-        invSheet.clearContents();
-        var invHeaders = [
-          "رقم الفاتورة", "التاريخ", "الحالة", "الموظف", "مكان الحفظ (رقم الدرج)", 
-          "رسوم حكومية", "رسوم مكتب", "الإجمالي الكلي", "أسماء العملاء", "أرقام الهواتف", 
-          "الخدمات المطلوبة", "تفاصيل العملاء كاملة (JSON)"
-        ];
-        var invRows = [invHeaders];
-        for (var ii = 0; ii < invoicesList.length; ii++) {
-          var invItem = invoicesList[ii];
-          var cNames = [];
-          var cPhones = [];
-          var sList = [];
-          if (invItem.customers && Array.isArray(invItem.customers)) {
-            for (var ki = 0; ki < invItem.customers.length; ki++) {
-              var ci = invItem.customers[ki];
-              cNames.push(ci.arabicName + (ci.englishName ? " (" + ci.englishName + ")" : ""));
-              if (ci.phone) cPhones.push(ci.phone);
-              if (ci.services && Array.isArray(ci.services)) {
-                for (var si = 0; si < ci.services.length; si++) {
-                  var so = ci.services[si];
-                  var st = so.serviceId + " x" + (so.quantity || 1);
-                  if (so.fineName || (so.fineAmount && so.fineAmount > 0)) {
-                    var fd = so.fineName ? (so.fineName.indexOf("غرامة") === 0 ? so.fineName : "غرامة " + so.fineName) : "غرامة حكومية";
-                    st += " [" + fd + " +" + (so.fineAmount || 0) + " ج.م]";
-                  }
-                  sList.push(st);
-                }
-              }
-            }
-          }
-          invRows.push([
-            invItem.invoiceId || "",
-            invItem.date || "",
-            invItem.status || "",
-            invItem.employeeName || "",
-            invItem.archiveDrawer || "",
-            invItem.totalGov || 0,
-            invItem.totalOffice || 0,
-            invItem.totalAmount || 0,
-            cNames.join(" | "),
-            cPhones.join(" | "),
-            sList.join(" , "),
-            JSON.stringify(invItem.customers || [])
-          ]);
-        }
-        if (invRows.length > 0) {
-          invSheet.getRange(1, 1, invRows.length, invRows[0].length).setValues(invRows);
-          formatHeader(invSheet, invHeaders.length);
-        }
+        writeInvoicesSheet(ss, invoicesList);
+        writeDeferredSheet(ss, invoicesList, contents.deferredRecords || null);
+        SpreadsheetApp.flush();
         return ContentService.createTextOutput(JSON.stringify({ 
           status: "success", 
-          message: "تم حفظ وتحديث ورقة الفواتير بملف جوجل شيت بنجاح! 🧾✅" 
+          sheetSynced: true,
+          message: "تم حفظ وتحديث ورقة الفواتير وورقة بنود الآجل (Deferred_الآجل) بملف جوجل شيت بنجاح! 🧾✅" 
         })).setMimeType(ContentService.MimeType.JSON);
       }
+    }
+
+    // 6.5 Direct Specific Deferred Items Push / Sync (Deferred_الآجل)
+    if (action === "push_deferred" || action === "sync_deferred") {
+      var defInvoices = contents.invoices || (contents.db && contents.db.invoices) || [];
+      var defList = contents.deferredRecords || (contents.db && contents.db.deferredRecords) || null;
+      var defWrittenCount = writeDeferredSheet(ss, Array.isArray(defInvoices) ? defInvoices : [], Array.isArray(defList) ? defList : null);
+      if (Array.isArray(defInvoices) && defInvoices.length > 0) {
+        writeInvoicesSheet(ss, defInvoices);
+      }
+      SpreadsheetApp.flush();
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        sheetSynced: true,
+        dedicatedSheetSynced: true,
+        count: defWrittenCount,
+        message: "تم حفظ وتحديث " + defWrittenCount + " بند آجل في ورقة (Deferred_الآجل) وورقة الفواتير بجوجل شيت بنجاح! 💰✅"
+      })).setMimeType(ContentService.MimeType.JSON);
     }
 
     // 7. Direct Specific Employees & Permissions Push
@@ -856,7 +785,8 @@ function doGet(e) {
       governmentFines: [],
       amanReport: [],
       amanPostponedRows: [],
-      employees: []
+      employees: [],
+      deferredRecords: []
     };
 
     // 1. Read Settings
@@ -899,7 +829,7 @@ function doGet(e) {
       }
     }
 
-    // 3. Read Invoices
+    // 3. Read Invoices (including deferred columns 13-19)
     var invSheet = ss.getSheetByName("Invoices_الفواتير");
     if (invSheet) {
       var invValues = invSheet.getDataRange().getValues();
@@ -912,7 +842,21 @@ function doGet(e) {
               custData = JSON.parse(row[11]);
             } catch(e) {}
           }
-          db.invoices.push({
+          var defMeta = null;
+          if (row[18]) {
+            try {
+              defMeta = JSON.parse(row[18]);
+            } catch(e) {}
+          }
+          var dAmt = defMeta && defMeta.deferredAmount !== undefined ? Number(defMeta.deferredAmount) || 0 : (Number(row[12]) || 0);
+          var dPaid = defMeta && defMeta.deferredPaidAmount !== undefined ? Number(defMeta.deferredPaidAmount) || 0 : (Number(row[13]) || 0);
+          var dRem = defMeta && defMeta.deferredRemaining !== undefined ? Number(defMeta.deferredRemaining) || 0 : (row[14] !== "" && row[14] !== undefined ? Number(row[14]) || 0 : Math.max(0, dAmt - dPaid));
+          var dNotes = defMeta && defMeta.deferredNotes !== undefined ? String(defMeta.deferredNotes || "") : String(row[16] || "");
+          var dRecBy = defMeta && defMeta.deferredRecordedBy ? String(defMeta.deferredRecordedBy) : String(row[17] || "");
+          var dRecAt = defMeta && defMeta.deferredRecordedAt ? String(defMeta.deferredRecordedAt) : "";
+          var dPays = defMeta && Array.isArray(defMeta.deferredPayments) ? defMeta.deferredPayments : [];
+
+          var invObj = {
             invoiceId: Number(row[0]) || row[0],
             date: formatSheetDate(row[1]),
             status: row[2] || "جديد",
@@ -922,7 +866,75 @@ function doGet(e) {
             totalOffice: Number(row[6]) || 0,
             totalAmount: Number(row[7]) || 0,
             customers: custData
-          });
+          };
+          if (dAmt > 0 || dPaid > 0 || dPays.length > 0 || dNotes) {
+            invObj.deferredAmount = dAmt;
+            invObj.deferredPaidAmount = dPaid;
+            invObj.deferredRemaining = dRem;
+            invObj.deferredNotes = dNotes;
+            if (dRecBy) invObj.deferredRecordedBy = dRecBy;
+            if (dRecAt) invObj.deferredRecordedAt = dRecAt;
+            invObj.deferredPayments = dPays;
+          }
+          db.invoices.push(invObj);
+        }
+      }
+    }
+
+    // 3B. Read Dedicated Deferred Sheet (Deferred_الآجل) and merge onto invoices
+    var defSheet = findExistingSheet(ss, ["Deferred_الآجل", "Deferred_الاجل", "بنود_الآجل", "بنود الآجل", "الآجل", "الاجل", "Deferred"]);
+    if (defSheet) {
+      var defValues = defSheet.getDataRange().getValues();
+      var invById = {};
+      for (var m = 0; m < db.invoices.length; m++) {
+        invById[String(db.invoices[m].invoiceId)] = db.invoices[m];
+      }
+      for (var dr = 1; dr < defValues.length; dr++) {
+        var dRow = defValues[dr];
+        if (!dRow[0]) continue;
+        var dJson = null;
+        if (dRow[15]) {
+          try {
+            dJson = JSON.parse(dRow[15]);
+          } catch(e) {}
+        }
+        var recInvId = Number(dRow[0]) || dRow[0];
+        var recAmt = dJson && dJson.deferredAmount !== undefined ? Number(dJson.deferredAmount) || 0 : (Number(dRow[5]) || 0);
+        var recPaid = dJson && dJson.deferredPaidAmount !== undefined ? Number(dJson.deferredPaidAmount) || 0 : (Number(dRow[6]) || 0);
+        var recRem = dJson && dJson.deferredRemaining !== undefined ? Number(dJson.deferredRemaining) || 0 : Math.max(0, recAmt - recPaid);
+        var recNotes = dJson && dJson.deferredNotes !== undefined ? String(dJson.deferredNotes || "") : String(dRow[9] || "");
+        var recBy = dJson && dJson.deferredRecordedBy ? String(dJson.deferredRecordedBy) : String(dRow[10] || "");
+        var recAt = dJson && dJson.deferredRecordedAt ? String(dJson.deferredRecordedAt) : String(dRow[11] || "");
+        var recPayments = dJson && Array.isArray(dJson.deferredPayments) ? dJson.deferredPayments : [];
+
+        var defRec = {
+          invoiceId: recInvId,
+          date: formatSheetDate(dRow[1]),
+          customerNames: String(dRow[2] || ""),
+          phones: String(dRow[3] || ""),
+          totalAmount: Number(dRow[4]) || 0,
+          deferredAmount: recAmt,
+          deferredPaidAmount: recPaid,
+          deferredRemaining: recRem,
+          deferredNotes: recNotes,
+          deferredRecordedBy: recBy,
+          deferredRecordedAt: recAt,
+          deferredPayments: recPayments
+        };
+        db.deferredRecords.push(defRec);
+
+        var targetInv = invById[String(recInvId)];
+        if (targetInv && (recAmt > 0 || recPayments.length > 0 || recNotes)) {
+          var existingPays = Array.isArray(targetInv.deferredPayments) ? targetInv.deferredPayments : [];
+          if (!targetInv.deferredAmount || recPayments.length >= existingPays.length) {
+            targetInv.deferredAmount = recAmt;
+            targetInv.deferredPaidAmount = recPaid;
+            targetInv.deferredRemaining = recRem;
+            targetInv.deferredNotes = recNotes;
+            if (recBy) targetInv.deferredRecordedBy = recBy;
+            if (recAt) targetInv.deferredRecordedAt = recAt;
+            targetInv.deferredPayments = recPayments;
+          }
         }
       }
     }
@@ -1199,4 +1211,244 @@ function formatHeader(sheet, numCols) {
     range.setFontWeight("bold");
     range.setHorizontalAlignment("center");
   } catch(e) {}
+}
+
+function findExistingSheet(ss, candidates) {
+  if (!Array.isArray(candidates)) candidates = [candidates];
+  var allSheets = ss.getSheets();
+  for (var i = 0; i < candidates.length; i++) {
+    var cand = String(candidates[i] || "").trim().toLowerCase();
+    if (!cand) continue;
+    for (var j = 0; j < allSheets.length; j++) {
+      if (allSheets[j].getName().trim().toLowerCase() === cand) {
+        return allSheets[j];
+      }
+    }
+  }
+  return null;
+}
+
+function extractCleanCustomers(customers) {
+  if (!Array.isArray(customers)) return [];
+  var cleaned = [];
+  for (var i = 0; i < customers.length; i++) {
+    var c = customers[i];
+    if (!c) continue;
+    var copy = {};
+    for (var key in c) {
+      if (Object.prototype.hasOwnProperty.call(c, key) && key !== "__deferredMeta") {
+        copy[key] = c[key];
+      }
+    }
+    cleaned.push(copy);
+  }
+  return cleaned;
+}
+
+function getInvoiceDeferredInfo(inv) {
+  var amt = Math.max(0, Number(inv.deferredAmount) || 0);
+  var pays = Array.isArray(inv.deferredPayments) ? inv.deferredPayments : [];
+  var paidFromPays = 0;
+  for (var p = 0; p < pays.length; p++) {
+    paidFromPays += Math.max(0, Number(pays[p].amount) || 0);
+  }
+  var paid = Math.max(paidFromPays, Math.max(0, Number(inv.deferredPaidAmount) || 0));
+  var rem = amt > 0 ? Math.max(0, Math.round((amt - paid) * 100) / 100) : 0;
+  var statusText = amt > 0 ? (rem > 0.009 ? "متبقي آجل" : "تم السداد بالكامل") : "";
+  var lastPay = pays.length > 0 ? pays[pays.length - 1] : null;
+  return {
+    deferredAmount: amt,
+    deferredPaidAmount: paid,
+    deferredRemaining: rem,
+    deferredStatus: statusText,
+    deferredNotes: String(inv.deferredNotes || ""),
+    deferredRecordedBy: String(inv.deferredRecordedBy || ""),
+    deferredRecordedAt: String(inv.deferredRecordedAt || ""),
+    deferredPayments: pays,
+    lastCollector: lastPay ? String(lastPay.collectedBy || "") : "",
+    lastPaidAt: lastPay ? String(lastPay.paidAt || "") : ""
+  };
+}
+
+function writeInvoicesSheet(ss, invoicesList) {
+  var invSheet = getOrCreateSheet(ss, "Invoices_الفواتير");
+  invSheet.clearContents();
+  var invHeaders = [
+    "رقم الفاتورة", "التاريخ", "الحالة", "الموظف", "مكان الحفظ (رقم الدرج)",
+    "رسوم حكومية", "رسوم مكتب", "الإجمالي الكلي", "أسماء العملاء", "أرقام الهواتف",
+    "الخدمات المطلوبة", "تفاصيل العملاء كاملة (JSON)",
+    "المبلغ الآجل", "المسدد من الآجل", "المتبقي آجل", "حالة الآجل",
+    "ملاحظات الآجل", "مسجل الآجل / المحصّل", "بيانات وسجل الآجل (JSON)"
+  ];
+  var invRows = [invHeaders];
+  for (var i = 0; i < invoicesList.length; i++) {
+    var inv = invoicesList[i];
+    var custNames = [];
+    var custPhones = [];
+    var servicesList = [];
+    var cleanCusts = extractCleanCustomers(inv.customers || []);
+    for (var k = 0; k < cleanCusts.length; k++) {
+      var c = cleanCusts[k];
+      custNames.push((c.arabicName || "") + (c.englishName ? " (" + c.englishName + ")" : ""));
+      if (c.phone) custPhones.push(c.phone);
+      if (c.services && Array.isArray(c.services)) {
+        for (var sIdx = 0; sIdx < c.services.length; sIdx++) {
+          var srvObj = c.services[sIdx];
+          var srvTxt = srvObj.serviceId + " x" + (srvObj.quantity || 1);
+          if (srvObj.fineName || (srvObj.fineAmount && srvObj.fineAmount > 0)) {
+            var fDisplay = srvObj.fineName ? (srvObj.fineName.indexOf("غرامة") === 0 ? srvObj.fineName : "غرامة " + srvObj.fineName) : "غرامة حكومية";
+            srvTxt += " [" + fDisplay + " +" + (srvObj.fineAmount || 0) + " ج.م]";
+          }
+          servicesList.push(srvTxt);
+        }
+      }
+    }
+    var defInfo = getInvoiceDeferredInfo(inv);
+    var hasDef = defInfo.deferredAmount > 0 || defInfo.deferredPayments.length > 0 || defInfo.deferredNotes;
+    var whoDeferred = defInfo.lastCollector
+      ? (defInfo.deferredRecordedBy ? (defInfo.deferredRecordedBy + " / محصّل: " + defInfo.lastCollector) : defInfo.lastCollector)
+      : defInfo.deferredRecordedBy;
+
+    invRows.push([
+      inv.invoiceId || "",
+      inv.date || "",
+      inv.status || "",
+      inv.employeeName || "",
+      inv.archiveDrawer || "",
+      inv.totalGov || 0,
+      inv.totalOffice || 0,
+      inv.totalAmount || 0,
+      custNames.join(" | "),
+      custPhones.join(" | "),
+      servicesList.join(" , "),
+      JSON.stringify(cleanCusts),
+      defInfo.deferredAmount,
+      defInfo.deferredPaidAmount,
+      defInfo.deferredRemaining,
+      defInfo.deferredStatus,
+      defInfo.deferredNotes,
+      whoDeferred,
+      hasDef ? JSON.stringify({
+        deferredAmount: defInfo.deferredAmount,
+        deferredPaidAmount: defInfo.deferredPaidAmount,
+        deferredRemaining: defInfo.deferredRemaining,
+        deferredNotes: defInfo.deferredNotes,
+        deferredRecordedBy: defInfo.deferredRecordedBy,
+        deferredRecordedAt: defInfo.deferredRecordedAt,
+        deferredPayments: defInfo.deferredPayments
+      }) : ""
+    ]);
+  }
+  if (invRows.length > 0) {
+    invSheet.getRange(1, 1, invRows.length, invHeaders.length).setValues(invRows);
+    formatHeader(invSheet, invHeaders.length);
+  }
+}
+
+function writeDeferredSheet(ss, invoicesList, explicitDeferredRecords) {
+  var defSheet = findOrCreateSheet(ss, ["Deferred_الآجل", "Deferred_الاجل", "بنود_الآجل", "بنود الآجل", "الآجل", "الاجل", "Deferred"], "Deferred_الآجل");
+  defSheet.clearContents();
+  var defHeaders = [
+    "رقم الفاتورة", "تاريخ الفاتورة", "أسماء العملاء", "أرقام الهواتف",
+    "إجمالي الفاتورة", "المبلغ الآجل", "المسدد من الآجل", "المتبقي آجل",
+    "حالة الآجل", "ملاحظات الآجل", "سُجل الآجل بواسطة", "تاريخ تسجيل الآجل",
+    "آخر موظف محصّل", "تاريخ آخر سداد", "سجل دفعات السداد", "بيانات الآجل كاملة (JSON)"
+  ];
+  var defRows = [defHeaders];
+  var records = [];
+
+  if (Array.isArray(explicitDeferredRecords) && explicitDeferredRecords.length > 0) {
+    records = explicitDeferredRecords;
+  } else if (Array.isArray(invoicesList)) {
+    for (var i = 0; i < invoicesList.length; i++) {
+      var inv = invoicesList[i];
+      var info = getInvoiceDeferredInfo(inv);
+      if (info.deferredAmount > 0 || info.deferredPayments.length > 0) {
+        var names = [];
+        var phones = [];
+        if (Array.isArray(inv.customers)) {
+          for (var c = 0; c < inv.customers.length; c++) {
+            if (inv.customers[c].arabicName) names.push(inv.customers[c].arabicName);
+            if (inv.customers[c].phone) phones.push(inv.customers[c].phone);
+          }
+        }
+        records.push({
+          invoiceId: inv.invoiceId || "",
+          date: inv.date || "",
+          customerNames: names.join(" | "),
+          phones: phones.join(" | "),
+          totalAmount: Number(inv.totalAmount) || 0,
+          deferredAmount: info.deferredAmount,
+          deferredPaidAmount: info.deferredPaidAmount,
+          deferredRemaining: info.deferredRemaining,
+          deferredStatus: info.deferredStatus,
+          deferredNotes: info.deferredNotes,
+          deferredRecordedBy: info.deferredRecordedBy,
+          deferredRecordedAt: info.deferredRecordedAt,
+          deferredPayments: info.deferredPayments
+        });
+      }
+    }
+  }
+
+  for (var r = 0; r < records.length; r++) {
+    var rec = records[r];
+    var pays = Array.isArray(rec.deferredPayments) ? rec.deferredPayments : [];
+    var lastPay = pays.length > 0 ? pays[pays.length - 1] : null;
+    var paySummary = [];
+    for (var p = 0; p < pays.length; p++) {
+      paySummary.push((pays[p].amount || 0) + " ج.م (" + (pays[p].collectedBy || "") + " - " + formatSheetDate(pays[p].paidAt) + ")");
+    }
+    var remVal = Number(rec.deferredRemaining) || 0;
+    var statusLabel = rec.deferredStatus || (remVal > 0.009 ? "متبقي آجل" : "تم السداد بالكامل");
+    defRows.push([
+      rec.invoiceId || "",
+      formatSheetDate(rec.date),
+      rec.customerNames || "",
+      rec.phones || "",
+      Number(rec.totalAmount) || 0,
+      Number(rec.deferredAmount) || 0,
+      Number(rec.deferredPaidAmount) || 0,
+      remVal,
+      statusLabel,
+      rec.deferredNotes || "",
+      rec.deferredRecordedBy || "",
+      formatSheetDate(rec.deferredRecordedAt),
+      lastPay ? (lastPay.collectedBy || "") : "",
+      lastPay ? formatSheetDate(lastPay.paidAt) : "",
+      paySummary.join(" | "),
+      JSON.stringify({
+        invoiceId: rec.invoiceId || "",
+        deferredAmount: Number(rec.deferredAmount) || 0,
+        deferredPaidAmount: Number(rec.deferredPaidAmount) || 0,
+        deferredRemaining: remVal,
+        deferredNotes: rec.deferredNotes || "",
+        deferredRecordedBy: rec.deferredRecordedBy || "",
+        deferredRecordedAt: rec.deferredRecordedAt || "",
+        deferredPayments: pays
+      })
+    ]);
+  }
+
+  defSheet.getRange(1, 1, defRows.length, defHeaders.length).setValues(defRows);
+  formatHeader(defSheet, defHeaders.length);
+  try {
+    defSheet.setColumnWidth(1, 100);
+    defSheet.setColumnWidth(2, 120);
+    defSheet.setColumnWidth(3, 240);
+    defSheet.setColumnWidth(4, 140);
+    defSheet.setColumnWidth(5, 110);
+    defSheet.setColumnWidth(6, 110);
+    defSheet.setColumnWidth(7, 110);
+    defSheet.setColumnWidth(8, 110);
+    defSheet.setColumnWidth(9, 130);
+    defSheet.setColumnWidth(10, 220);
+    defSheet.setColumnWidth(11, 150);
+    defSheet.setColumnWidth(12, 130);
+    defSheet.setColumnWidth(13, 150);
+    defSheet.setColumnWidth(14, 130);
+    defSheet.setColumnWidth(15, 280);
+    defSheet.setColumnWidth(16, 260);
+  } catch(cwErr) {}
+  return defRows.length - 1;
 }`;

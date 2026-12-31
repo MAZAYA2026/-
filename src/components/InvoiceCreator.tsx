@@ -2,10 +2,10 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import { Service, CustomerInput, Invoice, InvoiceStatus, AppSettings, Employee, DictionaryItem, GovernmentFine, DEFAULT_APPLICANT_CAPACITIES, PotentialCustomer } from "../types";
 import { createInvoiceOnServer, saveDictionaryWord } from "../lib/api";
 import { calculateWorkingDaysDeliveryDate, getArabicDayName, isNonWorkingDay, recalculateCustomerServicesDeliveryDates } from "../lib/businessDays";
-import { generateWhatsAppWelcomeMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart, invoiceHasPassportService } from "../lib/whatsapp";
+import { generateWhatsAppWelcomeMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart, invoiceHasPassportService, generateFirstContactWhatsAppMessage, buildFirstContactTemplateVariables, normalizePhoneToE164 } from "../lib/whatsapp";
 import { breakdownArabicName, extractAtomicWordTokens, normalizeArabic } from "../lib/dictionary";
 import { playLanguageWarningSound } from "../lib/audio";
-import { Plus, Trash2, FileText, UserPlus, Sparkles, Printer, Send, Check, AlertCircle, Info, Calendar, BookOpen, ShieldAlert, CalendarCheck, AlertTriangle, Volume2, Users, Camera, CheckSquare, Square, Search, X, RefreshCw, ChevronDown, ChevronUp, Lock } from "lucide-react";
+import { Plus, Trash2, FileText, UserPlus, Sparkles, Printer, Send, Check, CheckCircle2, AlertCircle, Info, Calendar, BookOpen, ShieldAlert, CalendarCheck, AlertTriangle, Volume2, Users, Camera, CheckSquare, Square, Search, X, RefreshCw, ChevronDown, ChevronUp, Lock } from "lucide-react";
 import ThermalReceipt from "./ThermalReceipt";
 import DocumentScannerModal, { DocumentScanMeta } from "./DocumentScannerModal";
 import { getCustomerTheme, getArabicOrdinalLabel, getServiceItemTheme } from "../lib/customerVisualThemes";
@@ -59,6 +59,15 @@ export default function InvoiceCreator({
   const [collapsedCustomers, setCollapsedCustomers] = useState<Record<number, boolean>>({});
   const [collapsedServices, setCollapsedServices] = useState<Record<string, boolean>>({});
   const [expandedServiceDetails, setExpandedServiceDetails] = useState<Record<string, boolean>>({});
+  // Anti-distraction accordion states: opening a service collapses Step 2; finishing Row 1 collapses Row 1 & opens Row 2; finishing Row 2 inputs collapses Profession+NID row
+  const [collapsedStep2ByCustomer, setCollapsedStep2ByCustomer] = useState<Record<number, boolean>>({});
+  const [activePassportZone, setActivePassportZone] = useState<Record<number, "row1" | "row2">>({});
+  const [collapsedRow2Inputs, setCollapsedRow2Inputs] = useState<Record<number, boolean>>({});
+  // Automatic first-contact WhatsApp verification status per customer phone
+  const [phoneVerifyStatus, setPhoneVerifyStatus] = useState<
+    Record<number, { phone: string; state: "sending" | "sent" | "error"; message: string }>
+  >({});
+  const verifiedPhonesRef = useRef<Set<string>>(new Set());
   const [deferredAmountInput, setDeferredAmountInput] = useState<string>("");
   const [deferredNotesInput, setDeferredNotesInput] = useState<string>("");
   const [loading, setLoading] = useState(false);
@@ -688,11 +697,26 @@ export default function InvoiceCreator({
       [serviceKey]: Boolean(matched),
     }));
 
-    // Smooth counter workflow: once the first valid service is selected, auto-focus customer Arabic name after Step 2 mounts
+    // Once a valid service is picked, reopen Step 2 customer inputs and focus the appropriate zone
+    if (matched) {
+      setCollapsedStep2ByCustomer((prev) => ({ ...prev, [cIdx]: false }));
+      if (isPass) {
+        const row1Ready = isPassportRow1Complete(updated[cIdx], cIdx);
+        setActivePassportZone((prev) => ({
+          ...prev,
+          [cIdx]: row1Ready ? "row2" : "row1",
+        }));
+      }
+    }
+
+    // Smooth counter workflow: once the first valid service is selected, auto-focus the first field (Phone for passports, Arabic name otherwise)
     if (!wasUnlocked && nowUnlocked) {
       setTimeout(() => {
-        const nameInput = document.getElementById(`customer-arabic-name-${cIdx}`) as HTMLInputElement | null;
-        nameInput?.focus();
+        const firstInputId = isPass ? `customer-phone-${cIdx}` : `customer-arabic-name-${cIdx}`;
+        const firstInput =
+          (document.getElementById(firstInputId) as HTMLInputElement | null) ||
+          (document.getElementById(`customer-arabic-name-${cIdx}`) as HTMLInputElement | null);
+        firstInput?.focus();
       }, 60);
     }
   };
@@ -949,6 +973,13 @@ export default function InvoiceCreator({
         }
         return next;
       });
+      // Auto-collapse Profession + National ID row immediately once 14-digit valid NID & Arabic profession are both ready
+      const profReady =
+        updated[cIdx].profession.trim().length > 0 &&
+        !/[a-zA-Z]/.test(updated[cIdx].profession);
+      if (profReady) {
+        setCollapsedRow2Inputs((prev) => ({ ...prev, [cIdx]: true }));
+      }
     }
   };
 
@@ -968,6 +999,9 @@ export default function InvoiceCreator({
         nextCust.profession = suggestedProfession;
       }
       updated[cIdx] = syncQualificationFineOnCustomer(nextCust);
+      if (isPassportRow2InputsComplete(updated[cIdx])) {
+        setCollapsedRow2Inputs((cPrev) => (cPrev[cIdx] ? cPrev : { ...cPrev, [cIdx]: true }));
+      }
       return updated;
     });
     setErrors((prev) => {
@@ -978,6 +1012,33 @@ export default function InvoiceCreator({
       }
       return next;
     });
+  };
+
+  const isPassportRow2InputsComplete = (cust: CustomerInput): boolean => {
+    const profOk = cust.profession.trim().length > 0 && !/[a-zA-Z]/.test(cust.profession);
+    const parsed = parseEgyptianNationalId(cust.nationalId, passportRules.abroadGovCode);
+    return profOk && parsed.valid;
+  };
+
+  const isPassportRow1Complete = (cust: CustomerInput, cIdx: number): boolean => {
+    const cleanPhone = (cust.phone || "").trim();
+    const phoneOk = cIdx === 0 ? cleanPhone.length >= 11 : true;
+    const nameOk = cust.arabicName.trim().length >= 2 && !/[a-zA-Z]/.test(cust.arabicName);
+    const capacityOk = Boolean(cust.applicantCapacity && cust.applicantCapacity.trim());
+    const translationOk = isMandatoryPassportTranslationOption(cust.englishNameOption);
+    return phoneOk && nameOk && capacityOk && translationOk;
+  };
+
+  const advanceToPassportRow2 = (cIdx: number, nextCust: CustomerInput) => {
+    if (!isPassportRow1Complete(nextCust, cIdx)) return;
+    setActivePassportZone((prev) => ({ ...prev, [cIdx]: "row2" }));
+    window.setTimeout(() => {
+      const targetId = nextCust.profession.trim()
+        ? `customer-national-id-${cIdx}`
+        : `customer-profession-${cIdx}`;
+      const el = document.getElementById(targetId) as HTMLInputElement | null;
+      el?.focus();
+    }, 60);
   };
 
   const handlePhoneChange = (cIdx: number, val: string) => {
@@ -996,6 +1057,108 @@ export default function InvoiceCreator({
         return cust;
       });
     });
+    // Clear stale verification banner if the phone number changed
+    setPhoneVerifyStatus((prev) => {
+      if (prev[cIdx] && prev[cIdx].phone !== numeric) {
+        const next = { ...prev };
+        delete next[cIdx];
+        return next;
+      }
+      return prev;
+    });
+  };
+
+  // Automatically send First-Contact WhatsApp template when exiting the phone field to verify the number is valid & registered
+  const handlePhoneBlur = async (cIdx: number, forceRetry = false) => {
+    const cust = customers[cIdx];
+    const rawPhone = (cust?.phone || "").trim();
+    if (!rawPhone) return;
+
+    // Require a complete phone number (11 digits for Egyptian mobile or valid international E.164 >= 10 digits)
+    const digitsOnly = rawPhone.replace(/\D/g, "");
+    const e164 = normalizePhoneToE164(rawPhone);
+    if (!e164 || digitsOnly.length < 11) return;
+
+    if (!forceRetry && verifiedPhonesRef.current.has(digitsOnly)) {
+      return;
+    }
+
+    verifiedPhonesRef.current.add(digitsOnly);
+    setPhoneVerifyStatus((prev) => ({
+      ...prev,
+      [cIdx]: {
+        phone: rawPhone,
+        state: "sending",
+        message: "جاري إرسال رسالة قالب عميل أول مرة للتحقق من صحة الرقم...",
+      },
+    }));
+
+    try {
+      const customerName = cust?.arabicName?.trim() || "";
+      const topic = "تأكيد تسجيل رقم الواتساب الخاص بمعاملتكم في المكتب";
+      const freeTextBody = generateFirstContactWhatsAppMessage({
+        customerName,
+        topic,
+        employeeName: activeEmployee?.name,
+        settings,
+      });
+      const variables = buildFirstContactTemplateVariables({
+        customerName,
+        topic,
+        employeeName: activeEmployee?.name,
+        settings,
+        fullMessage: freeTextBody,
+      });
+
+      const result = await dispatchWhatsAppViaMojeebSmart({
+        scenario: "firstContact",
+        settings,
+        to: rawPhone,
+        freeTextBody,
+        variables,
+        idempotencyKey: `phone-verify-${digitsOnly}-${Math.floor(Date.now() / 15000)}`,
+      });
+
+      if (!result.success) {
+        verifiedPhonesRef.current.delete(digitsOnly);
+        playLanguageWarningSound(true);
+        setPhoneVerifyStatus((prev) => ({
+          ...prev,
+          [cIdx]: {
+            phone: rawPhone,
+            state: "error",
+            message: result.error
+              ? `تعذر التحقق من الرقم (قد يكون غير صحيح أو غير مسجل): ${result.error}`
+              : "تعذر إرسال رسالة التحقق — تأكد من صحة الرقم أو تسجيله على واتساب.",
+          },
+        }));
+        return;
+      }
+
+      const modeText =
+        result.dispatchMode === "template" && result.templateName
+          ? `قالب "${result.templateName}"`
+          : "رسالة أول مرة";
+      setPhoneVerifyStatus((prev) => ({
+        ...prev,
+        [cIdx]: {
+          phone: rawPhone,
+          state: "sent",
+          message: `تم إرسال ${modeText} للرقم بنجاح للتحقق من صحته ✓`,
+        },
+      }));
+    } catch (err: any) {
+      verifiedPhonesRef.current.delete(digitsOnly);
+      playLanguageWarningSound(true);
+      setPhoneVerifyStatus((prev) => ({
+        ...prev,
+        [cIdx]: {
+          phone: rawPhone,
+          state: "error",
+          message: err?.message || "حدث خطأ أثناء إرسال رسالة التحقق للرقم.",
+        },
+      }));
+    }
   };
 
   const handleProfessionChange = (cIdx: number, val: string) => {
@@ -1097,11 +1260,11 @@ export default function InvoiceCreator({
     setScanFeedbackByCustomer({});
   };
 
-  // Accordion behavior: opening a service automatically collapses every other selected service for the same customer
+  // Accordion behavior: opening a service automatically collapses every other selected service AND collapses Step 2 to eliminate distraction
   const toggleServiceCollapse = (cIdx: number, sIdx: number) => {
     const serviceKey = `${cIdx}-${sIdx}`;
+    const isCurrentlyCollapsed = Boolean(collapsedServices[serviceKey]);
     setCollapsedServices((prev) => {
-      const isCurrentlyCollapsed = Boolean(prev[serviceKey]);
       const next = { ...prev };
       if (isCurrentlyCollapsed) {
         const cust = customers[cIdx];
@@ -1123,6 +1286,11 @@ export default function InvoiceCreator({
       }
       return next;
     });
+    // Opening a service collapses Step 2; collapsing the service brings Step 2 right back
+    setCollapsedStep2ByCustomer((prev) => ({
+      ...prev,
+      [cIdx]: isCurrentlyCollapsed,
+    }));
   };
 
   const addServiceToCustomer = (cIdx: number) => {
@@ -1151,6 +1319,8 @@ export default function InvoiceCreator({
       next[`${cIdx}-${newSIdx}`] = false;
       return next;
     });
+    // Collapse Step 2 while selecting the newly added service
+    setCollapsedStep2ByCustomer((prev) => ({ ...prev, [cIdx]: true }));
     setTimeout(() => {
       const selectEl = document.getElementById(`customer-service-select-${cIdx}-${newSIdx}`) as HTMLSelectElement | null;
       selectEl?.focus();
@@ -1441,6 +1611,11 @@ export default function InvoiceCreator({
       setCustomers([createEmptyCustomer()]);
       setCollapsedCustomers({});
       setCollapsedServices({});
+      setCollapsedStep2ByCustomer({});
+      setActivePassportZone({});
+      setCollapsedRow2Inputs({});
+      setPhoneVerifyStatus({});
+      verifiedPhonesRef.current.clear();
       setExpandedServiceDetails({});
       setDeferredAmountInput("");
       setDeferredNotesInput("");
@@ -2500,7 +2675,140 @@ export default function InvoiceCreator({
                     {/* =================================================================== */}
                     {/* STEP 2 (BELOW SERVICES): Shown only after a service is selected     */}
                     {/* =================================================================== */}
-                    {hasSelectedService && (
+                    {hasSelectedService && (() => {
+                      const hasAnyStep2Error = Boolean(
+                        errors[`c-${cIdx}-phone`] ||
+                        errors[`c-${cIdx}-arabicName`] ||
+                        errors[`c-${cIdx}-applicantCapacity`] ||
+                        errors[`c-${cIdx}-englishName`] ||
+                        errors[`c-${cIdx}-profession`] ||
+                        errors[`c-${cIdx}-nationalId`] ||
+                        errors[`c-${cIdx}-passportReview`]
+                      );
+                      const isStep2Collapsed = Boolean(collapsedStep2ByCustomer[cIdx]) && !hasAnyStep2Error;
+
+                      const collapseAllCustomerServices = () => {
+                        setCollapsedServices((prev) => {
+                          const next = { ...prev };
+                          customer.services.forEach((srv, sIdx) => {
+                            const hasObj = services.some((s) => s.id === srv.serviceId || s.name === srv.serviceId);
+                            if (hasObj) next[`${cIdx}-${sIdx}`] = true;
+                          });
+                          return next;
+                        });
+                      };
+
+                      const renderPhoneVerifyBadge = () => {
+                        const status = phoneVerifyStatus[cIdx];
+                        if (!status) return null;
+                        if (status.state === "sending") {
+                          return (
+                            <div className="bg-blue-50 border border-blue-200 text-blue-900 px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5">
+                              <RefreshCw className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
+                              <span>{status.message}</span>
+                            </div>
+                          );
+                        }
+                        if (status.state === "sent") {
+                          return (
+                            <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center justify-between gap-1.5">
+                              <span className="flex items-center gap-1.5">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>{status.message}</span>
+                              </span>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="bg-rose-50 border-2 border-rose-400 text-rose-900 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold space-y-1">
+                            <div className="flex items-start gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                              <span>{status.message}</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handlePhoneBlur(cIdx, true)}
+                              className="px-2 py-0.5 bg-white border border-rose-300 hover:bg-rose-100 text-rose-800 rounded text-[10px] font-black cursor-pointer"
+                            >
+                              إعادة إرسال رسالة التحقق
+                            </button>
+                          </div>
+                        );
+                      };
+
+                      if (isStep2Collapsed) {
+                        return (
+                          <div
+                            onClick={() => {
+                              collapseAllCustomerServices();
+                              setCollapsedStep2ByCustomer((prev) => ({ ...prev, [cIdx]: false }));
+                            }}
+                            className="px-4 py-3 sm:px-5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 cursor-pointer hover:bg-slate-50 transition-colors"
+                          >
+                            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-black text-slate-800">
+                              <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white text-xs font-black font-mono flex items-center justify-center shrink-0">
+                                2
+                              </span>
+                              <span>بيانات البطاقة والعميل{isPass ? " والترجمة" : ""}</span>
+                              {customer.arabicName.trim() && (
+                                <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs">
+                                  {customer.arabicName.trim()}
+                                </span>
+                              )}
+                              {customer.phone.trim() && (
+                                <span dir="ltr" className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 font-mono text-xs">
+                                  {customer.phone.trim()}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                collapseAllCustomerServices();
+                                setCollapsedStep2ByCustomer((prev) => ({ ...prev, [cIdx]: false }));
+                              }}
+                              className="px-3 py-1 rounded-lg bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-900 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <span>فتح البيانات</span>
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      const row1Complete = isPassportRow1Complete(customer, cIdx);
+                      const row1HasError = Boolean(
+                        errors[`c-${cIdx}-phone`] ||
+                        errors[`c-${cIdx}-arabicName`] ||
+                        errors[`c-${cIdx}-applicantCapacity`] ||
+                        errors[`c-${cIdx}-englishName`]
+                      );
+                      const row2InputsHasError = Boolean(
+                        errors[`c-${cIdx}-profession`] ||
+                        errors[`c-${cIdx}-nationalId`]
+                      );
+                      const row2HasError = Boolean(
+                        row2InputsHasError ||
+                        errors[`c-${cIdx}-passportReview`]
+                      );
+                      const currentZone = activePassportZone[cIdx] || "row1";
+                      const isRow1Expanded = row1HasError || currentZone === "row1";
+                      const isRow2Expanded = row2HasError || currentZone === "row2";
+                      const parsedNidForSummary = parseEgyptianNationalId(
+                        customer.nationalId,
+                        passportRules.abroadGovCode
+                      );
+                      const row2InputsComplete =
+                        parsedNidForSummary.valid &&
+                        customer.profession.trim().length > 0 &&
+                        !/[a-zA-Z]/.test(customer.profession);
+                      const isRow2InputsCollapsed =
+                        Boolean(collapsedRow2Inputs[cIdx]) &&
+                        row2InputsComplete &&
+                        !row2InputsHasError;
+
+                      return (
                     <div className="p-4 sm:p-6 space-y-5 bg-white min-w-0 animate-fade-in">
                       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-3">
                         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
@@ -2623,6 +2931,7 @@ export default function InvoiceCreator({
                               type="text"
                               value={customer.phone}
                               onChange={(e) => handlePhoneChange(cIdx, e.target.value)}
+                              onBlur={() => void handlePhoneBlur(cIdx)}
                               placeholder={cIdx === 0 ? "01XXXXXXXXX" : "اختياري (يُعتمد هاتف الفاتورة)"}
                               dir={cIdx === 0 || customer.phone.length > 0 ? "ltr" : "rtl"}
                               className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-bold text-black placeholder:text-slate-400 text-right focus:outline-hidden focus:ring-2 transition-all ${
@@ -2634,6 +2943,7 @@ export default function InvoiceCreator({
                               }`}
                               required={cIdx === 0}
                             />
+                            {renderPhoneVerifyBadge()}
                             {errors[`c-${cIdx}-phone`] && (
                               <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
                                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -2643,435 +2953,362 @@ export default function InvoiceCreator({
                           </div>
                         </div>
                       ) : (
-                        /* Passport Services (# / ##): Strict Vertical 3-Row Flow */
-                        <div className="space-y-5 animate-fade-in">
+                        /* Passport Services (# / ##): Ordered 2-Row Anti-Distraction Accordion Flow
+                           Row 1: Phone -> Arabic Name -> Applicant Capacity -> English Translation Options (stacked vertically)
+                           Row 2: Profession -> 14-digit National ID (+ Progressive Document Review below) */
+                        <div className="space-y-3.5 animate-fade-in">
 
-                          {/* ROW 1: Arabic Name + Mandatory 14-digit National ID (Birth Date stays hidden) */}
-                          <div className="rounded-2xl border-2 border-indigo-200/90 bg-indigo-50/35 p-4 sm:p-5 space-y-4">
-                            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-                              {/* 1. Arabic Name */}
-                              <div className="md:col-span-7 space-y-1.5">
-                                <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-sm sm:text-base font-extrabold text-black flex items-center justify-between gap-2">
-                                  <span className="flex items-center gap-1">
-                                    <span>الاسم العربي</span>
-                                    <span className="text-rose-500 font-mono">*</span>
+                          {/* ROW 1: Phone + Arabic Name + Applicant Capacity + Translation Options (Auto-collapses when finished!) */}
+                          {!isRow1Expanded ? (
+                            <div
+                              onClick={() => {
+                                collapseAllCustomerServices();
+                                setActivePassportZone((prev) => ({ ...prev, [cIdx]: "row1" }));
+                              }}
+                              className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/75 hover:bg-emerald-100/60 px-4 py-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors"
+                            >
+                              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-black text-emerald-950">
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                <span className="text-emerald-800">البيانات الأساسية:</span>
+                                {customer.phone && (
+                                  <span dir="ltr" className="px-2 py-0.5 rounded-lg bg-white border border-emerald-300 font-mono text-slate-900">
+                                    {customer.phone}
                                   </span>
-                                </label>
-                                <input
-                                  id={`customer-arabic-name-${cIdx}`}
-                                  name={`c-${cIdx}-arabicName`}
-                                  type="text"
-                                  value={customer.arabicName}
-                                  onChange={(e) => handleArabicNameChange(cIdx, e.target.value)}
-                                  onBlur={() => handleArabicNameBlur(cIdx)}
-                                  placeholder="مثال: أحمد محمد علي"
-                                  className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 transition-all ${
-                                    errors[`c-${cIdx}-arabicName`]
-                                      ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
-                                      : "border-indigo-200 focus:border-indigo-500 focus:bg-white focus:ring-indigo-100"
-                                  }`}
-                                  required
-                                />
-                                {(() => {
-                                  const trimmedAr = customer.arabicName.trim();
-                                  if (trimmedAr.length < 2) return null;
-                                  const dictBreakdown = breakdownArabicName(trimmedAr, dictionary);
-                                  const matchedTokens = dictBreakdown.tokens.filter((t) => t.found && t.variants.length > 0);
-                                  if (matchedTokens.length === 0) return null;
-                                  return (
-                                    <div className="bg-white border border-blue-200 rounded-xl px-3.5 py-2.5 space-y-2 shadow-2xs">
-                                      <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <span className="text-xs font-extrabold text-blue-900 flex items-center gap-1.5">
-                                          <BookOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                                          <span>مقترح الاسم الإنجليزي من القاموس (للاستدلال أمام العميل):</span>
-                                        </span>
-                                        {dictBreakdown.assembledEnglish && (
-                                          <span dir="ltr" className="font-mono font-black text-sm text-slate-950 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-lg tracking-wide">
-                                            {dictBreakdown.assembledEnglish}
-                                          </span>
-                                        )}
-                                      </div>
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        {dictBreakdown.tokens.map((tok, tIdx) => (
-                                          <div
-                                            key={`${tok.word}-${tIdx}`}
-                                            className={`inline-flex flex-wrap items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold ${
-                                              tok.found
-                                                ? "bg-emerald-50/70 border-emerald-200 text-emerald-950"
-                                                : "bg-slate-50 border-slate-200 text-slate-500"
-                                            }`}
-                                          >
-                                            <span>{tok.word}:</span>
-                                            {tok.found ? (
-                                              <span dir="ltr" className="font-mono font-black text-emerald-900">
-                                                {tok.variants.join(" / ")}
-                                              </span>
-                                            ) : (
-                                              <span className="text-[10px]">غير مسجل</span>
-                                            )}
-                                          </div>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  );
-                                })()}
-                                {/[a-zA-Z]/.test(customer.arabicName) && (
-                                  <div className="bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 animate-pulse">
-                                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                                    <span>حروف إنجليزية في الاسم العربي! اضغط (Alt + Shift)</span>
-                                  </div>
                                 )}
-                                {errors[`c-${cIdx}-arabicName`] && (
-                                  <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
-                                    <AlertCircle className="w-4 h-4 shrink-0" />
-                                    <span>{errors[`c-${cIdx}-arabicName`]}</span>
-                                  </p>
+                                <span className="px-2.5 py-0.5 rounded-lg bg-white border border-emerald-300 text-slate-950">
+                                  {customer.arabicName || "—"}
+                                </span>
+                                {customer.applicantCapacity && (
+                                  <span className="px-2 py-0.5 rounded-lg bg-white border border-emerald-300 text-slate-800">
+                                    {customer.applicantCapacity}
+                                  </span>
+                                )}
+                                {isMandatoryPassportTranslationOption(customer.englishNameOption) && (
+                                  <span className="px-2 py-0.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-xs">
+                                    {getFixedEnglishOptionText(customer.englishNameOption)}
+                                  </span>
+                                )}
+                                {phoneVerifyStatus[cIdx]?.state === "sent" && (
+                                  <span className="px-2 py-0.5 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px]">
+                                    ✓ تم التحقق من الرقم
+                                  </span>
+                                )}
+                                {phoneVerifyStatus[cIdx]?.state === "error" && (
+                                  <span className="px-2 py-0.5 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-[11px]">
+                                    ⚠️ خطأ بالرقم
+                                  </span>
                                 )}
                               </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  collapseAllCustomerServices();
+                                  setActivePassportZone((prev) => ({ ...prev, [cIdx]: "row1" }));
+                                }}
+                                className="px-3 py-1 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-50 text-emerald-900 text-xs font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                <span>تعديل</span>
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div
+                              onBlur={(e) => {
+                                if (
+                                  row1Complete &&
+                                  !e.currentTarget.contains(e.relatedTarget as Node | null)
+                                ) {
+                                  setActivePassportZone((prev) => ({ ...prev, [cIdx]: "row2" }));
+                                }
+                              }}
+                              className="rounded-2xl border-2 border-indigo-200/90 bg-indigo-50/35 p-4 sm:p-5 space-y-3"
+                            >
+                              {row1Complete && (
+                                <div className="flex items-center justify-between gap-2 pb-1 border-b border-indigo-200/70">
+                                  <span className="text-xs font-black text-emerald-800 flex items-center gap-1.5">
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                    <span>اكتمل الصف الأول</span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => advanceToPassportRow2(cIdx, customer)}
+                                    className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                  >
+                                    <span>طي والانتقال للمهنة والرقم القومي</span>
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
 
-                              {/* 2. Mandatory 14-digit National ID for Passport Services */}
-                              {(() => {
-                                const parsedNid = parseEgyptianNationalId(
-                                  customer.nationalId,
-                                  passportRules.abroadGovCode
-                                );
-                                const nidLen = customer.nationalId.length;
-                                const isInvalidCompleteNid = nidLen === 14 && !parsedNid.valid;
-                                return (
-                                  <div className="md:col-span-5 space-y-1.5">
-                                    <label
-                                      htmlFor={`customer-national-id-${cIdx}`}
-                                      className="text-sm sm:text-base font-extrabold text-black flex items-center justify-between gap-2"
-                                    >
-                                      <span className="flex items-center gap-1">
-                                        <span>الرقم القومي</span>
+                              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-[minmax(150px,1.25fr)_minmax(210px,2.1fr)_minmax(150px,1.2fr)_minmax(220px,1.75fr)] gap-3.5 items-start">
+                                {/* 1. Phone Number */}
+                                <div className="space-y-1.5">
+                                  <label
+                                    htmlFor={`customer-phone-${cIdx}`}
+                                    className="text-sm sm:text-base font-extrabold text-black flex justify-between items-center gap-1"
+                                  >
+                                    <span>
+                                      رقم الهاتف{" "}
+                                      {cIdx === 0 ? (
                                         <span className="text-rose-500 font-mono">*</span>
+                                      ) : (
+                                        <span className="text-xs font-normal text-slate-500">(يتبع الفاتورة)</span>
+                                      )}
+                                    </span>
+                                    {(cIdx === 0 || customer.phone.length > 0) && (
+                                      <span className={`text-xs sm:text-sm font-mono tabular-nums ${customer.phone.length === 11 ? "text-emerald-700 font-black" : "text-slate-500"}`}>
+                                        {customer.phone.length}/11
                                       </span>
-                                      <span
-                                        className={`text-xs sm:text-sm font-mono tabular-nums font-black ${
-                                          parsedNid.valid
-                                            ? "text-emerald-700"
-                                            : isInvalidCompleteNid
-                                              ? "text-rose-600"
-                                              : "text-amber-700"
+                                    )}
+                                  </label>
+                                  <input
+                                    id={`customer-phone-${cIdx}`}
+                                    name={`c-${cIdx}-phone`}
+                                    type="text"
+                                    value={customer.phone}
+                                    onChange={(e) => handlePhoneChange(cIdx, e.target.value)}
+                                    onBlur={() => void handlePhoneBlur(cIdx)}
+                                    placeholder={cIdx === 0 ? "01XXXXXXXXX" : "اختياري (يُعتمد هاتف الفاتورة)"}
+                                    dir={cIdx === 0 || customer.phone.length > 0 ? "ltr" : "rtl"}
+                                    className={`w-full bg-white border-2 rounded-xl px-3.5 py-3 text-base sm:text-lg font-extrabold text-black placeholder:text-slate-400 text-right focus:outline-hidden focus:ring-2 transition-all ${
+                                      customer.phone.length > 0 || cIdx === 0 ? "font-mono" : "font-cairo"
+                                    } ${
+                                      errors[`c-${cIdx}-phone`]
+                                        ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                        : "border-indigo-200 focus:border-indigo-500 focus:bg-white focus:ring-indigo-100"
+                                    }`}
+                                    required={cIdx === 0}
+                                  />
+                                  {renderPhoneVerifyBadge()}
+                                  {errors[`c-${cIdx}-phone`] && (
+                                    <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
+                                      <AlertCircle className="w-4 h-4 shrink-0" />
+                                      <span>{errors[`c-${cIdx}-phone`]}</span>
+                                    </p>
+                                  )}
+                                </div>
+
+                                {/* 2. Arabic Name */}
+                                <div className="space-y-1.5">
+                                  <label htmlFor={`customer-arabic-name-${cIdx}`} className="text-sm sm:text-base font-extrabold text-black flex items-center justify-between gap-2">
+                                    <span className="flex items-center gap-1">
+                                      <span>الاسم العربي</span>
+                                      <span className="text-rose-500 font-mono">*</span>
+                                    </span>
+                                  </label>
+                                  <input
+                                    id={`customer-arabic-name-${cIdx}`}
+                                    name={`c-${cIdx}-arabicName`}
+                                    type="text"
+                                    value={customer.arabicName}
+                                    onChange={(e) => handleArabicNameChange(cIdx, e.target.value)}
+                                    onBlur={() => handleArabicNameBlur(cIdx)}
+                                    placeholder="مثال: أحمد محمد علي"
+                                    className={`w-full bg-white border-2 rounded-xl px-3.5 py-3 text-base sm:text-lg font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 transition-all ${
+                                      errors[`c-${cIdx}-arabicName`]
+                                        ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                        : "border-indigo-200 focus:border-indigo-500 focus:bg-white focus:ring-indigo-100"
+                                    }`}
+                                    required
+                                  />
+                                  {(() => {
+                                    const trimmedAr = customer.arabicName.trim();
+                                    if (trimmedAr.length < 2) return null;
+                                    const dictBreakdown = breakdownArabicName(trimmedAr, dictionary);
+                                    const matchedTokens = dictBreakdown.tokens.filter((t) => t.found && t.variants.length > 0);
+                                    if (matchedTokens.length === 0) return null;
+                                    return (
+                                      <div className="bg-white border border-blue-200 rounded-xl px-3 py-2 space-y-1.5 shadow-2xs">
+                                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                          <span className="text-[11px] font-extrabold text-blue-900 flex items-center gap-1">
+                                            <BookOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                            <span>مقترح القاموس:</span>
+                                          </span>
+                                          {dictBreakdown.assembledEnglish && (
+                                            <span dir="ltr" className="font-mono font-black text-xs text-slate-950 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-lg tracking-wide">
+                                              {dictBreakdown.assembledEnglish}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1">
+                                          {dictBreakdown.tokens.map((tok, tIdx) => (
+                                            <div
+                                              key={`${tok.word}-${tIdx}`}
+                                              className={`inline-flex flex-wrap items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-bold ${
+                                                tok.found
+                                                  ? "bg-emerald-50/70 border-emerald-200 text-emerald-950"
+                                                  : "bg-slate-50 border-slate-200 text-slate-500"
+                                              }`}
+                                            >
+                                              <span>{tok.word}:</span>
+                                              {tok.found ? (
+                                                <span dir="ltr" className="font-mono font-black text-emerald-900">
+                                                  {tok.variants.join(" / ")}
+                                                </span>
+                                              ) : (
+                                                <span className="text-[10px]">غير مسجل</span>
+                                              )}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+                                  {/[a-zA-Z]/.test(customer.arabicName) && (
+                                    <div className="bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 animate-pulse">
+                                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                                      <span>حروف إنجليزية في الاسم العربي! اضغط (Alt + Shift)</span>
+                                    </div>
+                                  )}
+                                  {errors[`c-${cIdx}-arabicName`] && (
+                                    <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
+                                      <AlertCircle className="w-4 h-4 shrink-0" />
+                                      <span>{errors[`c-${cIdx}-arabicName`]}</span>
+                                    </p>
+                                  )}
+                                </div>
+
+                                {/* 3. Applicant Capacity */}
+                                <div className="space-y-1.5">
+                                  <label className="text-sm sm:text-base font-extrabold text-black flex justify-between items-center gap-1">
+                                    <span>صفة مقدم الطلب <span className="text-rose-500">*</span></span>
+                                    <span className={`text-xs font-extrabold ${customer.applicantCapacity ? "text-emerald-700" : "text-amber-700"}`}>
+                                      {customer.applicantCapacity ? "محدد ✓" : "مطلوب"}
+                                    </span>
+                                  </label>
+                                  <select
+                                    name={`c-${cIdx}-applicantCapacity`}
+                                    value={customer.applicantCapacity || ""}
+                                    onChange={(e) => {
+                                      const updated = [...customers];
+                                      updated[cIdx] = { ...updated[cIdx], applicantCapacity: e.target.value };
+                                      setCustomers(updated);
+                                      if (errors[`c-${cIdx}-applicantCapacity`]) {
+                                        const errs = { ...errors };
+                                        delete errs[`c-${cIdx}-applicantCapacity`];
+                                        setErrors(errs);
+                                      }
+                                    }}
+                                    className={`w-full border-2 rounded-xl px-3.5 py-3 text-base sm:text-lg font-extrabold text-black focus:outline-hidden cursor-pointer transition-all ${
+                                      errors[`c-${cIdx}-applicantCapacity`]
+                                        ? "border-rose-400 bg-rose-50/40 ring-2 ring-rose-200"
+                                        : !customer.applicantCapacity
+                                          ? "border-amber-400 bg-amber-50/60"
+                                          : "bg-white border-indigo-200"
+                                    }`}
+                                  >
+                                    <option value="" disabled className="text-slate-400 font-normal">
+                                      -- اختر الصفة (إلزامي) --
+                                    </option>
+                                    {applicantCapacityOptions.map((opt) => (
+                                      <option key={opt} value={opt} className="text-black font-bold">
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {errors[`c-${cIdx}-applicantCapacity`] && (
+                                    <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
+                                      <AlertCircle className="w-4 h-4 shrink-0" />
+                                      <span>{errors[`c-${cIdx}-applicantCapacity`]}</span>
+                                    </p>
+                                  )}
+                                </div>
+
+                                {/* 4. Translation Options (End of Row 1, stacked vertically) */}
+                                <div className="space-y-1.5">
+                                  <label className="text-sm sm:text-base font-extrabold text-black flex items-center justify-between gap-1">
+                                    <span className="flex items-center gap-1">
+                                      <span>خيارات الترجمة</span>
+                                      <span className="text-rose-500 font-mono">*</span>
+                                    </span>
+                                    {isMandatoryPassportTranslationOption(customer.englishNameOption) && (
+                                      <span className="text-xs font-extrabold text-emerald-700">محدد ✓</span>
+                                    )}
+                                  </label>
+
+                                  <div
+                                    className={`flex flex-col gap-1.5 text-xs sm:text-sm font-extrabold p-1 rounded-xl border-2 transition-colors ${
+                                      errors[`c-${cIdx}-englishName`]
+                                        ? "border-rose-400 bg-rose-50/40"
+                                        : "border-transparent"
+                                    }`}
+                                  >
+                                    {(
+                                      [
+                                        {
+                                          value: "previous",
+                                          label: "نفس الجواز السابق",
+                                          text: "نفس ترجمة الجواز السابق",
+                                          activeCls: "bg-blue-50 border-blue-600 text-blue-950 shadow-2xs",
+                                          accentCls: "accent-blue-600",
+                                        },
+                                        {
+                                          value: "different_from_previous",
+                                          label: "الترجمة مختلفة عن الجواز السابق",
+                                          text: "الترجمة مختلفة عن الجواز السابق",
+                                          activeCls: "bg-amber-50 border-amber-500 text-amber-950 shadow-2xs",
+                                          accentCls: "accent-amber-600",
+                                        },
+                                        {
+                                          value: "client_authorization",
+                                          label: "من واقع تفويض العميل",
+                                          text: "من واقع تفويض العميل",
+                                          activeCls: "bg-indigo-50 border-indigo-600 text-indigo-950 shadow-2xs",
+                                          accentCls: "accent-indigo-600",
+                                        },
+                                      ] as const
+                                    ).map((opt) => (
+                                      <label
+                                        key={opt.value}
+                                        className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border-2 cursor-pointer transition-all ${
+                                          customer.englishNameOption === opt.value
+                                            ? opt.activeCls
+                                            : "bg-white border-slate-200 text-slate-800 hover:bg-slate-50 hover:border-slate-300"
                                         }`}
                                       >
-                                        {nidLen}/14
-                                      </span>
-                                    </label>
-                                    <input
-                                      id={`customer-national-id-${cIdx}`}
-                                      name={`c-${cIdx}-nationalId`}
-                                      type="text"
-                                      inputMode="numeric"
-                                      dir="ltr"
-                                      maxLength={14}
-                                      value={customer.nationalId}
-                                      onChange={(e) => handleNationalIdChange(cIdx, e.target.value)}
-                                      placeholder="اكتب الـ 14 رقماً..."
-                                      className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-mono font-black tracking-wider text-black text-center placeholder:text-slate-400 placeholder:font-cairo placeholder:tracking-normal focus:outline-hidden focus:ring-2 transition-all ${
-                                        errors[`c-${cIdx}-nationalId`] || isInvalidCompleteNid
-                                          ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
-                                          : parsedNid.valid
-                                            ? "border-emerald-400 focus:border-emerald-500 focus:ring-emerald-100 bg-emerald-50/20"
-                                            : "border-amber-400 focus:border-indigo-500 focus:ring-indigo-100 bg-amber-50/30"
-                                      }`}
-                                      required
-                                    />
-                                    {parsedNid.valid && (
-                                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-black">
-                                        <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300">
-                                          {parsedNid.gender === "male" ? "ذكر" : "أنثى"}
-                                        </span>
-                                        {parsedNid.age !== null && (
-                                          <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white">
-                                            {parsedNid.age === 0 ? "أقل من سنة" : `${parsedNid.age} سنة`}
-                                          </span>
-                                        )}
-                                        {parsedNid.birthYear !== null && (
-                                          <span className="px-2 py-0.5 rounded-md bg-white border border-slate-300 text-slate-800 font-mono">
-                                            مواليد {parsedNid.birthYear}
-                                          </span>
-                                        )}
-                                        {parsedNid.isBornAbroad && (
-                                          <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 border border-amber-400">
-                                            مواليد الخارج ({parsedNid.govCode})
-                                          </span>
-                                        )}
-                                      </div>
-                                    )}
-                                    {isInvalidCompleteNid && !errors[`c-${cIdx}-nationalId`] && (
-                                      <p className="text-xs text-rose-600 flex items-center gap-1 font-bold">
-                                        <AlertCircle className="w-4 h-4 shrink-0" />
-                                        <span>الرقم القومي غير صحيح (تأكد من القرن 2 أو 3 وتاريخ الميلاد).</span>
-                                      </p>
-                                    )}
-                                    {errors[`c-${cIdx}-nationalId`] && (
-                                      <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
-                                        <AlertCircle className="w-4 h-4 shrink-0" />
-                                        <span>{errors[`c-${cIdx}-nationalId`]}</span>
-                                      </p>
-                                    )}
+                                        <input
+                                          type="radio"
+                                          name={`c-${cIdx}-eng-opt`}
+                                          checked={customer.englishNameOption === opt.value}
+                                          onChange={() => {
+                                            const updated = [...customers];
+                                            updated[cIdx] = {
+                                              ...updated[cIdx],
+                                              englishNameOption: opt.value,
+                                              englishName: opt.text,
+                                            };
+                                            setCustomers(updated);
+                                            if (errors[`c-${cIdx}-englishName`]) {
+                                              setErrors((prev) => {
+                                                const next = { ...prev };
+                                                delete next[`c-${cIdx}-englishName`];
+                                                return next;
+                                              });
+                                            }
+                                            // If all Row 1 fields are now complete, collapse Row 1 and jump smoothly into Row 2!
+                                            advanceToPassportRow2(cIdx, updated[cIdx]);
+                                          }}
+                                          className={`w-4 h-4 ${opt.accentCls} cursor-pointer shrink-0`}
+                                        />
+                                        <span className="leading-snug">{opt.label}</span>
+                                      </label>
+                                    ))}
                                   </div>
-                                );
-                              })()}
-                            </div>
 
-                            {/* MANDATORY PASSPORT DOCUMENT REVIEW CHECKLIST (Auto-triggered from National ID: Age/Gender/Education/Travel/Abroad88/Military + Auto-Profession) */}
-                            <PassportReviewSelector
-                              customer={customer}
-                              rules={passportRules}
-                              requireNationalId
-                              errors={
-                                errors[`c-${cIdx}-passportReview`]
-                                  ? errors[`c-${cIdx}-passportReview`].split(" | ").filter(Boolean)
-                                  : []
-                              }
-                              onChange={(nextReview, suggestedProf) =>
-                                handlePassportReviewChange(cIdx, nextReview, suggestedProf)
-                              }
-                            />
-
-                            {/* ROW 2: 3 Fields Side-by-Side (Profession + Phone + Applicant Capacity) */}
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-indigo-200/70">
-                              {/* 1. Profession */}
-                              <div className="space-y-1.5">
-                                <label className="text-sm sm:text-base font-extrabold text-black flex justify-between items-center">
-                                  <span>المهنة بالبطاقة <span className="text-rose-500">*</span></span>
-                                  <span className={`text-xs sm:text-sm font-mono tabular-nums ${customer.profession.length >= 32 ? "text-rose-600 font-black" : "text-slate-500"}`}>
-                                    {customer.profession.length}/32
-                                  </span>
-                                </label>
-                                <input
-                                  name={`c-${cIdx}-profession`}
-                                  type="text"
-                                  value={customer.profession}
-                                  onChange={(e) => {
-                                    if (/[a-zA-Z]/.test(e.target.value)) {
-                                      playLanguageWarningSound();
-                                    }
-                                    handleProfessionChange(cIdx, e.target.value);
-                                  }}
-                                  maxLength={32}
-                                  placeholder="المهنة (أقصى 32 حرف)"
-                                  className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-bold text-black placeholder:text-slate-400 focus:outline-hidden transition-all ${
-                                    /[a-zA-Z]/.test(customer.profession)
-                                      ? "border-amber-500 ring-2 ring-amber-300 bg-amber-50/40"
-                                      : errors[`c-${cIdx}-profession`]
-                                        ? "border-rose-400 bg-rose-50/20"
-                                        : "border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-                                  }`}
-                                />
-                                {/[a-zA-Z]/.test(customer.profession) && (
-                                  <p className="text-xs text-amber-800 font-bold">
-                                    ⚠️ حروف إنجليزية بالمهنة! حوّل للعربية (Alt + Shift)
-                                  </p>
-                                )}
-                                {errors[`c-${cIdx}-profession`] && (
-                                  <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
-                                    <AlertCircle className="w-4 h-4 shrink-0" />
-                                    <span>{errors[`c-${cIdx}-profession`]}</span>
-                                  </p>
-                                )}
-                              </div>
-
-                              {/* 2. Phone Number */}
-                              <div className="space-y-1.5">
-                                <label className="text-sm sm:text-base font-extrabold text-black flex justify-between items-center">
-                                  <span>
-                                    رقم الهاتف{" "}
-                                    {cIdx === 0 ? (
-                                      <span className="text-rose-500 font-mono">*</span>
-                                    ) : (
-                                      <span className="text-xs font-normal text-slate-500">(يتبع الفاتورة)</span>
-                                    )}
-                                  </span>
-                                  {(cIdx === 0 || customer.phone.length > 0) && (
-                                    <span className={`text-xs sm:text-sm font-mono tabular-nums ${customer.phone.length === 11 ? "text-emerald-700 font-black" : "text-slate-500"}`}>
-                                      {customer.phone.length}/11
-                                    </span>
+                                  {errors[`c-${cIdx}-englishName`] && (
+                                    <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
+                                      <AlertCircle className="w-4 h-4 shrink-0" />
+                                      <span>{errors[`c-${cIdx}-englishName`]}</span>
+                                    </p>
                                   )}
-                                </label>
-                                <input
-                                  name={`c-${cIdx}-phone`}
-                                  type="text"
-                                  value={customer.phone}
-                                  onChange={(e) => handlePhoneChange(cIdx, e.target.value)}
-                                  placeholder={cIdx === 0 ? "01XXXXXXXXX" : "اختياري (يُعتمد هاتف الفاتورة)"}
-                                  dir={cIdx === 0 || customer.phone.length > 0 ? "ltr" : "rtl"}
-                                  className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-extrabold text-black placeholder:text-slate-400 text-right focus:outline-hidden focus:ring-2 transition-all ${
-                                    customer.phone.length > 0 || cIdx === 0 ? "font-mono" : "font-cairo"
-                                  } ${
-                                    errors[`c-${cIdx}-phone`]
-                                      ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
-                                      : "border-slate-300 focus:border-indigo-500 focus:bg-white focus:ring-indigo-100"
-                                  }`}
-                                  required={cIdx === 0}
-                                />
-                                {errors[`c-${cIdx}-phone`] && (
-                                  <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
-                                    <AlertCircle className="w-4 h-4 shrink-0" />
-                                    <span>{errors[`c-${cIdx}-phone`]}</span>
-                                  </p>
-                                )}
-                              </div>
-
-                              {/* 3. Applicant Capacity */}
-                              <div className="space-y-1.5">
-                                <label className="text-sm sm:text-base font-extrabold text-black flex justify-between items-center">
-                                  <span>صفة مقدم الطلب <span className="text-rose-500">*</span></span>
-                                  <span className={`text-xs font-extrabold ${customer.applicantCapacity ? "text-emerald-700" : "text-amber-700"}`}>
-                                    {customer.applicantCapacity ? "محدد ✓" : "مطلوب"}
-                                  </span>
-                                </label>
-                                <select
-                                  name={`c-${cIdx}-applicantCapacity`}
-                                  value={customer.applicantCapacity || ""}
-                                  onChange={(e) => {
-                                    const updated = [...customers];
-                                    updated[cIdx].applicantCapacity = e.target.value;
-                                    setCustomers(updated);
-                                    if (errors[`c-${cIdx}-applicantCapacity`]) {
-                                      const errs = { ...errors };
-                                      delete errs[`c-${cIdx}-applicantCapacity`];
-                                      setErrors(errs);
-                                    }
-                                  }}
-                                  className={`w-full border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-extrabold text-black focus:outline-hidden cursor-pointer transition-all ${
-                                    errors[`c-${cIdx}-applicantCapacity`]
-                                      ? "border-rose-400 bg-rose-50/40 ring-2 ring-rose-200"
-                                      : !customer.applicantCapacity
-                                        ? "border-amber-400 bg-amber-50/60"
-                                        : "bg-white border-slate-300"
-                                  }`}
-                                >
-                                  <option value="" disabled className="text-slate-400 font-normal">
-                                    -- اختر الصفة (إلزامي) --
-                                  </option>
-                                  {applicantCapacityOptions.map((opt) => (
-                                    <option key={opt} value={opt} className="text-black font-bold">
-                                      {opt}
-                                    </option>
-                                  ))}
-                                </select>
-                                {errors[`c-${cIdx}-applicantCapacity`] && (
-                                  <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
-                                    <AlertCircle className="w-4 h-4 shrink-0" />
-                                    <span>{errors[`c-${cIdx}-applicantCapacity`]}</span>
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* ROW 3 (BELOW): Translation Options */}
-                          <div className="rounded-2xl border-2 border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-3">
-                            {/* Mandatory 3-Choice Selection */}
-                            <div className="space-y-2.5">
-                              <label className="text-sm sm:text-base font-black text-black flex items-center gap-1.5">
-                                <span>خيارات الترجمة بالإنجليزية (إلزامي للفاتورة والرسالة)</span>
-                                <span className="text-rose-500">*</span>
-                              </label>
-
-                              <div
-                                className={`grid grid-cols-1 md:grid-cols-3 gap-3 text-sm sm:text-base font-extrabold p-1.5 rounded-xl border-2 transition-colors ${
-                                  errors[`c-${cIdx}-englishName`]
-                                    ? "border-rose-400 bg-rose-50/40"
-                                    : "border-transparent"
-                                }`}
-                              >
-                                <label
-                                  className={`flex items-center gap-3 px-4 py-3.5 rounded-xl border-2 cursor-pointer transition-all ${
-                                    customer.englishNameOption === "previous"
-                                      ? "bg-blue-50 border-blue-600 text-blue-950 shadow-xs"
-                                      : "bg-white border-slate-200 text-slate-800 hover:bg-slate-50 hover:border-slate-300"
-                                  }`}
-                                >
-                                  <input
-                                    type="radio"
-                                    name={`c-${cIdx}-eng-opt`}
-                                    checked={customer.englishNameOption === "previous"}
-                                    onChange={() => {
-                                      const updated = [...customers];
-                                      updated[cIdx].englishNameOption = "previous";
-                                      updated[cIdx].englishName = "نفس ترجمة الجواز السابق";
-                                      setCustomers(updated);
-                                      if (errors[`c-${cIdx}-englishName`]) {
-                                        setErrors((prev) => {
-                                          const next = { ...prev };
-                                          delete next[`c-${cIdx}-englishName`];
-                                          return next;
-                                        });
-                                      }
-                                    }}
-                                    className="w-5 h-5 accent-blue-600 cursor-pointer shrink-0"
-                                  />
-                                  <span className="leading-snug">نفس الجواز السابق</span>
-                                </label>
-
-                                <label
-                                  className={`flex items-center gap-3 px-4 py-3.5 rounded-xl border-2 cursor-pointer transition-all ${
-                                    customer.englishNameOption === "different_from_previous"
-                                      ? "bg-amber-50 border-amber-500 text-amber-950 shadow-xs"
-                                      : "bg-white border-slate-200 text-slate-800 hover:bg-slate-50 hover:border-slate-300"
-                                  }`}
-                                >
-                                  <input
-                                    type="radio"
-                                    name={`c-${cIdx}-eng-opt`}
-                                    checked={customer.englishNameOption === "different_from_previous"}
-                                    onChange={() => {
-                                      const updated = [...customers];
-                                      updated[cIdx].englishNameOption = "different_from_previous";
-                                      updated[cIdx].englishName = "الترجمة مختلفة عن الجواز السابق";
-                                      setCustomers(updated);
-                                      if (errors[`c-${cIdx}-englishName`]) {
-                                        setErrors((prev) => {
-                                          const next = { ...prev };
-                                          delete next[`c-${cIdx}-englishName`];
-                                          return next;
-                                        });
-                                      }
-                                    }}
-                                    className="w-5 h-5 accent-amber-600 cursor-pointer shrink-0"
-                                  />
-                                  <span className="leading-snug">الترجمة مختلفة عن الجواز السابق</span>
-                                </label>
-
-                                <label
-                                  className={`flex items-center gap-3 px-4 py-3.5 rounded-xl border-2 cursor-pointer transition-all ${
-                                    customer.englishNameOption === "client_authorization"
-                                      ? "bg-indigo-50 border-indigo-600 text-indigo-950 shadow-xs"
-                                      : "bg-white border-slate-200 text-slate-800 hover:bg-slate-50 hover:border-slate-300"
-                                  }`}
-                                >
-                                  <input
-                                    type="radio"
-                                    name={`c-${cIdx}-eng-opt`}
-                                    checked={customer.englishNameOption === "client_authorization"}
-                                    onChange={() => {
-                                      const updated = [...customers];
-                                      updated[cIdx].englishNameOption = "client_authorization";
-                                      updated[cIdx].englishName = "من واقع تفويض العميل";
-                                      setCustomers(updated);
-                                      if (errors[`c-${cIdx}-englishName`]) {
-                                        setErrors((prev) => {
-                                          const next = { ...prev };
-                                          delete next[`c-${cIdx}-englishName`];
-                                          return next;
-                                        });
-                                      }
-                                    }}
-                                    className="w-5 h-5 accent-indigo-600 cursor-pointer shrink-0"
-                                  />
-                                  <span className="leading-snug">من واقع تفويض العميل</span>
-                                </label>
+                                </div>
                               </div>
 
                               {/* Clear confirmation of what will be saved/printed/sent */}
                               {isMandatoryPassportTranslationOption(customer.englishNameOption) && (
                                 <div
-                                  className={`px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2 ${
+                                  className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
                                     customer.englishNameOption === "previous"
                                       ? "bg-blue-50/70 border-blue-200 text-blue-900"
                                       : customer.englishNameOption === "different_from_previous"
@@ -3079,7 +3316,7 @@ export default function InvoiceCreator({
                                         : "bg-indigo-50/80 border-indigo-300 text-indigo-950"
                                   }`}
                                 >
-                                  <span className="flex items-center gap-2">
+                                  <span className="flex items-center gap-1.5">
                                     <Check className="w-4 h-4 shrink-0" />
                                     <span>
                                       سيُطبع في الفاتورة ويُرسل للعميل:{" "}
@@ -3090,26 +3327,314 @@ export default function InvoiceCreator({
                                   </span>
                                   {(customer.englishNameOption === "different_from_previous" ||
                                     customer.englishNameOption === "client_authorization") && (
-                                    <span className="text-xs bg-white/90 px-2.5 py-1 rounded-lg border border-current/20">
-                                      سيظهر في قسم (بيانات الجوازات A5) لكتابة الاسم الإنجليزي واستكمال البيانات لاحقاً
+                                    <span className="text-[11px] bg-white/90 px-2.5 py-0.5 rounded-lg border border-current/20">
+                                      سيظهر في قسم (بيانات الجوازات A5) لاستكمال الاسم الإنجليزي لاحقاً
                                     </span>
                                   )}
                                 </div>
                               )}
-
-                              {errors[`c-${cIdx}-englishName`] && (
-                                <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1.5 font-bold">
-                                  <AlertCircle className="w-4 h-4 shrink-0" />
-                                  <span>{errors[`c-${cIdx}-englishName`]}</span>
-                                </p>
-                              )}
                             </div>
-                          </div>
+                          )}
+
+                          {/* ROW 2: Profession + Mandatory 14-digit National ID + Progressive Document Review */}
+                          {!isRow2Expanded ? (
+                            <div
+                              onClick={() => {
+                                collapseAllCustomerServices();
+                                setActivePassportZone((prev) => ({ ...prev, [cIdx]: "row2" }));
+                                window.setTimeout(() => {
+                                  const targetId = customer.profession.trim()
+                                    ? `customer-national-id-${cIdx}`
+                                    : `customer-profession-${cIdx}`;
+                                  (document.getElementById(targetId) as HTMLInputElement | null)?.focus();
+                                }, 60);
+                              }}
+                              className={`rounded-2xl border-2 px-4 py-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors ${
+                                parsedNidForSummary.valid && customer.profession.trim()
+                                  ? "border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100/60"
+                                  : "border-slate-200 bg-slate-50 hover:bg-indigo-50/60"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-black text-slate-800">
+                                <span>المهنة والرقم القومي ومراجعة المستندات:</span>
+                                {customer.profession.trim() ? (
+                                  <span className="px-2 py-0.5 rounded-lg bg-white border border-slate-300 text-slate-900">
+                                    {customer.profession.trim()}
+                                  </span>
+                                ) : (
+                                  <span className="text-xs font-bold text-slate-500">يفتح تلقائياً بعد استكمال الصف الأول</span>
+                                )}
+                                {parsedNidForSummary.valid && (
+                                  <span dir="ltr" className="px-2 py-0.5 rounded-lg bg-white border border-emerald-300 font-mono text-emerald-900">
+                                    {customer.nationalId}
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  collapseAllCustomerServices();
+                                  setActivePassportZone((prev) => ({ ...prev, [cIdx]: "row2" }));
+                                }}
+                                className="px-3 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                <span>فتح</span>
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="rounded-2xl border-2 border-indigo-200/90 bg-indigo-50/35 p-4 sm:p-5 space-y-4">
+                              {/* Auto-collapsing Profession + National ID Row once both are completed */}
+                              {isRow2InputsCollapsed ? (
+                                <div
+                                  onClick={() => {
+                                    setCollapsedRow2Inputs((prev) => ({ ...prev, [cIdx]: false }));
+                                    window.setTimeout(() => {
+                                      (document.getElementById(`customer-profession-${cIdx}`) as HTMLInputElement | null)?.focus();
+                                    }, 50);
+                                  }}
+                                  className="rounded-xl border-2 border-emerald-300 bg-emerald-50/85 hover:bg-emerald-100/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors"
+                                >
+                                  <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-black text-emerald-950">
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                    <span className="text-emerald-800">المهنة والرقم القومي:</span>
+                                    <span className="px-2.5 py-0.5 rounded-lg bg-white border border-emerald-300 text-slate-950">
+                                      {customer.profession.trim()}
+                                    </span>
+                                    <span dir="ltr" className="px-2.5 py-0.5 rounded-lg bg-white border border-emerald-300 font-mono text-emerald-900">
+                                      {customer.nationalId}
+                                    </span>
+                                    {parsedNidForSummary.valid && (
+                                      <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px]">
+                                        {parsedNidForSummary.gender === "male" ? "ذكر" : "أنثى"}
+                                        {parsedNidForSummary.age !== null
+                                          ? ` · ${parsedNidForSummary.age === 0 ? "أقل من سنة" : `${parsedNidForSummary.age} سنة`}`
+                                          : ""}
+                                      </span>
+                                    )}
+                                    {parsedNidForSummary.valid && parsedNidForSummary.isBornAbroad && (
+                                      <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 border border-amber-400 text-[11px]">
+                                        مواليد الخارج ({parsedNidForSummary.govCode})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setCollapsedRow2Inputs((prev) => ({ ...prev, [cIdx]: false }));
+                                      window.setTimeout(() => {
+                                        (document.getElementById(`customer-profession-${cIdx}`) as HTMLInputElement | null)?.focus();
+                                      }, 50);
+                                    }}
+                                    className="px-3 py-1 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-50 text-emerald-900 text-xs font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                  >
+                                    <span>تعديل</span>
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div
+                                  onBlur={(e) => {
+                                    if (
+                                      row2InputsComplete &&
+                                      !e.currentTarget.contains(e.relatedTarget as Node | null)
+                                    ) {
+                                      setCollapsedRow2Inputs((prev) => ({ ...prev, [cIdx]: true }));
+                                    }
+                                  }}
+                                  className="space-y-2.5"
+                                >
+                                  {row2InputsComplete && (
+                                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-indigo-200/70">
+                                      <span className="text-xs font-black text-emerald-800 flex items-center gap-1.5">
+                                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                        <span>تم استكمال المهنة والرقم القومي</span>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setCollapsedRow2Inputs((prev) => ({ ...prev, [cIdx]: true }))
+                                        }
+                                        className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                      >
+                                        <span>طي السطر</span>
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
+
+                                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                                    {/* 1. Profession */}
+                                    <div className="md:col-span-6 space-y-1.5">
+                                      <label
+                                        htmlFor={`customer-profession-${cIdx}`}
+                                        className="text-sm sm:text-base font-extrabold text-black flex justify-between items-center"
+                                      >
+                                        <span>المهنة بالبطاقة <span className="text-rose-500">*</span></span>
+                                        <span className={`text-xs sm:text-sm font-mono tabular-nums ${customer.profession.length >= 32 ? "text-rose-600 font-black" : "text-slate-500"}`}>
+                                          {customer.profession.length}/32
+                                        </span>
+                                      </label>
+                                      <input
+                                        id={`customer-profession-${cIdx}`}
+                                        name={`c-${cIdx}-profession`}
+                                        type="text"
+                                        value={customer.profession}
+                                        onChange={(e) => {
+                                          if (/[a-zA-Z]/.test(e.target.value)) {
+                                            playLanguageWarningSound();
+                                          }
+                                          handleProfessionChange(cIdx, e.target.value);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter" && row2InputsComplete) {
+                                            e.preventDefault();
+                                            setCollapsedRow2Inputs((prev) => ({ ...prev, [cIdx]: true }));
+                                          }
+                                        }}
+                                        maxLength={32}
+                                        placeholder="المهنة (أقصى 32 حرف)"
+                                        className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-bold text-black placeholder:text-slate-400 focus:outline-hidden transition-all ${
+                                          /[a-zA-Z]/.test(customer.profession)
+                                            ? "border-amber-500 ring-2 ring-amber-300 bg-amber-50/40"
+                                            : errors[`c-${cIdx}-profession`]
+                                              ? "border-rose-400 bg-rose-50/20"
+                                              : "border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                                        }`}
+                                      />
+                                      {/[a-zA-Z]/.test(customer.profession) && (
+                                        <p className="text-xs text-amber-800 font-bold">
+                                          ⚠️ حروف إنجليزية بالمهنة! حوّل للعربية (Alt + Shift)
+                                        </p>
+                                      )}
+                                      {errors[`c-${cIdx}-profession`] && (
+                                        <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
+                                          <AlertCircle className="w-4 h-4 shrink-0" />
+                                          <span>{errors[`c-${cIdx}-profession`]}</span>
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    {/* 2. Mandatory 14-digit National ID for Passport Services */}
+                                    {(() => {
+                                      const parsedNid = parseEgyptianNationalId(
+                                        customer.nationalId,
+                                        passportRules.abroadGovCode
+                                      );
+                                      const nidLen = customer.nationalId.length;
+                                      const isInvalidCompleteNid = nidLen === 14 && !parsedNid.valid;
+                                      return (
+                                        <div className="md:col-span-6 space-y-1.5">
+                                          <label
+                                            htmlFor={`customer-national-id-${cIdx}`}
+                                            className="text-sm sm:text-base font-extrabold text-black flex items-center justify-between gap-2"
+                                          >
+                                            <span className="flex items-center gap-1">
+                                              <span>الرقم القومي</span>
+                                              <span className="text-rose-500 font-mono">*</span>
+                                            </span>
+                                            <span
+                                              className={`text-xs sm:text-sm font-mono tabular-nums font-black ${
+                                                parsedNid.valid
+                                                  ? "text-emerald-700"
+                                                  : isInvalidCompleteNid
+                                                    ? "text-rose-600"
+                                                    : "text-amber-700"
+                                              }`}
+                                            >
+                                              {nidLen}/14
+                                            </span>
+                                          </label>
+                                          <input
+                                            id={`customer-national-id-${cIdx}`}
+                                            name={`c-${cIdx}-nationalId`}
+                                            type="text"
+                                            inputMode="numeric"
+                                            dir="ltr"
+                                            maxLength={14}
+                                            value={customer.nationalId}
+                                            onChange={(e) => handleNationalIdChange(cIdx, e.target.value)}
+                                            onKeyDown={(e) => {
+                                              if (e.key === "Enter" && row2InputsComplete) {
+                                                e.preventDefault();
+                                                setCollapsedRow2Inputs((prev) => ({ ...prev, [cIdx]: true }));
+                                              }
+                                            }}
+                                            placeholder="اكتب الـ 14 رقماً..."
+                                            className={`w-full bg-white border-2 rounded-xl px-4 py-3 text-base sm:text-lg font-mono font-black tracking-wider text-black text-center placeholder:text-slate-400 placeholder:font-cairo placeholder:tracking-normal focus:outline-hidden focus:ring-2 transition-all ${
+                                              errors[`c-${cIdx}-nationalId`] || isInvalidCompleteNid
+                                                ? "border-rose-400 focus:ring-rose-200 bg-rose-50/20"
+                                                : parsedNid.valid
+                                                  ? "border-emerald-400 focus:border-emerald-500 focus:ring-emerald-100 bg-emerald-50/20"
+                                                  : "border-amber-400 focus:border-indigo-500 focus:ring-indigo-100 bg-amber-50/30"
+                                            }`}
+                                            required
+                                          />
+                                          {parsedNid.valid && (
+                                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-black">
+                                              <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                                {parsedNid.gender === "male" ? "ذكر" : "أنثى"}
+                                              </span>
+                                              {parsedNid.age !== null && (
+                                                <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white">
+                                                  {parsedNid.age === 0 ? "أقل من سنة" : `${parsedNid.age} سنة`}
+                                                </span>
+                                              )}
+                                              {parsedNid.birthYear !== null && (
+                                                <span className="px-2 py-0.5 rounded-md bg-white border border-slate-300 text-slate-800 font-mono">
+                                                  مواليد {parsedNid.birthYear}
+                                                </span>
+                                              )}
+                                              {parsedNid.isBornAbroad && (
+                                                <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 border border-amber-400">
+                                                  مواليد الخارج ({parsedNid.govCode})
+                                                </span>
+                                              )}
+                                            </div>
+                                          )}
+                                          {isInvalidCompleteNid && !errors[`c-${cIdx}-nationalId`] && (
+                                            <p className="text-xs text-rose-600 flex items-center gap-1 font-bold">
+                                              <AlertCircle className="w-4 h-4 shrink-0" />
+                                              <span>الرقم القومي غير صحيح (تأكد من القرن 2 أو 3 وتاريخ الميلاد).</span>
+                                            </p>
+                                          )}
+                                          {errors[`c-${cIdx}-nationalId`] && (
+                                            <p className="text-xs sm:text-sm text-rose-600 flex items-center gap-1 font-bold">
+                                              <AlertCircle className="w-4 h-4 shrink-0" />
+                                              <span>{errors[`c-${cIdx}-nationalId`]}</span>
+                                            </p>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* MANDATORY PASSPORT DOCUMENT REVIEW CHECKLIST (Auto-triggered from National ID; each answered row auto-collapses!) */}
+                              <PassportReviewSelector
+                                customer={customer}
+                                rules={passportRules}
+                                requireNationalId
+                                errors={
+                                  errors[`c-${cIdx}-passportReview`]
+                                    ? errors[`c-${cIdx}-passportReview`].split(" | ").filter(Boolean)
+                                    : []
+                                }
+                                onChange={(nextReview, suggestedProf) =>
+                                  handlePassportReviewChange(cIdx, nextReview, suggestedProf)
+                                }
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
                       </fieldset>
                     </div>
-                    )}
+                      );
+                    })()}
 
                   </div>
                 )}

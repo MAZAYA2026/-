@@ -26,10 +26,15 @@ export interface GovernmentFine {
 export type PassportEducationProof =
   | ""
   | "student"
+  | "recent_enrollment"
   | "id_card"
   | "previous_passport"
   | "attached_certificate"
   | "commercial_register"
+  | "dual_nationality"
+  | "five_trips"
+  | "valid_residency"
+  | "employee_or_retired"
   | "no_qualification"
   | "not_required_minor";
 
@@ -80,7 +85,7 @@ export interface PassportReviewRulesConfig {
   childMaxAge: number; // من عمر يوم إلى 5 سنوات => المهنة تلقائياً "طفل"
   studentMinAge: number; // بداية سن "طالب" تلقائياً (افتراضي 6)
   studentMaxAge: number; // نهاية سن "طالب" تلقائياً (افتراضي 15) — بعده تترك خانة المهنة فارغة
-  educationMinAge: number; // بداية سن طلب إثبات التعليم (افتراضي 16 — أكبر من 15 سنة)
+  educationMinAge: number; // بداية سن طلب مستند الضمان المالي (افتراضي 16 — أكبر من 15 سنة)
   seniorGuaranteeMinAge: number; // بداية سن تخيير العميل بين السعودية والأردن أو ضمان مالي (افتراضي 50)
   guaranteeAmountEgp: number; // قيمة الضمان المالي بالجنيه (افتراضي 450)
   abroadGovCode: string; // كود المحافظة لمواليد الخارج بالرقم القومي (افتراضي "88")

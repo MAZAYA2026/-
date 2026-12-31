@@ -29,6 +29,7 @@ import {
   Maximize2,
   ZoomIn,
   ZoomOut,
+  Crop,
 } from "lucide-react";
 import { AppSettings, Invoice, PotentialCustomer } from "../types";
 import {
@@ -598,6 +599,15 @@ export default function CustomerPhotoStudio({
   const [alignOffsetX, setAlignOffsetX] = useState<number>(0);
   const [alignOffsetY, setAlignOffsetY] = useState<number>(0);
   const [showAlignControls, setShowAlignControls] = useState<boolean>(true);
+  const [isCroppedTo4x6, setIsCroppedTo4x6] = useState<boolean>(false);
+  const cropDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origOffsetX: number;
+    origOffsetY: number;
+    boxW: number;
+    boxH: number;
+  } | null>(null);
 
   const [alignedHighRes, setAlignedHighRes] = useState<string | null>(null);
   const [alignedAiPng, setAlignedAiPng] = useState<string | null>(null);
@@ -985,6 +995,7 @@ export default function CustomerPhotoStudio({
       setAlignZoom(1.0);
       setAlignOffsetX(0);
       setAlignOffsetY(0);
+      setIsCroppedTo4x6(false);
       setPortraitScale(1.0);
       setTopMarginPct(DEFAULT_TOP_MARGIN_PCT);
       setPortraitOffsetX(0);
@@ -999,8 +1010,8 @@ export default function CustomerPhotoStudio({
       setInfoNotice(
         notice ||
           (hadExistingPhoto
-            ? "تم مسح اسم العميل السابق تلقائياً — الصورة جاهزة فوراً للتوسيط اليدوي والمعالجة."
-            : null)
+            ? "تم مسح اسم العميل السابق تلقائياً — اضبط أبعاد الصورة داخل إطار 4×6 ثم اضغط «اقتصاص وتأكيد مقاس 4×6» لتنشيط زر التحسين."
+            : "اضبط أبعاد الصورة داخل إطار 4×6 ثم اضغط «اقتصاص وتأكيد مقاس 4×6» لتنشيط زر التنفيذ والتحسين.")
       );
       stopCamera();
     },
@@ -1065,9 +1076,37 @@ export default function CustomerPhotoStudio({
     return () => window.removeEventListener("paste", onPaste);
   }, [isProcessing, acceptNewSourceImage]);
 
+  // Commit the current framed 4x6 crop directly onto originalImage before AI enhancement
+  const handleCommit4x6Crop = useCallback(async () => {
+    if (!originalImage || isProcessing || isCroppedTo4x6) return;
+    const geo = detectedGeometry || DEFAULT_GEOMETRY;
+    const cropped = await alignOriginalToPassportFrame(originalImage, geo, {
+      zoomAdjust: alignZoom,
+      offsetX: alignOffsetX,
+      offsetY: alignOffsetY,
+      autoCenter: centerFraming,
+    });
+    setOriginalImage(cropped.alignedHighResDataUrl);
+    setAlignedHighRes(cropped.alignedHighResDataUrl);
+    setAlignedAiPng(cropped.alignedAiPngDataUrl);
+    setAlignedRegion(cropped.region);
+    setDetectedGeometry(DEFAULT_GEOMETRY);
+    setCenterFraming(false);
+    setAlignZoom(1.0);
+    setAlignOffsetX(0);
+    setAlignOffsetY(0);
+    setIsCroppedTo4x6(true);
+    setErrorNotice(null);
+    setInfoNotice("تم تأكيد اقتصاص الصورة لمقاس 4×6 سم (1200×1800) بنجاح — تم تنشيط زر التنفيذ للتحسين عبر OpenAI أو Art.");
+  }, [originalImage, isProcessing, isCroppedTo4x6, detectedGeometry, alignZoom, alignOffsetX, alignOffsetY, centerFraming]);
+
   // Execute user-selected ordered processing pipeline (Artguru BG / OpenAI BG / OpenAI Enhance & Details / Artguru HD)
   const handleProcessPhoto = async (overrideSteps?: PipelineStepId[]) => {
     if (!originalImage || isProcessing) return;
+    if (!isCroppedTo4x6) {
+      setErrorNotice("يرجى تأكيد اقتصاص الصورة بمقاس 4×6 أولاً بالضغط على زر «اقتصاص وتأكيد مقاس 4×6 قبل التحسين» لتنشيط المعالجة.");
+      return;
+    }
     if (!ensurePhotoNameIfRequired()) return;
 
     const activeSteps = overrideSteps || pipelineSteps;
@@ -1170,7 +1209,7 @@ export default function CustomerPhotoStudio({
 
     try {
       const totalSteps = execGroups.length + 1;
-      setProcessingStageLabel(`1/${totalSteps} تجهيز إطار 4.5×5.5 سم حسب التوسيط المختار...`);
+      setProcessingStageLabel(`1/${totalSteps} جاري اقتصاص الصورة لمقاس 4×6 سم (1200×1800) قبل إرسالها للتحسين...`);
       let geo = detectedGeometry || DEFAULT_GEOMETRY;
       if (centerFraming && !detectedGeometry) {
         const det = await detectPortraitFace({
@@ -1181,6 +1220,7 @@ export default function CustomerPhotoStudio({
         setDetectedGeometry(geo);
       }
 
+      // Strictly crop the captured photo to exact 4x6 portrait (1200x1800) BEFORE any OpenAI or Artguru call
       const stage1 = await alignOriginalToPassportFrame(originalImage, geo, {
         zoomAdjust: alignZoom,
         offsetX: alignOffsetX,
@@ -1188,9 +1228,16 @@ export default function CustomerPhotoStudio({
         autoCenter: centerFraming,
       });
 
+      // Lock the cropped 4x6 portrait as the active pre-enhancement image so the full captured shot is discarded
+      setOriginalImage(stage1.alignedHighResDataUrl);
       setAlignedHighRes(stage1.alignedHighResDataUrl);
       setAlignedAiPng(stage1.alignedAiPngDataUrl);
       setAlignedRegion(stage1.region);
+      setCenterFraming(false);
+      setAlignZoom(1.0);
+      setAlignOffsetX(0);
+      setAlignOffsetY(0);
+      setIsCroppedTo4x6(true);
 
       let currentImage = stage1.alignedHighResDataUrl;
       const executedLabels: string[] = [];
@@ -1407,6 +1454,7 @@ export default function CustomerPhotoStudio({
     setAlignZoom(1.0);
     setAlignOffsetX(0);
     setAlignOffsetY(0);
+    setIsCroppedTo4x6(false);
     setPortraitScale(1.0);
     setTopMarginPct(DEFAULT_TOP_MARGIN_PCT);
     setPortraitOffsetX(0);
@@ -1659,7 +1707,7 @@ export default function CustomerPhotoStudio({
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>{errorNotice}</span>
           </div>
-          {originalImage && !isProcessing && (
+          {originalImage && isCroppedTo4x6 && !isProcessing && (
             <button
               type="button"
               onClick={() => void handleProcessPhoto(["art_bg", "art_enhance"])}
@@ -2189,6 +2237,7 @@ export default function CustomerPhotoStudio({
                 onChange={(e) => {
                   const checked = e.target.checked;
                   setCenterFraming(checked);
+                  setIsCroppedTo4x6(false);
                   if (checked && originalImage) {
                     void runFaceDetectionForSource(originalImage);
                   }
@@ -2211,11 +2260,22 @@ export default function CustomerPhotoStudio({
             </div>
           )}
 
+          {/* Mandatory 4x6 Crop Confirmation Reminder before enabling AI enhancement */}
+          {originalImage && !isCroppedTo4x6 && !isProcessing && !isDetectingFace && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs font-extrabold text-amber-950 flex items-center gap-2">
+              <Crop className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                يرجى ضبط الصورة داخل إطار 4×6 ثم الضغط على «اقتصاص وتأكيد مقاس 4×6 قبل التحسين» لتنشيط زر التنفيذ.
+              </span>
+            </div>
+          )}
+
           {/* Primary Pipeline Execution Action */}
           <button
             type="button"
             disabled={
               !originalImage ||
+              !isCroppedTo4x6 ||
               isProcessing ||
               isDetectingFace ||
               (pipelineSteps.length === 0 &&
@@ -2225,7 +2285,7 @@ export default function CustomerPhotoStudio({
                 !(changeHijabColor && hijabColor.trim()))
             }
             onClick={() => void handleProcessPhoto()}
-            className="w-full py-3.5 px-5 bg-slate-950 hover:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-xl text-sm font-black flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer"
+            className="w-full py-3.5 px-5 bg-slate-950 hover:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white rounded-xl text-sm font-black flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer"
           >
             {isProcessing ? (
               <>
@@ -2236,6 +2296,11 @@ export default function CustomerPhotoStudio({
               <>
                 <RefreshCw className="w-5 h-5 animate-spin shrink-0" />
                 <span>جاري ضبط إطار الوجه تلقائياً...</span>
+              </>
+            ) : originalImage && !isCroppedTo4x6 ? (
+              <>
+                <Crop className="w-5 h-5 shrink-0" />
+                <span className="truncate">يلزم تأكيد اقتصاص مقاس 4×6 أولاً لتنشيط التنفيذ</span>
               </>
             ) : (
               <>
@@ -2518,10 +2583,17 @@ export default function CustomerPhotoStudio({
                 ) : (
                   /* SIDE BY SIDE VIEW */
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                    {/* Original Pre-Framed Portrait */}
+                    {/* Original Pre-Framed 4x6 Portrait (Cropped strictly to 4x6 before OpenAI / Artguru) */}
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-700">
-                        <span>الصورة الأصلية (صافي 4.5×5.5 سم)</span>
+                        <span className="flex items-center gap-1.5">
+                          <span>إطار القص (مقاس 4×6 سم)</span>
+                          {isCroppedTo4x6 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black">
+                              تم القص 4×6 ✓
+                            </span>
+                          )}
+                        </span>
                         <button
                           type="button"
                           onClick={() => setShowAlignControls((v) => !v)}
@@ -2532,39 +2604,81 @@ export default function CustomerPhotoStudio({
                         </button>
                       </div>
 
-                      <div className="aspect-[9/11] w-full max-w-[290px] mx-auto bg-slate-100 border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center relative">
+                      <div
+                        onPointerDown={(e) => {
+                          if (isProcessing || isDetectingFace) return;
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          cropDragRef.current = {
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            origOffsetX: alignOffsetX,
+                            origOffsetY: alignOffsetY,
+                            boxW: rect.width || 290,
+                            boxH: rect.height || 435,
+                          };
+                        }}
+                        onPointerMove={(e) => {
+                          if (!cropDragRef.current) return;
+                          const drag = cropDragRef.current;
+                          const movedPx = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+                          if (movedPx < 3) return;
+                          const dxFrac = (e.clientX - drag.startX) / drag.boxW;
+                          const dyFrac = (e.clientY - drag.startY) / drag.boxH;
+                          setAlignOffsetX(
+                            Math.max(-0.8, Math.min(0.8, Number((drag.origOffsetX + dxFrac).toFixed(3))))
+                          );
+                          setAlignOffsetY(
+                            Math.max(-0.8, Math.min(0.8, Number((drag.origOffsetY + dyFrac).toFixed(3))))
+                          );
+                          setIsCroppedTo4x6(false);
+                        }}
+                        onPointerUp={() => {
+                          cropDragRef.current = null;
+                        }}
+                        onPointerCancel={() => {
+                          cropDragRef.current = null;
+                        }}
+                        title="اسحب الصورة بالماوس أو الإصبع لضبط تمركز الوجه داخل مقاس 4×6"
+                        className="aspect-[2/3] w-full max-w-[290px] mx-auto bg-slate-100 border-2 border-indigo-300 rounded-xl overflow-hidden flex items-center justify-center relative select-none touch-none cursor-grab active:cursor-grabbing"
+                      >
                         <img
                           src={alignedHighRes || originalImage}
-                          alt="الصورة الأصلية"
-                          className="w-full h-full object-contain bg-white"
+                          alt="الصورة المقتصة 4×6"
+                          draggable={false}
+                          className="w-full h-full object-cover bg-white pointer-events-none"
                         />
-                        {showHeadGuide && !isDetectingFace && <PassportHeadGuideOverlay />}
+                        {showHeadGuide && !isDetectingFace && <PassportHeadGuideOverlay hasBottomNameStrip />}
                         {isDetectingFace && (
                           <div className="absolute inset-0 bg-slate-950/45 flex flex-col items-center justify-center text-white gap-2 z-20">
                             <RefreshCw className="w-7 h-7 animate-spin" />
                             <span className="text-xs font-bold">جاري توسيط الوجه تلقائياً...</span>
                           </div>
                         )}
+                        <span className="absolute bottom-1.5 right-1.5 z-20 px-2 py-0.5 rounded bg-slate-950/75 text-white text-[10px] font-bold pointer-events-none">
+                          مقاس 4×6 (اسحب للتوسيط)
+                        </span>
                       </div>
 
                       {showAlignControls && (
                         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-black text-slate-800">ضبط حجم ومكان الرأس يدوياً (فوري)</span>
+                            <span className="font-black text-slate-800">ضبط واقتصاص مقاس 4×6 قبل التحسين</span>
                             <div className="flex items-center gap-2">
                               {originalImage && (
                                 <button
                                   type="button"
-                                  disabled={isDetectingFace}
+                                  disabled={isDetectingFace || isProcessing}
                                   onClick={() => {
                                     setCenterFraming(true);
+                                    setIsCroppedTo4x6(false);
                                     void runFaceDetectionForSource(originalImage);
                                   }}
                                   className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10.5px] font-bold text-emerald-800 flex items-center gap-1 cursor-pointer disabled:opacity-50"
                                   title="تشغيل التوسيط التلقائي بالذكاء الاصطناعي عند الحاجة فقط"
                                 >
                                   <ScanFace className="w-3 h-3" />
-                                  <span>توسيط تلقائي (AI)</span>
+                                  <span>توسيط تلقائي</span>
                                 </button>
                               )}
                               <button
@@ -2574,6 +2688,7 @@ export default function CustomerPhotoStudio({
                                   setAlignZoom(1.0);
                                   setAlignOffsetX(0);
                                   setAlignOffsetY(0);
+                                  setIsCroppedTo4x6(false);
                                 }}
                                 className="text-[11px] font-bold text-indigo-700 hover:underline cursor-pointer"
                               >
@@ -2582,18 +2697,33 @@ export default function CustomerPhotoStudio({
                             </div>
                           </div>
 
-                          {/* Head Size / Zoom Stepper (50% .. 150%) */}
-                          <div className="space-y-1">
+                          {/* Head Size / Zoom Controls (50% .. 300%) */}
+                          <div className="space-y-1.5">
                             <div className="flex justify-between text-[11px] font-bold text-slate-700">
-                              <span>حجم الرأس (حتى 150%)</span>
+                              <span>تقريب واقتصاص الصورة (50% – 300%)</span>
                               <span className="font-mono text-slate-900">{Math.round(alignZoom * 100)}%</span>
                             </div>
+                            <input
+                              type="range"
+                              min={0.5}
+                              max={3.0}
+                              step={0.02}
+                              value={alignZoom}
+                              onChange={(e) => {
+                                setAlignZoom(Number(e.target.value));
+                                setIsCroppedTo4x6(false);
+                              }}
+                              className="w-full accent-indigo-600 cursor-pointer"
+                            />
                             <div dir="ltr" className="grid grid-cols-3 gap-1.5 items-center">
                               <button
                                 type="button"
                                 disabled={alignZoom <= 0.5}
-                                onClick={() => setAlignZoom((v) => Math.max(0.5, Number((v - 0.03).toFixed(2))))}
-                                className="py-2 px-2 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[11px] font-black text-slate-900 flex items-center justify-center gap-1 cursor-pointer transition-all"
+                                onClick={() => {
+                                  setAlignZoom((v) => Math.max(0.5, Number((v - 0.05).toFixed(2))));
+                                  setIsCroppedTo4x6(false);
+                                }}
+                                className="py-1.5 px-2 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[11px] font-black text-slate-900 flex items-center justify-center gap-1 cursor-pointer transition-all"
                                 title="تصغير حجم الرأس"
                               >
                                 <ChevronLeft className="w-4 h-4 shrink-0" />
@@ -2601,17 +2731,23 @@ export default function CustomerPhotoStudio({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setAlignZoom(1.0)}
+                                onClick={() => {
+                                  setAlignZoom(1.0);
+                                  setIsCroppedTo4x6(false);
+                                }}
                                 title="اضغط للرجوع إلى 100%"
-                                className="py-2 px-2 bg-slate-900 text-white rounded-lg text-xs font-mono font-black text-center cursor-pointer hover:bg-slate-800"
+                                className="py-1.5 px-2 bg-slate-900 text-white rounded-lg text-xs font-mono font-black text-center cursor-pointer hover:bg-slate-800"
                               >
                                 {Math.round(alignZoom * 100)}%
                               </button>
                               <button
                                 type="button"
-                                disabled={alignZoom >= 1.5}
-                                onClick={() => setAlignZoom((v) => Math.min(1.5, Number((v + 0.03).toFixed(2))))}
-                                className="py-2 px-2 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[11px] font-black text-slate-900 flex items-center justify-center gap-1 cursor-pointer transition-all"
+                                disabled={alignZoom >= 3.0}
+                                onClick={() => {
+                                  setAlignZoom((v) => Math.min(3.0, Number((v + 0.05).toFixed(2))));
+                                  setIsCroppedTo4x6(false);
+                                }}
+                                className="py-1.5 px-2 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[11px] font-black text-slate-900 flex items-center justify-center gap-1 cursor-pointer transition-all"
                                 title="تكبير حجم الرأس"
                               >
                                 <span>تكبير</span>
@@ -2630,8 +2766,11 @@ export default function CustomerPhotoStudio({
                               <div dir="ltr" className="flex items-center gap-1">
                                 <button
                                   type="button"
-                                  disabled={alignOffsetX <= -0.25}
-                                  onClick={() => setAlignOffsetX((v) => Math.max(-0.25, Number((v - 0.02).toFixed(2))))}
+                                  disabled={alignOffsetX <= -0.8}
+                                  onClick={() => {
+                                    setAlignOffsetX((v) => Math.max(-0.8, Number((v - 0.03).toFixed(2))));
+                                    setIsCroppedTo4x6(false);
+                                  }}
                                   className="flex-1 py-1.5 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-slate-900 flex items-center justify-center cursor-pointer"
                                   title="تحريك لليسار"
                                 >
@@ -2639,7 +2778,10 @@ export default function CustomerPhotoStudio({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setAlignOffsetX(0)}
+                                  onClick={() => {
+                                    setAlignOffsetX(0);
+                                    setIsCroppedTo4x6(false);
+                                  }}
                                   className="px-2 py-1.5 bg-slate-200 hover:bg-slate-300 rounded-lg text-[10px] font-mono font-bold text-slate-800 cursor-pointer"
                                   title="توسيط"
                                 >
@@ -2647,8 +2789,11 @@ export default function CustomerPhotoStudio({
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={alignOffsetX >= 0.25}
-                                  onClick={() => setAlignOffsetX((v) => Math.min(0.25, Number((v + 0.02).toFixed(2))))}
+                                  disabled={alignOffsetX >= 0.8}
+                                  onClick={() => {
+                                    setAlignOffsetX((v) => Math.min(0.8, Number((v + 0.03).toFixed(2))));
+                                    setIsCroppedTo4x6(false);
+                                  }}
                                   className="flex-1 py-1.5 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-slate-900 flex items-center justify-center cursor-pointer"
                                   title="تحريك لليمين"
                                 >
@@ -2666,8 +2811,11 @@ export default function CustomerPhotoStudio({
                               <div dir="ltr" className="flex items-center gap-1">
                                 <button
                                   type="button"
-                                  disabled={alignOffsetY <= -0.25}
-                                  onClick={() => setAlignOffsetY((v) => Math.max(-0.25, Number((v - 0.02).toFixed(2))))}
+                                  disabled={alignOffsetY <= -0.8}
+                                  onClick={() => {
+                                    setAlignOffsetY((v) => Math.max(-0.8, Number((v - 0.03).toFixed(2))));
+                                    setIsCroppedTo4x6(false);
+                                  }}
                                   className="flex-1 py-1.5 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[10px] font-bold text-slate-900 flex items-center justify-center gap-0.5 cursor-pointer"
                                   title="رفع الرأس للأعلى"
                                 >
@@ -2676,8 +2824,11 @@ export default function CustomerPhotoStudio({
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={alignOffsetY >= 0.25}
-                                  onClick={() => setAlignOffsetY((v) => Math.min(0.25, Number((v + 0.02).toFixed(2))))}
+                                  disabled={alignOffsetY >= 0.8}
+                                  onClick={() => {
+                                    setAlignOffsetY((v) => Math.min(0.8, Number((v + 0.03).toFixed(2))));
+                                    setIsCroppedTo4x6(false);
+                                  }}
                                   className="flex-1 py-1.5 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-40 border border-slate-300 rounded-lg text-[10px] font-bold text-slate-900 flex items-center justify-center gap-0.5 cursor-pointer"
                                   title="إنزال الرأس للأسفل"
                                 >
@@ -2689,6 +2840,36 @@ export default function CustomerPhotoStudio({
                           </div>
                         </div>
                       )}
+
+                      {/* Explicit 4x6 Crop Confirmation Button (Always visible — disables after success until photo is moved) */}
+                      <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          disabled={!originalImage || isProcessing || isDetectingFace || isCroppedTo4x6}
+                          onClick={() => void handleCommit4x6Crop()}
+                          className={`w-full py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all shadow-sm ${
+                            isCroppedTo4x6
+                              ? "bg-emerald-50 text-emerald-800 border-2 border-emerald-400 cursor-not-allowed opacity-90"
+                              : "bg-indigo-600 hover:bg-indigo-700 text-white ring-2 ring-amber-400 ring-offset-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          }`}
+                        >
+                          {isCroppedTo4x6 ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          ) : (
+                            <Crop className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>
+                            {isCroppedTo4x6
+                              ? "تم تأكيد الاقتصاص لمقاس 4×6 بنجاح ✓"
+                              : "اقتصاص وتأكيد مقاس 4×6 قبل التحسين"}
+                          </span>
+                        </button>
+                        <p className="text-[10.5px] font-bold text-slate-500 text-center">
+                          {isCroppedTo4x6
+                            ? "تم تنفيذ الاقتصاص بنجاح — الزر معطّل لمنع التكرار، ويعود للتنشيط تلقائياً عند تحريك أو تقريب الصورة."
+                            : "اضغط لتأكيد الاقتصاص بمقاس 4×6 أولاً حتى يتم تنشيط زر التنفيذ والتحسين."}
+                        </p>
+                      </div>
                     </div>
 
                     {/* Final 4.5x6.5 cm High-Res Card with Two-Word Arabic Name */}

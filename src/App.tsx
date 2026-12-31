@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { Invoice, Service, AppSettings, Employee, CollectionClosing, DictionaryItem, GovernmentFine, PotentialCustomer } from "./types";
 import { fetchDB, saveDB, updateEmployeesOnServer } from "./lib/api";
-import { countDueUnsentPassportReminders } from "./lib/whatsapp";
+import { countDueUnsentPassportReminders, invoiceHasPassportService } from "./lib/whatsapp";
+import { playCameraReminderSound } from "./lib/audio";
 import { countUnpaidDeferredInvoices } from "./lib/deferred";
 import EmployeeLogin from "./components/EmployeeLogin";
 import InvoiceCreator from "./components/InvoiceCreator";
@@ -32,8 +33,22 @@ import {
   Users,
   MessageCircle,
   Camera,
-  FileText
+  FileText,
+  CheckCircle2,
+  Volume2,
+  Clock
 } from "lucide-react";
+
+const CAMERA_REMINDER_STORAGE_KEY = "mazaya_camera_photo_reminder_v1";
+const CAMERA_REMINDER_DELAY_MS = 5 * 60 * 1000; // 5 minutes
+
+interface CameraPhotoReminderState {
+  invoiceId: number;
+  customerNames: string;
+  createdAt: number;
+  dueAt: number;
+  triggered: boolean;
+}
 
 export default function App() {
   const [activeEmployee, setActiveEmployee] = useState<Employee | null>(null);
@@ -67,6 +82,51 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+
+  // 5-minute post-passport-invoice camera photo reminder (visual + audio)
+  const [cameraReminder, setCameraReminder] = useState<CameraPhotoReminderState | null>(() => {
+    try {
+      const raw = localStorage.getItem(CAMERA_REMINDER_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed.invoiceId === "number" ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const persistCameraReminder = (next: CameraPhotoReminderState | null) => {
+    setCameraReminder(next);
+    try {
+      if (next) {
+        localStorage.setItem(CAMERA_REMINDER_STORAGE_KEY, JSON.stringify(next));
+      } else {
+        localStorage.removeItem(CAMERA_REMINDER_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  useEffect(() => {
+    if (!cameraReminder || cameraReminder.triggered) return;
+    const remainingMs = Math.max(0, cameraReminder.dueAt - Date.now());
+    const timer = window.setTimeout(() => {
+      playCameraReminderSound(true);
+      setCameraReminder((prev) => {
+        if (!prev || prev.invoiceId !== cameraReminder.invoiceId) return prev;
+        const next: CameraPhotoReminderState = { ...prev, triggered: true };
+        try {
+          localStorage.setItem(CAMERA_REMINDER_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    }, remainingMs);
+
+    return () => window.clearTimeout(timer);
+  }, [cameraReminder?.invoiceId, cameraReminder?.dueAt, cameraReminder?.triggered]);
 
   const openFirstContactModal = (preset?: FirstContactPreset) => {
     setFirstContactPreset(preset || null);
@@ -181,6 +241,23 @@ export default function App() {
     }
 
     setCustomersToCreate(null);
+
+    // Schedule 5-minute visual + audible camera reminder after completing a passport invoice
+    if (invoiceHasPassportService(newInv, services)) {
+      const namesList =
+        (newInv.customers || [])
+          .map((c) => (c.arabicName || "").trim())
+          .filter(Boolean)
+          .join(" ، ") || "عميل الجوازات";
+      const now = Date.now();
+      persistCameraReminder({
+        invoiceId: newInv.invoiceId,
+        customerNames: namesList,
+        createdAt: now,
+        dueAt: now + CAMERA_REMINDER_DELAY_MS,
+        triggered: false,
+      });
+    }
   };
 
   const handleInvoiceUpdated = (updatedInv: Invoice) => {
@@ -694,6 +771,85 @@ export default function App() {
             : undefined
         }
       />
+
+      {/* 5-Minute Post-Passport-Invoice Camera Photo Reminder (Visual + Audible) */}
+      {cameraReminder?.triggered && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-[70] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in font-cairo"
+        >
+          <div className="bg-white border-4 border-amber-500 rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden">
+            <div className="bg-gradient-to-l from-amber-500 via-orange-500 to-rose-500 text-white px-6 py-5 flex items-center gap-4">
+              <div className="w-14 h-14 rounded-2xl bg-white/20 border-2 border-white/50 flex items-center justify-center shrink-0 animate-bounce">
+                <Camera className="w-8 h-8 text-white" />
+              </div>
+              <div>
+                <div className="text-xs font-extrabold text-amber-100 uppercase tracking-wide">
+                  تنبيه تصوير عميل الجوازات (بعد 5 دقائق)
+                </div>
+                <h3 className="text-lg sm:text-xl font-black text-white mt-0.5">
+                  هل تم تصوير آخر عميل بالكاميرا؟
+                </h3>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-sm font-bold text-slate-700 leading-relaxed">
+                مرّت 5 دقائق على إتمام فاتورة الجوازات الأخيرة. يرجى التأكد فوراً من تصوير العميل بالكاميرا قبل انصرافه:
+              </p>
+
+              <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-amber-900">آخر فاتورة جوازات:</span>
+                  <span className="px-2.5 py-0.5 rounded-lg bg-slate-900 text-white font-mono text-xs font-black">
+                    فاتورة #{cameraReminder.invoiceId}
+                  </span>
+                </div>
+                <div className="text-base font-black text-slate-950">
+                  {cameraReminder.customerNames}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => persistCameraReminder(null)}
+                  className="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-black flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
+                >
+                  <CheckCircle2 className="w-5 h-5 shrink-0" />
+                  <span>نعم، تم التصوير بالكاميرا</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = Date.now();
+                    persistCameraReminder({
+                      ...cameraReminder,
+                      dueAt: now + 2 * 60 * 1000,
+                      triggered: false,
+                    });
+                  }}
+                  className="py-3 px-4 bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span>تذكيري بعد دقيقتين</span>
+                </button>
+              </div>
+
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => playCameraReminderSound(true)}
+                  className="text-xs font-bold text-slate-500 hover:text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>إعادة تشغيل صوت التنبيه</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

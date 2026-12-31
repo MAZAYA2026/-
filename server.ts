@@ -639,10 +639,240 @@ function formatCleanBirthDate(val: any): string {
   return s;
 }
 
-// Helper to directly push invoices sheet to Google Sheets
+function computeInvoiceDeferredMeta(inv: any) {
+  const amt = Math.max(0, Number(inv?.deferredAmount) || 0);
+  const pays = Array.isArray(inv?.deferredPayments)
+    ? inv.deferredPayments.filter((p: any) => p && Number(p.amount) > 0)
+    : [];
+  const paidFromHistory = pays.reduce((sum: number, p: any) => sum + Math.max(0, Number(p.amount) || 0), 0);
+  const paid = Math.max(paidFromHistory, Math.max(0, Number(inv?.deferredPaidAmount) || 0));
+  const remaining = amt > 0 ? Math.max(0, Math.round((amt - paid) * 100) / 100) : 0;
+  const notes = String(inv?.deferredNotes || "").trim();
+  const recordedBy = String(inv?.deferredRecordedBy || "").trim();
+  const recordedAt = String(inv?.deferredRecordedAt || "").trim();
+  const hasDeferred = amt > 0 || paid > 0 || pays.length > 0 || Boolean(notes);
+  return {
+    hasDeferred,
+    deferredAmount: amt,
+    deferredPaidAmount: paid,
+    deferredRemaining: remaining,
+    deferredStatus: amt > 0 ? (remaining > 0.009 ? "متبقي آجل" : "تم السداد بالكامل") : "",
+    deferredNotes: notes,
+    deferredRecordedBy: recordedBy,
+    deferredRecordedAt: recordedAt,
+    deferredPayments: pays,
+  };
+}
+
+function extractDeferredRecordsFromInvoices(invoices: any[]): any[] {
+  if (!Array.isArray(invoices)) return [];
+  const records: any[] = [];
+  for (const inv of invoices) {
+    if (!inv) continue;
+    const meta = computeInvoiceDeferredMeta(inv);
+    if (!meta.hasDeferred) continue;
+    const customerNames = Array.isArray(inv.customers)
+      ? inv.customers.map((c: any) => c?.arabicName).filter(Boolean).join(" | ")
+      : "";
+    const phones = Array.isArray(inv.customers)
+      ? inv.customers.map((c: any) => c?.phone).filter(Boolean).join(" | ")
+      : "";
+    records.push({
+      invoiceId: inv.invoiceId,
+      date: inv.date || "",
+      customerNames,
+      phones,
+      totalAmount: Number(inv.totalAmount) || 0,
+      deferredAmount: meta.deferredAmount,
+      deferredPaidAmount: meta.deferredPaidAmount,
+      deferredRemaining: meta.deferredRemaining,
+      deferredStatus: meta.deferredStatus,
+      deferredNotes: meta.deferredNotes,
+      deferredRecordedBy: meta.deferredRecordedBy,
+      deferredRecordedAt: meta.deferredRecordedAt,
+      deferredPayments: meta.deferredPayments,
+    });
+  }
+  records.sort((a, b) => {
+    const aUnpaid = (Number(a.deferredRemaining) || 0) > 0.009 ? 1 : 0;
+    const bUnpaid = (Number(b.deferredRemaining) || 0) > 0.009 ? 1 : 0;
+    if (aUnpaid !== bUnpaid) return bUnpaid - aUnpaid;
+    return (Number(b.invoiceId) || 0) - (Number(a.invoiceId) || 0);
+  });
+  return records;
+}
+
+// Attach wire-safe __deferredMeta backup on cloned customers[0] so even older un-redeployed Apps Scripts preserve 100% of deferred balances & payment history in column 12
+function attachDeferredWireBackup(invoices: any[]): any[] {
+  if (!Array.isArray(invoices)) return [];
+  return invoices.map((inv) => {
+    if (!inv) return inv;
+    const meta = computeInvoiceDeferredMeta(inv);
+    const cleanedCustomers = Array.isArray(inv.customers)
+      ? inv.customers.map((c: any, idx: number) => {
+          if (!c || typeof c !== "object") return c;
+          const copy: any = { ...c };
+          delete copy.__deferredMeta;
+          if (idx === 0 && meta.hasDeferred) {
+            copy.__deferredMeta = {
+              deferredAmount: meta.deferredAmount,
+              deferredPaidAmount: meta.deferredPaidAmount,
+              deferredRemaining: meta.deferredRemaining,
+              deferredNotes: meta.deferredNotes,
+              deferredRecordedBy: meta.deferredRecordedBy,
+              deferredRecordedAt: meta.deferredRecordedAt,
+              deferredPayments: meta.deferredPayments,
+            };
+          }
+          return copy;
+        })
+      : [];
+
+    return {
+      ...inv,
+      customers: cleanedCustomers,
+      ...(meta.hasDeferred
+        ? {
+            deferredAmount: meta.deferredAmount,
+            deferredPaidAmount: meta.deferredPaidAmount,
+            deferredRemaining: meta.deferredRemaining,
+            deferredNotes: meta.deferredNotes,
+            deferredRecordedBy: meta.deferredRecordedBy,
+            deferredRecordedAt: meta.deferredRecordedAt,
+            deferredPayments: meta.deferredPayments,
+          }
+        : {}),
+    };
+  });
+}
+
+// Hydrate deferred fields from native sheet columns, Deferred_الآجل sheet records, or __deferredMeta wire backup and strip internal wire field
+function hydrateAndCleanPulledInvoices(invoices: any[], deferredRecords?: any[]): any[] {
+  const defById = new Map<string, any>();
+  if (Array.isArray(deferredRecords)) {
+    for (const rec of deferredRecords) {
+      if (rec && rec.invoiceId !== undefined && rec.invoiceId !== null && rec.invoiceId !== "") {
+        defById.set(String(rec.invoiceId), rec);
+      }
+    }
+  }
+  if (!Array.isArray(invoices)) return [];
+  return invoices.map((inv) => {
+    if (!inv) return inv;
+    let wireMeta: any = null;
+    const cleanedCustomers = Array.isArray(inv.customers)
+      ? inv.customers.map((c: any) => {
+          if (!c || typeof c !== "object") return c;
+          if (c.__deferredMeta && !wireMeta) {
+            wireMeta = c.__deferredMeta;
+          }
+          const copy: any = { ...c };
+          delete copy.__deferredMeta;
+          return copy;
+        })
+      : [];
+
+    const nativeMeta = computeInvoiceDeferredMeta(inv);
+    const sheetDefRec = defById.get(String(inv.invoiceId));
+    const sheetRecMeta = sheetDefRec ? computeInvoiceDeferredMeta(sheetDefRec) : null;
+    const wireParsedMeta = wireMeta ? computeInvoiceDeferredMeta(wireMeta) : null;
+
+    // Pick the richest deferred source (prefer whichever has more payment records, then native/sheet/wire)
+    const candidates = [nativeMeta, sheetRecMeta, wireParsedMeta].filter(
+      (m): m is ReturnType<typeof computeInvoiceDeferredMeta> => Boolean(m && m.hasDeferred)
+    );
+    candidates.sort((a, b) => {
+      if (b.deferredPayments.length !== a.deferredPayments.length) {
+        return b.deferredPayments.length - a.deferredPayments.length;
+      }
+      if (b.deferredPaidAmount !== a.deferredPaidAmount) {
+        return b.deferredPaidAmount - a.deferredPaidAmount;
+      }
+      return b.deferredAmount - a.deferredAmount;
+    });
+    const best = candidates[0];
+
+    const cleaned: any = {
+      ...inv,
+      customers: cleanedCustomers,
+    };
+    if (best) {
+      cleaned.deferredAmount = best.deferredAmount;
+      cleaned.deferredPaidAmount = best.deferredPaidAmount;
+      cleaned.deferredRemaining = best.deferredRemaining;
+      cleaned.deferredNotes = best.deferredNotes;
+      if (best.deferredRecordedBy) cleaned.deferredRecordedBy = best.deferredRecordedBy;
+      if (best.deferredRecordedAt) cleaned.deferredRecordedAt = best.deferredRecordedAt;
+      cleaned.deferredPayments = best.deferredPayments;
+    }
+    return cleaned;
+  });
+}
+
+// Never wipe existing local deferred balances when merging an invoice pulled from an older sheet without deferred fields
+function mergeDeferredPreservingLocal(localInv: any, sheetInv: any) {
+  const localMeta = computeInvoiceDeferredMeta(localInv);
+  const sheetMeta = computeInvoiceDeferredMeta(sheetInv);
+  if (!localMeta.hasDeferred && !sheetMeta.hasDeferred) return {};
+  if (sheetMeta.hasDeferred && !localMeta.hasDeferred) {
+    return {
+      deferredAmount: sheetMeta.deferredAmount,
+      deferredPaidAmount: sheetMeta.deferredPaidAmount,
+      deferredRemaining: sheetMeta.deferredRemaining,
+      deferredNotes: sheetMeta.deferredNotes,
+      ...(sheetMeta.deferredRecordedBy ? { deferredRecordedBy: sheetMeta.deferredRecordedBy } : {}),
+      ...(sheetMeta.deferredRecordedAt ? { deferredRecordedAt: sheetMeta.deferredRecordedAt } : {}),
+      deferredPayments: sheetMeta.deferredPayments,
+    };
+  }
+  if (localMeta.hasDeferred && !sheetMeta.hasDeferred) {
+    return {
+      deferredAmount: localMeta.deferredAmount,
+      deferredPaidAmount: localMeta.deferredPaidAmount,
+      deferredRemaining: localMeta.deferredRemaining,
+      deferredNotes: localMeta.deferredNotes,
+      ...(localMeta.deferredRecordedBy ? { deferredRecordedBy: localMeta.deferredRecordedBy } : {}),
+      ...(localMeta.deferredRecordedAt ? { deferredRecordedAt: localMeta.deferredRecordedAt } : {}),
+      deferredPayments: localMeta.deferredPayments,
+    };
+  }
+  // Both have deferred data: merge payment records by id/timestamp so no payment is ever lost
+  const payMap = new Map<string, any>();
+  for (const p of [...localMeta.deferredPayments, ...sheetMeta.deferredPayments]) {
+    if (!p) continue;
+    const key = p.id || `${p.paidAt || ""}-${p.amount || 0}-${p.collectedBy || ""}`;
+    if (!payMap.has(key)) payMap.set(key, p);
+  }
+  const mergedPayments = Array.from(payMap.values());
+  const baseAmt = sheetMeta.deferredAmount || localMeta.deferredAmount;
+  const paidFromMerged = mergedPayments.reduce((s, p) => s + Math.max(0, Number(p.amount) || 0), 0);
+  const mergedPaid = Math.min(
+    baseAmt,
+    Math.max(paidFromMerged, localMeta.deferredPaidAmount, sheetMeta.deferredPaidAmount)
+  );
+  const mergedRem = Math.max(0, Math.round((baseAmt - mergedPaid) * 100) / 100);
+  return {
+    deferredAmount: baseAmt,
+    deferredPaidAmount: mergedPaid,
+    deferredRemaining: mergedRem,
+    deferredNotes: sheetMeta.deferredNotes || localMeta.deferredNotes,
+    ...(sheetMeta.deferredRecordedBy || localMeta.deferredRecordedBy
+      ? { deferredRecordedBy: sheetMeta.deferredRecordedBy || localMeta.deferredRecordedBy }
+      : {}),
+    ...(sheetMeta.deferredRecordedAt || localMeta.deferredRecordedAt
+      ? { deferredRecordedAt: sheetMeta.deferredRecordedAt || localMeta.deferredRecordedAt }
+      : {}),
+    deferredPayments: mergedPayments,
+  };
+}
+
+// Helper to directly push invoices & deferred sheet to Google Sheets
 async function pushInvoicesDirectlyToSheet(db: any): Promise<boolean> {
   const targetUrl = db.settings?.googleSheetWebhookUrl;
   if (!targetUrl || !targetUrl.startsWith("http")) return false;
+
+  const wireInvoices = attachDeferredWireBackup(db.invoices || []);
+  const deferredRecords = extractDeferredRecordsFromInvoices(db.invoices || []);
 
   try {
     const res = await fetch(targetUrl, {
@@ -650,7 +880,8 @@ async function pushInvoicesDirectlyToSheet(db: any): Promise<boolean> {
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({
         action: "push_invoices",
-        invoices: db.invoices || [],
+        invoices: wireInvoices,
+        deferredRecords,
       }),
       redirect: "follow",
     });
@@ -671,9 +902,11 @@ async function pushInvoicesDirectlyToSheet(db: any): Promise<boolean> {
           action: "push",
           db: {
             ...db,
-            invoices: db.invoices || []
+            invoices: wireInvoices,
+            deferredRecords,
           },
-          invoices: db.invoices || []
+          invoices: wireInvoices,
+          deferredRecords,
         }),
         redirect: "follow",
       });
@@ -682,6 +915,148 @@ async function pushInvoicesDirectlyToSheet(db: any): Promise<boolean> {
   } catch (err: any) {
     console.warn("Direct Google Sheet invoices push notice:", err.message);
     return false;
+  }
+}
+
+// Dedicated helper to push Deferred_الآجل (plus invoices backup) to Google Sheets
+async function pushDeferredDirectlyToSheet(db: any, overrideWebhookUrl?: string): Promise<{
+  sheetSynced: boolean;
+  dedicatedSheetSynced: boolean;
+  needsScriptUpdate?: boolean;
+  count: number;
+  unpaidCount: number;
+  totalRemaining: number;
+  message: string;
+  sheetError?: string;
+}> {
+  const targetUrl = overrideWebhookUrl || db.settings?.googleSheetWebhookUrl;
+  const deferredRecords = extractDeferredRecordsFromInvoices(db.invoices || []);
+  const unpaidCount = deferredRecords.filter((r) => (Number(r.deferredRemaining) || 0) > 0.009).length;
+  const totalRemaining = Number(
+    deferredRecords.reduce((s, r) => s + (Number(r.deferredRemaining) || 0), 0).toFixed(2)
+  );
+
+  if (!targetUrl || !targetUrl.startsWith("http")) {
+    return {
+      sheetSynced: false,
+      dedicatedSheetSynced: false,
+      count: deferredRecords.length,
+      unpaidCount,
+      totalRemaining,
+      sheetError: "لم يتم ضبط رابط سكربت جوجل شيت بعد في الإعدادات.",
+      message: "الرجاء إدخال رابط سكربت Google Sheets Webhook أولاً في الإعدادات.",
+    };
+  }
+
+  const wireInvoices = attachDeferredWireBackup(db.invoices || []);
+
+  try {
+    const res = await fetchWithTimeout(
+      targetUrl,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "push_deferred",
+          deferredRecords,
+          invoices: wireInvoices,
+          db: {
+            invoices: wireInvoices,
+            deferredRecords,
+          },
+        }),
+        redirect: "follow",
+      },
+      25000
+    );
+
+    const text = await res.text();
+    let result: any = null;
+    try {
+      result = JSON.parse(text);
+    } catch {
+      if (text.includes("Script function not found")) {
+        return {
+          sheetSynced: false,
+          dedicatedSheetSynced: false,
+          needsScriptUpdate: true,
+          count: deferredRecords.length,
+          unpaidCount,
+          totalRemaining,
+          sheetError: "دالة الحفظ غير منشورة في Apps Script. يرجى عمل Deploy > New version.",
+          message: "تعذر الحفظ على جوجل شيت: يلزم تحديث نشر كود Apps Script.",
+        };
+      }
+      if (text.includes("Authorization is required") || text.includes("accounts.google.com")) {
+        return {
+          sheetSynced: false,
+          dedicatedSheetSynced: false,
+          count: deferredRecords.length,
+          unpaidCount,
+          totalRemaining,
+          sheetError: "السكربت يتطلب صلاحية الوصول (Anyone).",
+          message: "تعذر الوصول لجوجل شيت بسبب صلاحيات نشر السكربت.",
+        };
+      }
+    }
+
+    const isUnknownAction =
+      text.includes("غير معروف") ||
+      text.includes("Unknown action") ||
+      (result && result.error && (String(result.error).includes("غير معروف") || String(result.error).includes("Unknown")));
+
+    if (isUnknownAction) {
+      // Fallback: push via push_invoices/push so __deferredMeta backup is STILL safely stored in Invoices_الفواتير on Google Sheets!
+      const fallbackOk = await pushInvoicesDirectlyToSheet({
+        ...db,
+        settings: { ...(db.settings || {}), googleSheetWebhookUrl: targetUrl },
+      });
+      return {
+        sheetSynced: fallbackOk,
+        dedicatedSheetSynced: false,
+        needsScriptUpdate: true,
+        count: deferredRecords.length,
+        unpaidCount,
+        totalRemaining,
+        message: fallbackOk
+          ? `تم حفظ ${deferredRecords.length} بند آجل بأمان داخل ورقة الفواتير بجوجل شيت! (لتظهر ورقة Deferred_الآجل المنفصلة، انسخ كود السكربت المحدث من الإعدادات واعمل Deploy > New version)`
+          : "تعذر إرسال بنود الآجل إلى جوجل شيت.",
+      };
+    }
+
+    if (result && result.error) {
+      return {
+        sheetSynced: false,
+        dedicatedSheetSynced: false,
+        count: deferredRecords.length,
+        unpaidCount,
+        totalRemaining,
+        sheetError: String(result.error),
+        message: "خطأ من سكربت جوجل شيت: " + String(result.error),
+      };
+    }
+
+    return {
+      sheetSynced: true,
+      dedicatedSheetSynced: true,
+      count: deferredRecords.length,
+      unpaidCount,
+      totalRemaining,
+      message:
+        result?.message ||
+        `تم حفظ ${deferredRecords.length} بند آجل (${unpaidCount} غير مسدد — متبقي ${totalRemaining} ج.م) في ورقة (Deferred_الآجل) وورقة الفواتير بجوجل شيت بنجاح! 💰☁️✅`,
+    };
+  } catch (err: any) {
+    console.warn("Direct Google Sheet deferred push notice:", err.message);
+    return {
+      sheetSynced: false,
+      dedicatedSheetSynced: false,
+      count: deferredRecords.length,
+      unpaidCount,
+      totalRemaining,
+      sheetError: err.message || "تعذر الاتصال برابط جوجل شيت.",
+      message: "تعذر حفظ بنود الآجل على جوجل شيت حالياً: " + (err.message || ""),
+    };
   }
 }
 
@@ -1138,8 +1513,17 @@ app.put("/api/db/invoices/:id", async (req, res) => {
     return res.status(404).json({ error: "Invoice not found" });
   }
 
+  const prevInvoice = db.invoices[index];
+  const isDeferredUpdate =
+    updatedInvoice.deferredAmount !== undefined ||
+    updatedInvoice.deferredPaidAmount !== undefined ||
+    updatedInvoice.deferredRemaining !== undefined ||
+    updatedInvoice.deferredPayments !== undefined ||
+    updatedInvoice.deferredNotes !== undefined ||
+    Number(prevInvoice?.deferredAmount || 0) > 0;
+
   db.invoices[index] = {
-    ...db.invoices[index],
+    ...prevInvoice,
     ...updatedInvoice,
     invoiceId // maintain the same ID
   };
@@ -1151,7 +1535,25 @@ app.put("/api/db/invoices/:id", async (req, res) => {
 
   writeDB(db);
 
-  // Return response immediately so frontend interactions are instantaneous
+  if (isDeferredUpdate) {
+    // Immediately persist deferred changes to Google Sheets (Invoices_الفواتير + Deferred_الآجل) so deferred balances are never lost
+    const deferredSync = await pushDeferredDirectlyToSheet(db);
+    if (amanUpdated) {
+      pushAmanDirectlyToSheet(db).catch((err: any) =>
+        console.warn("Background aman sheet push notice:", err.message)
+      );
+    }
+    return res.json({
+      status: "success",
+      invoice: db.invoices[index],
+      sheetSynced: deferredSync.sheetSynced,
+      dedicatedSheetSynced: deferredSync.dedicatedSheetSynced,
+      needsScriptUpdate: Boolean(deferredSync.needsScriptUpdate),
+      sheetMessage: deferredSync.message,
+    });
+  }
+
+  // Return response immediately so non-deferred interactions are instantaneous
   res.json({ status: "success", invoice: db.invoices[index] });
 
   // Record directly on Google Sheet in background without delaying client response
@@ -1968,6 +2370,8 @@ app.post("/api/sheets/pull", async (req, res) => {
 // Google Apps Script Webhook Helpers & Endpoints
 async function pushToGoogleWebhook(webhookUrl: string, db: any) {
   try {
+    const wireInvoices = attachDeferredWireBackup(db.invoices || []);
+    const deferredRecords = extractDeferredRecordsFromInvoices(db.invoices || []);
     const response = await fetchWithTimeout(webhookUrl, {
       method: "POST",
       headers: {
@@ -1975,11 +2379,16 @@ async function pushToGoogleWebhook(webhookUrl: string, db: any) {
       },
       body: JSON.stringify({
         action: "push",
-        db: db,
+        db: {
+          ...db,
+          invoices: wireInvoices,
+          deferredRecords,
+        },
         services: db.services || [],
         settings: db.settings || {},
         dictionary: db.dictionary || [],
-        invoices: db.invoices || [],
+        invoices: wireInvoices,
+        deferredRecords,
         collectionClosings: db.collectionClosings || [],
         governmentFines: db.governmentFines || [],
         amanReport: db.amanReport || [],
@@ -2039,6 +2448,12 @@ async function pullFromGoogleWebhook(webhookUrl: string) {
 
     if (!result || !result.db) {
       throw new Error("لم يتم العثور على حقل البيانات db في استجابة السكربت.");
+    }
+    if (Array.isArray(result.db.invoices)) {
+      result.db.invoices = hydrateAndCleanPulledInvoices(
+        result.db.invoices,
+        result.db.deferredRecords
+      );
     }
     return result.db;
   } catch (err: any) {
@@ -2923,6 +3338,22 @@ app.post("/api/sheets/webhook/pull", async (req, res) => {
         : initialData.governmentFines;
     }
 
+    // Preserve any existing local deferred balances/payments so pulling from an older sheet never loses deferred records
+    if (Array.isArray(pulledDB.invoices) && Array.isArray(db.invoices) && db.invoices.length > 0) {
+      const localById = new Map<string, any>();
+      for (const lInv of db.invoices) {
+        if (lInv && lInv.invoiceId !== undefined) localById.set(String(lInv.invoiceId), lInv);
+      }
+      pulledDB.invoices = pulledDB.invoices.map((pInv: any) => {
+        const localMatch = localById.get(String(pInv.invoiceId));
+        if (!localMatch) return pInv;
+        return {
+          ...pInv,
+          ...mergeDeferredPreservingLocal(localMatch, pInv),
+        };
+      });
+    }
+
     // Save to local database file
     writeDB(pulledDB);
 
@@ -2930,10 +3361,11 @@ app.post("/api/sheets/webhook/pull", async (req, res) => {
     const finesCount = pulledDB.governmentFines?.length || 0;
     const invoicesCount = pulledDB.invoices?.length || 0;
     const dictionaryCount = pulledDB.dictionary?.length || 0;
+    const deferredCount = extractDeferredRecordsFromInvoices(pulledDB.invoices || []).length;
 
     res.json({
       status: "success",
-      message: `تم استيراد كافة البيانات بنجاح من جوجل شيت واعتمادها كقاعدة بيانات نشطة! 📥 (${servicesCount} خدمة، ${finesCount} بند غرامة حكومية، ${invoicesCount} فاتورة، ${dictionaryCount} اسم مترجم)`,
+      message: `تم استيراد كافة البيانات بنجاح من جوجل شيت واعتمادها كقاعدة بيانات نشطة! 📥 (${servicesCount} خدمة، ${finesCount} بند غرامة حكومية، ${invoicesCount} فاتورة، ${deferredCount} بند آجل، ${dictionaryCount} اسم مترجم)`,
       db: pulledDB,
       governmentFines: pulledDB.governmentFines
     });
@@ -3015,11 +3447,17 @@ app.post("/api/sheets/webhook/import-invoices", async (req, res) => {
           invoiceMap.set(sanitizedSheetInv.invoiceId, {
             ...existing,
             ...sanitizedSheetInv,
+            ...mergeDeferredPreservingLocal(existing, sanitizedSheetInv),
             date: sanitizedSheetInv.date || existing.date || "",
             archiveDrawer: sanitizedSheetInv.archiveDrawer || existing.archiveDrawer || "",
             status: (sanitizedSheetInv.status && sanitizedSheetInv.status !== "NEW") ? sanitizedSheetInv.status : (existing.status || sanitizedSheetInv.status || "NEW")
           });
           updatedCount++;
+        } else {
+          invoiceMap.set(sanitizedSheetInv.invoiceId, {
+            ...existing,
+            ...mergeDeferredPreservingLocal(existing, sanitizedSheetInv),
+          });
         }
       }
     });
@@ -3030,18 +3468,125 @@ app.post("/api/sheets/webhook/import-invoices", async (req, res) => {
     db.invoices = mergedInvoices;
     writeDB(db);
 
+    const deferredCount = extractDeferredRecordsFromInvoices(mergedInvoices).length;
+
     res.json({
       status: "success",
       count: sheetInvoices.length,
       newCount,
       updatedCount,
+      deferredCount,
       totalInvoices: mergedInvoices.length,
       invoices: mergedInvoices,
-      message: `تم استيراد واسترجاع ${sheetInvoices.length} فاتورة سابقة من قاعدة بيانات جوجل شيت إكسيل بنجاح (${newCount} فاتورة جديدة مضافة، و${updatedCount} تم تحديثها ومزامنتها)! 🎉`
+      message: `تم استيراد واسترجاع ${sheetInvoices.length} فاتورة (${deferredCount} بند آجل) من جوجل شيت بنجاح! 🎉`
     });
   } catch (err: any) {
     console.error("Failed to import invoices from sheet:", err);
     res.status(500).json({ error: "فشل استيراد الفواتير من جوجل شيت: " + err.message });
+  }
+});
+
+// Dedicated Webhook Sync Deferred Items Endpoint (Saves Deferred_الآجل + Invoices_الفواتير to Google Sheets)
+app.post("/api/sheets/webhook/sync-deferred", async (req, res) => {
+  const { webhookUrl } = req.body || {};
+  const db = readDB();
+  const targetUrl = webhookUrl || db.settings?.googleSheetWebhookUrl;
+
+  if (!targetUrl || !targetUrl.startsWith("http")) {
+    return res.status(400).json({
+      error: "الرجاء إدخال رابط سكربت جوجل شيت (Webhook URL) أولاً في صفحة الإعدادات."
+    });
+  }
+
+  try {
+    const result = await pushDeferredDirectlyToSheet(db, targetUrl);
+    if (!result.sheetSynced) {
+      return res.status(502).json({
+        status: "error",
+        error: result.sheetError || result.message,
+        ...result,
+      });
+    }
+    res.json({
+      status: "success",
+      ...result,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: "فشل حفظ بنود الآجل على جوجل شيت: " + err.message });
+  }
+});
+
+// Dedicated Webhook Pull Deferred Items Endpoint (Restores Deferred_الآجل & invoice deferred balances from Google Sheets)
+app.post("/api/sheets/webhook/pull-deferred", async (req, res) => {
+  const { webhookUrl } = req.body || {};
+  const db = readDB();
+  const targetUrl = webhookUrl || db.settings?.googleSheetWebhookUrl;
+
+  if (!targetUrl || !targetUrl.startsWith("http")) {
+    return res.status(400).json({
+      error: "الرجاء إدخال رابط سكربت جوجل شيت (Webhook URL) أولاً في صفحة الإعدادات."
+    });
+  }
+
+  try {
+    const pulledDB = await pullFromGoogleWebhook(targetUrl);
+    const sheetInvoices = Array.isArray(pulledDB?.invoices) ? pulledDB.invoices : [];
+    const sheetDefRecords = Array.isArray(pulledDB?.deferredRecords) ? pulledDB.deferredRecords : [];
+
+    const invoiceMap = new Map<number, any>();
+    (db.invoices || []).forEach((inv: any) => {
+      if (inv && inv.invoiceId !== undefined) invoiceMap.set(Number(inv.invoiceId), inv);
+    });
+
+    let restoredCount = 0;
+    for (const sInv of sheetInvoices) {
+      if (!sInv || sInv.invoiceId === undefined) continue;
+      const idNum = Number(sInv.invoiceId);
+      const existing = invoiceMap.get(idNum);
+      if (existing) {
+        const mergedDef = mergeDeferredPreservingLocal(existing, sInv);
+        if (Object.keys(mergedDef).length > 0) {
+          invoiceMap.set(idNum, { ...existing, ...mergedDef });
+          restoredCount++;
+        }
+      } else {
+        invoiceMap.set(idNum, sInv);
+        if (computeInvoiceDeferredMeta(sInv).hasDeferred) restoredCount++;
+      }
+    }
+
+    // Also merge any standalone records from Deferred_الآجل onto existing local invoices
+    for (const dRec of sheetDefRecords) {
+      if (!dRec || dRec.invoiceId === undefined) continue;
+      const idNum = Number(dRec.invoiceId);
+      const existing = invoiceMap.get(idNum);
+      if (existing) {
+        const mergedDef = mergeDeferredPreservingLocal(existing, dRec);
+        if (Object.keys(mergedDef).length > 0) {
+          invoiceMap.set(idNum, { ...existing, ...mergedDef });
+        }
+      }
+    }
+
+    const mergedInvoices = Array.from(invoiceMap.values()).sort(
+      (a, b) => Number(b.invoiceId) - Number(a.invoiceId)
+    );
+    db.invoices = mergedInvoices;
+    writeDB(db);
+
+    const deferredList = extractDeferredRecordsFromInvoices(mergedInvoices);
+    const unpaidCount = deferredList.filter((r) => (Number(r.deferredRemaining) || 0) > 0.009).length;
+
+    res.json({
+      status: "success",
+      invoices: mergedInvoices,
+      deferredCount: deferredList.length,
+      unpaidCount,
+      restoredCount,
+      message: `تم استرجاع ومزامنة ${deferredList.length} بند آجل (${unpaidCount} غير مسدد) من جوجل شيت بنجاح! 💰📥`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: "فشل استرجاع بنود الآجل من جوجل شيت: " + err.message });
   }
 });
 

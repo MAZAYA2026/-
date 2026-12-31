@@ -28,6 +28,8 @@ import {
   ChevronDown,
   ChevronUp,
   Plus,
+  History,
+  RotateCcw,
 } from "lucide-react";
 import {
   AppSettings,
@@ -42,6 +44,7 @@ import {
   PassportReviewRulesConfig,
   Service,
 } from "../types";
+import { playDeferredDeliveryBlockedSound } from "../lib/audio";
 import {
   analyzeArabicNameForTranslation,
   normalizeArabic,
@@ -550,7 +553,7 @@ function PassportA5SheetCard({
 
                 <div className="grid grid-cols-2 gap-1.5">
                   <div className="border-[1.5px] border-black rounded bg-white px-2 py-1 leading-tight">
-                    <div className="text-[9px] font-extrabold text-slate-700">1. إثبات التعليم:</div>
+                    <div className="text-[9px] font-extrabold text-slate-700">1. مستند الضمان المالي:</div>
                     <div className="text-[11.5px] font-black text-black truncate" title={reviewLabels.educationLabel}>
                       {reviewLabels.educationLabel}
                     </div>
@@ -678,6 +681,107 @@ export default function PassportDataSheetPrint({
   const [savingInvoiceEdit, setSavingInvoiceEdit] = useState<boolean>(false);
   const [invoiceEditError, setInvoiceEditError] = useState<string | null>(null);
 
+  // Persistent Printed Sheets Log (prevents accidental double printing)
+  const PRINTED_SHEETS_STORAGE_KEY = "mazaya_printed_passport_sheets_v1";
+  interface PrintedSheetLogEntry {
+    key: string;
+    invoiceId: number;
+    customerIndex: number;
+    arabicName: string;
+    englishName: string;
+    nationalId: string;
+    serviceNames: string;
+    printCount: number;
+    lastPrintedAt: string;
+    lastPrintedTimestamp: number;
+    printedBy: string;
+  }
+
+  const [printedLogMap, setPrintedLogMap] = useState<Record<string, PrintedSheetLogEntry>>(() => {
+    try {
+      const raw = localStorage.getItem(PRINTED_SHEETS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+  const [printStatusFilter, setPrintStatusFilter] = useState<"all" | "unprinted" | "printed">("all");
+  const [showPrintedLogModal, setShowPrintedLogModal] = useState(false);
+  const [printedLogSearch, setPrintedLogSearch] = useState("");
+  const [confirmClearPrintedLog, setConfirmClearPrintedLog] = useState(false);
+  const [duplicatePrintWarning, setDuplicatePrintWarning] = useState<{
+    mode: "single" | "batch";
+    recordsToPrint: PassportCustomerSheetRecord[];
+    alreadyPrinted: { rec: PassportCustomerSheetRecord; entry: PrintedSheetLogEntry }[];
+    unprintedRecords: PassportCustomerSheetRecord[];
+  } | null>(null);
+
+  const persistPrintedLog = (next: Record<string, PrintedSheetLogEntry>) => {
+    setPrintedLogMap(next);
+    try {
+      localStorage.setItem(PRINTED_SHEETS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const recordSheetsAsPrinted = (records: PassportCustomerSheetRecord[], stamp: string) => {
+    const nowTs = Date.now();
+    const next: Record<string, PrintedSheetLogEntry> = { ...printedLogMap };
+    records.forEach((rec) => {
+      const existing = next[rec.key];
+      next[rec.key] = {
+        key: rec.key,
+        invoiceId: rec.invoiceId,
+        customerIndex: rec.customerIndex,
+        arabicName: rec.arabicName || "عميل بدون اسم",
+        englishName: rec.englishName || "",
+        nationalId: rec.nationalId || "",
+        serviceNames: rec.serviceNamesClean.join(" + "),
+        printCount: (existing?.printCount || 0) + 1,
+        lastPrintedAt: stamp,
+        lastPrintedTimestamp: nowTs,
+        printedBy: activeEmployee?.name || activeEmployee?.username || "موظف",
+      };
+    });
+    persistPrintedLog(next);
+  };
+
+  const handleUnmarkPrinted = (key: string) => {
+    const next = { ...printedLogMap };
+    delete next[key];
+    persistPrintedLog(next);
+  };
+
+  const handleClearAllPrintedLog = () => {
+    persistPrintedLog({});
+    setConfirmClearPrintedLog(false);
+  };
+
+  const printedLogEntries = useMemo(() => {
+    const q = printedLogSearch.trim().toLowerCase();
+    return (Object.values(printedLogMap) as PrintedSheetLogEntry[])
+      .sort((a, b) => (b.lastPrintedTimestamp || 0) - (a.lastPrintedTimestamp || 0))
+      .filter((entry) => {
+        if (!q) return true;
+        return [
+          entry.arabicName,
+          entry.englishName,
+          entry.nationalId,
+          String(entry.invoiceId),
+          entry.serviceNames,
+          entry.printedBy,
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(q);
+      });
+  }, [printedLogMap, printedLogSearch]);
+
+  const totalPrintedCount = useMemo(() => Object.keys(printedLogMap).length, [printedLogMap]);
+
   // Extract all passport customers across all invoices
   const allPassportCustomers = useMemo(
     () => extractPassportCustomerSheetRecords(invoices, services),
@@ -697,7 +801,7 @@ export default function PassportDataSheetPrint({
     };
   }, [allPassportCustomers]);
 
-  // Apply date preset, completion filter, hash filter (# / ##), and search query
+  // Apply date preset, completion filter, print status filter, hash filter (# / ##), and search query
   const filteredRecords = useMemo(() => {
     const startYMD =
       dateMode === "today"
@@ -730,6 +834,10 @@ export default function PassportDataSheetPrint({
       if (completionFilter === "needs_translation" && !rec.needsTranslation) return false;
       if (completionFilter === "completed" && !rec.isCompleted) return false;
 
+      const isAlreadyPrinted = Boolean(printedLogMap[rec.key]);
+      if (printStatusFilter === "unprinted" && isAlreadyPrinted) return false;
+      if (printStatusFilter === "printed" && !isAlreadyPrinted) return false;
+
       if (q) {
         const hay = [
           rec.arabicName,
@@ -756,17 +864,23 @@ export default function PassportDataSheetPrint({
     toDate,
     hashFilter,
     completionFilter,
+    printStatusFilter,
+    printedLogMap,
     searchQuery,
   ]);
 
-  // Keep selection & active preview synchronized
+  // Keep selection & active preview synchronized (default selection skips already-printed sheets to prevent duplicates)
   useEffect(() => {
-    setSelectedKeys(new Set(filteredRecords.map((r) => r.key)));
+    const defaultSelectList =
+      printStatusFilter === "printed"
+        ? filteredRecords
+        : filteredRecords.filter((r) => !printedLogMap[r.key]);
+    setSelectedKeys(new Set(defaultSelectList.map((r) => r.key)));
     setPreviewKey((prev) => {
       if (prev && filteredRecords.some((r) => r.key === prev)) return prev;
       return filteredRecords[0]?.key || null;
     });
-  }, [filteredRecords]);
+  }, [filteredRecords, printStatusFilter]);
 
   const selectedRecords = useMemo(
     () => filteredRecords.filter((r) => selectedKeys.has(r.key)),
@@ -1230,6 +1344,15 @@ export default function PassportDataSheetPrint({
         Math.round((parsedDeferred - nextDeferredPaid) * 100) / 100
       );
 
+      if (editStatus === InvoiceStatus.DELIVERED && nextDeferredRemaining > 0.009) {
+        playDeferredDeliveryBlockedSound(true);
+        setInvoiceEditError(
+          `تنبيه هام: لا يمكن تحويل الفاتورة إلى (تم التسليم للعميل) قبل سداد وتقفيل المبلغ الآجل المتبقي (${nextDeferredRemaining.toFixed(2)} ج.م) بالكامل.`
+        );
+        setSavingInvoiceEdit(false);
+        return;
+      }
+
       const updatedInvoice: Invoice = {
         ...editingInvoice,
         customers: clonedCustomers,
@@ -1303,7 +1426,8 @@ export default function PassportDataSheetPrint({
   // Trigger exact A5 Landscape Print (210 x 148 mm) with a fixed 2 cm (20 mm) right-side stapling margin
   const triggerPrintRecords = (
     recordsToPrint: PassportCustomerSheetRecord[],
-    mode: "single" | "batch" = "batch"
+    mode: "single" | "batch" = "batch",
+    forceReprint = false
   ) => {
     if (recordsToPrint.length === 0) return;
 
@@ -1317,9 +1441,31 @@ export default function PassportDataSheetPrint({
       return;
     }
 
+    // Prevent accidental double printing: warn clearly if any requested customer was already printed
+    if (!forceReprint) {
+      const alreadyPrinted = recordsToPrint
+        .map((rec) => {
+          const entry = printedLogMap[rec.key];
+          return entry ? { rec, entry } : null;
+        })
+        .filter((x): x is { rec: PassportCustomerSheetRecord; entry: PrintedSheetLogEntry } => Boolean(x));
+
+      if (alreadyPrinted.length > 0) {
+        const unprintedRecords = recordsToPrint.filter((r) => !printedLogMap[r.key]);
+        setDuplicatePrintWarning({
+          mode,
+          recordsToPrint,
+          alreadyPrinted,
+          unprintedRecords,
+        });
+        return;
+      }
+    }
+
     const nowStamp = formatArabicPrintDateTime(new Date());
     setPrintTimestamp(nowStamp);
     setPrintTargets(recordsToPrint);
+    recordSheetsAsPrinted(recordsToPrint, `${nowStamp.dateText} · ${nowStamp.timeText}`);
 
     const existingStyle = document.getElementById("passport-a5-print-style");
     if (existingStyle) existingStyle.remove();
@@ -1456,28 +1602,47 @@ export default function PassportDataSheetPrint({
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={selectedRecords.length === 0}
-          onClick={() => triggerPrintRecords(selectedRecords, "batch")}
-          className={`px-5 py-2.5 disabled:bg-slate-700 disabled:text-slate-400 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed ${
-            pendingTranslationInSelectedCount > 0
-              ? "bg-rose-500 hover:bg-rose-400 text-white"
-              : "bg-amber-400 hover:bg-amber-300 text-slate-950"
-          }`}
-        >
-          {pendingTranslationInSelectedCount > 0 ? (
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-          ) : (
-            <Printer className="w-4 h-4 shrink-0" />
-          )}
-          <span>
-            طباعة المحدد ({selectedRecords.length} صفحة A5)
-            {pendingTranslationInSelectedCount > 0
-              ? ` · ${pendingTranslationInSelectedCount} ناقص بيانات`
-              : ""}
-          </span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setPrintedLogSearch("");
+              setConfirmClearPrintedLog(false);
+              setShowPrintedLogModal(true);
+            }}
+            className="px-4 py-2.5 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-100 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 transition-all cursor-pointer"
+            title="عرض سجل جميع الكشوف المطبوعة لمنع تكرار الطباعة"
+          >
+            <History className="w-4 h-4 text-emerald-300 shrink-0" />
+            <span>الكشوف المطبوعة</span>
+            <span className="px-2 py-0.5 rounded-lg bg-emerald-400 text-slate-950 font-mono text-[11px] font-black">
+              {totalPrintedCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={selectedRecords.length === 0}
+            onClick={() => triggerPrintRecords(selectedRecords, "batch")}
+            className={`px-5 py-2.5 disabled:bg-slate-700 disabled:text-slate-400 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed ${
+              pendingTranslationInSelectedCount > 0
+                ? "bg-rose-500 hover:bg-rose-400 text-white"
+                : "bg-amber-400 hover:bg-amber-300 text-slate-950"
+            }`}
+          >
+            {pendingTranslationInSelectedCount > 0 ? (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            ) : (
+              <Printer className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              طباعة المحدد ({selectedRecords.length} صفحة A5)
+              {pendingTranslationInSelectedCount > 0
+                ? ` · ${pendingTranslationInSelectedCount} ناقص بيانات`
+                : ""}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* Quick Global Completion Status Cards (replaces old separate Translations tab!) */}
@@ -1643,6 +1808,17 @@ export default function PassportDataSheetPrint({
               <option value="completed">جاهز للطباعة (مكتمل)</option>
             </select>
 
+            {/* Print Status Filter */}
+            <select
+              value={printStatusFilter}
+              onChange={(e) => setPrintStatusFilter(e.target.value as "all" | "unprinted" | "printed")}
+              className="bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-black text-slate-800 cursor-pointer"
+            >
+              <option value="all">الكل (مطبوع وغير مطبوع)</option>
+              <option value="unprinted">غير مطبوع فقط</option>
+              <option value="printed">تمت طباعته فقط</option>
+            </select>
+
             {/* Hash Type Filter (# / ##) */}
             <div className="flex items-center gap-1 bg-white border border-slate-300 rounded-xl p-1">
               {[
@@ -1736,6 +1912,7 @@ export default function PassportDataSheetPrint({
               onClick={() => {
                 setDateMode("all");
                 setCompletionFilter("all");
+                setPrintStatusFilter("all");
                 setHashFilter("all");
                 setSearchQuery("");
               }}
@@ -1839,6 +2016,20 @@ export default function PassportDataSheetPrint({
                                 )}
                               </>
                             )}
+                            {printedLogMap[rec.key] && (
+                              <span
+                                title={`طُبع آخر مرة: ${printedLogMap[rec.key].lastPrintedAt} (${printedLogMap[rec.key].printCount} مرة)`}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-300 text-[10px] font-black"
+                              >
+                                <Printer className="w-2.5 h-2.5" />
+                                <span>
+                                  تمت الطباعة
+                                  {printedLogMap[rec.key].printCount > 1
+                                    ? ` ×${printedLogMap[rec.key].printCount}`
+                                    : " ✓"}
+                                </span>
+                              </span>
+                            )}
                             <span className="text-[10px] font-mono text-slate-500">
                               {rec.invoiceDate}
                             </span>
@@ -1931,6 +2122,17 @@ export default function PassportDataSheetPrint({
                       ) : (
                         <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300 text-[11px] font-black">
                           {getPendingReasonLabel(activePreviewRecord)}
+                        </span>
+                      )}
+                      {printedLogMap[activePreviewRecord.key] && (
+                        <span
+                          title={`آخر طباعة: ${printedLogMap[activePreviewRecord.key].lastPrintedAt}`}
+                          className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 border border-sky-300 text-[11px] font-black inline-flex items-center gap-1"
+                        >
+                          <Printer className="w-3 h-3" />
+                          <span>
+                            تمت الطباعة ({printedLogMap[activePreviewRecord.key].printCount})
+                          </span>
                         </span>
                       )}
                     </div>
@@ -2345,6 +2547,34 @@ export default function PassportDataSheetPrint({
                             >
                               <Save className="w-4 h-4" />
                               <span>{savingCompletion ? "جاري الحفظ..." : "حفظ البيانات والترجمة"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => triggerPrintRecords([activePreviewRecord], "single")}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-colors ${
+                                printedLogMap[activePreviewRecord.key]
+                                  ? "bg-sky-600 hover:bg-sky-700 text-white"
+                                  : isRecordIncompleteForPrint(activePreviewRecord)
+                                    ? "bg-rose-600 hover:bg-rose-700 text-white"
+                                    : "bg-amber-400 hover:bg-amber-300 text-slate-950"
+                              }`}
+                              title="طباعة كشف A5 لهذا العميل مباشرة"
+                            >
+                              <Printer className="w-4 h-4" />
+                              <span>
+                                {printedLogMap[activePreviewRecord.key]
+                                  ? "إعادة طباعة هذا العميل"
+                                  : "طباعة هذا العميل (A5)"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenFullInvoiceEdit(activePreviewRecord.invoiceId)}
+                              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-colors"
+                              title="تعديل كافة بيانات الفاتورة والعميل"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                              <span>تعديل هذا العميل</span>
                             </button>
                             <button
                               type="button"
@@ -2979,6 +3209,299 @@ export default function PassportDataSheetPrint({
                 type="button"
                 onClick={() => setPrintBlockWarning(null)}
                 className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate Print Prevention Modal (تحذير منع الطباعة المزدوجة) */}
+      {duplicatePrintWarning && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setDuplicatePrintWarning(null)}
+        >
+          <div
+            className="bg-white border-2 border-amber-500 rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-amber-500 text-slate-950 px-5 py-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-6 h-6 shrink-0" />
+                <div>
+                  <h3 className="text-sm sm:text-base font-black">
+                    تنبيه منع التكرار — تم طباعة هذه الكشوف مسبقاً!
+                  </h3>
+                  <p className="text-xs font-bold text-slate-900">
+                    يوجد ({duplicatePrintWarning.alreadyPrinted.length}) كشف سبق طباعته من أصل ({duplicatePrintWarning.recordsToPrint.length}) كشف محدد.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicatePrintWarning(null)}
+                className="p-1.5 rounded-lg bg-slate-950/10 hover:bg-slate-950/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <div className="max-h-60 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-2xl bg-slate-50">
+                {duplicatePrintWarning.alreadyPrinted.map(({ rec, entry }, idx) => (
+                  <div
+                    key={rec.key}
+                    className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-black text-slate-900 flex items-center gap-1.5">
+                        <span className="text-[11px] font-mono font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
+                          #{rec.invoiceId}
+                        </span>
+                        <span className="truncate">
+                          {idx + 1}. {rec.arabicName || "عميل بدون اسم"}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-bold text-slate-500 mt-0.5">
+                        آخر طباعة: {entry.lastPrintedAt} · بواسطة: {entry.printedBy}
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 text-[11px] font-black">
+                      طُبع {entry.printCount} مرة
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {duplicatePrintWarning.unprintedRecords.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const onlyUnprinted = duplicatePrintWarning.unprintedRecords;
+                      const m = duplicatePrintWarning.mode;
+                      setDuplicatePrintWarning(null);
+                      triggerPrintRecords(onlyUnprinted, m, true);
+                    }}
+                    className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>طباعة غير المطبوع فقط ({duplicatePrintWarning.unprintedRecords.length})</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allReq = duplicatePrintWarning.recordsToPrint;
+                    const m = duplicatePrintWarning.mode;
+                    setDuplicatePrintWarning(null);
+                    triggerPrintRecords(allReq, m, true);
+                  }}
+                  className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>إعادة الطباعة على أي حال</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicatePrintWarning(null)}
+                className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Printed Sheets Log Window (نافذة سجل الكشوف المطبوعة لمنع الطباعة مرتين) */}
+      {showPrintedLogModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setShowPrintedLogModal(false)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[88vh] overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="p-2 bg-emerald-500/20 rounded-xl border border-emerald-400/40">
+                  <History className="w-5 h-5 text-emerald-300" />
+                </span>
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-white">
+                    سجل كشوف بيانات الجوازات المطبوعة ({totalPrintedCount})
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    متابعة الكشوف التي تمت طباعتها بالفعل لمنع الطباعة المزدوجة وإمكانية إعادة الطباعة أو إلغاء الحالة.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPrintedLogModal(false)}
+                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Search Bar */}
+            <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={printedLogSearch}
+                  onChange={(e) => setPrintedLogSearch(e.target.value)}
+                  placeholder="بحث في المطبوعات برقم الفاتورة أو اسم العميل أو الرقم القومي..."
+                  className="w-full bg-white border border-slate-300 rounded-xl pr-9 pl-3 py-2 text-xs font-bold text-slate-900 focus:outline-hidden focus:border-slate-900"
+                />
+              </div>
+              <span className="text-xs font-black text-slate-600">
+                نتائج البحث: <span className="font-mono text-slate-950">{printedLogEntries.length}</span>
+              </span>
+            </div>
+
+            {/* Printed List */}
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-200">
+              {printedLogEntries.length === 0 ? (
+                <div className="py-14 px-6 text-center space-y-2">
+                  <Printer className="w-9 h-9 text-slate-300 mx-auto" />
+                  <p className="text-sm font-black text-slate-700">
+                    {totalPrintedCount === 0
+                      ? "لم تتم طباعة أي كشوف بيانات جوازات بعد."
+                      : "لا توجد كشوف مطبوعة مطابقة لبحثك."}
+                  </p>
+                </div>
+              ) : (
+                printedLogEntries.map((entry, idx) => {
+                  const matchingRec = allPassportCustomers.find((r) => r.key === entry.key);
+                  return (
+                    <div
+                      key={entry.key}
+                      className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50 transition-colors"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-mono font-black bg-slate-900 text-white px-2 py-0.5 rounded">
+                            #{entry.invoiceId}
+                          </span>
+                          <span className="text-xs sm:text-sm font-black text-slate-950">
+                            {idx + 1}. {entry.arabicName}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10.5px] font-black">
+                            طُبع {entry.printCount} مرة
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
+                          {entry.englishName && (
+                            <span dir="ltr" className="font-mono uppercase text-slate-800">
+                              {entry.englishName}
+                            </span>
+                          )}
+                          {entry.serviceNames && (
+                            <span className="text-indigo-800 bg-indigo-50 px-1.5 py-0.5 rounded">
+                              {entry.serviceNames}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10.5px] font-bold text-slate-500">
+                          آخر طباعة: {entry.lastPrintedAt} · الموظف: {entry.printedBy}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {matchingRec && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowPrintedLogModal(false);
+                                setDateMode("all");
+                                setCompletionFilter("all");
+                                setPrintStatusFilter("all");
+                                setPreviewKey(matchingRec.key);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>عرض</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowPrintedLogModal(false);
+                                triggerPrintRecords([matchingRec], "single", true);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>إعادة طباعة</span>
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleUnmarkPrinted(entry.key)}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                          title="إزالة من قائمة المطبوعات وإرجاعه كغير مطبوع"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>إزالة</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                {totalPrintedCount > 0 && (
+                  confirmClearPrintedLog ? (
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-black text-rose-700">تأكيد مسح كل السجل؟</span>
+                      <button
+                        type="button"
+                        onClick={handleClearAllPrintedLog}
+                        className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-black cursor-pointer"
+                      >
+                        نعم، مسح الكل
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearPrintedLog(false)}
+                        className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg text-xs font-bold cursor-pointer"
+                      >
+                        تراجع
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearPrintedLog(true)}
+                      className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>مسح سجل المطبوعات</span>
+                    </button>
+                  )
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPrintedLogModal(false)}
+                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black cursor-pointer"
               >
                 إغلاق
               </button>
