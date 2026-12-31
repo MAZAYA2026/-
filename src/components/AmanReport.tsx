@@ -422,8 +422,10 @@ export default function AmanReport({
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState("");
   const invoiceSearchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Manual save tracking (User requirement: الحفظ بزر مخصص بعد الانتهاء وليس لحظياً بمجرد الخروج من الخلية)
+  // Track edits pending final Google Sheets sync (all edits auto-save locally immediately without hitting Google Sheets)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [localAutoSavedAt, setLocalAutoSavedAt] = useState<string | null>(null);
+  const localDraftKey = `aman_local_draft_v1::${dateFrom}::${dateTo}`;
 
   // Print Date Dialog states (User requirement: قبل الطباعة يسأل عن تاريخ اليوم أو تاريخ مخصص يحدده يدوياً)
   const [isPrintDateModalOpen, setIsPrintDateModalOpen] = useState(false);
@@ -565,6 +567,50 @@ export default function AmanReport({
     setSheetFetchError(null);
 
     try {
+      // 0. Check if there is an unsynced local auto-saved draft for this date range so local edits are never lost on refresh
+      try {
+        const rawDraft = localStorage.getItem(`aman_local_draft_v1::${dateFrom}::${dateTo}`);
+        if (rawDraft) {
+          const parsedDraft = JSON.parse(rawDraft);
+          if (parsedDraft && Array.isArray(parsedDraft.rows)) {
+            const restoredRows: AmanRowItem[] = parsedDraft.rows.map((row: any, idx: number) => {
+              const details = resolveAmanDetails(row, invoices, services, governmentFines);
+              return {
+                id: row.id || `local-draft-${idx}`,
+                arabicName: row.arabicName || "",
+                birthDate: formatCleanBirthDate(row.birthDate),
+                notes: details.statusText,
+                date: row.date || dateFrom,
+                invoiceId: row.invoiceId,
+                customerIndex: row.customerIndex,
+                isCustomManual: !row.invoiceId,
+                serviceType: details.serviceType,
+                hasFine: details.hasFine,
+                fineName: details.fineName,
+                fineAmount: details.fineAmount,
+                passportSerial: row.passportSerial || "",
+                isReviewed: Boolean(row.isReviewed),
+              };
+            });
+            setTableRows(restoredRows);
+            if (Array.isArray(parsedDraft.postponedList)) {
+              setPostponedList(parsedDraft.postponedList);
+            }
+            setHasUnsavedChanges(true);
+            setLocalAutoSavedAt(parsedDraft.savedAtLabel || "محفوظ محلياً");
+            if (!isSilent) {
+              setSaveStatus(
+                `تم استرجاع التعديلات المحفوظة محلياً (${restoredRows.length} عميل) — سيتم الحفظ النهائي على جوجل شيت عند الطباعة 💾`
+              );
+              setTimeout(() => setSaveStatus(null), 4000);
+            }
+            return;
+          }
+        }
+      } catch (draftErr) {
+        console.warn("Could not read local Aman draft:", draftErr);
+      }
+
       const webhookUrl = settings?.googleSheetWebhookUrl;
       let loadedRows: any[] = [];
 
@@ -626,6 +672,7 @@ export default function AmanReport({
 
       setTableRows(processed);
       setHasUnsavedChanges(false);
+      setLocalAutoSavedAt(null);
 
       if (!isSilent && processed.length > 0) {
         setSaveStatus(`تم تحميل ${processed.length} عميل من ورقة كشف حركة مواطنين المخصصة بنجاح 📊📥`);
@@ -755,14 +802,76 @@ export default function AmanReport({
     });
   };
 
-  // User explicit requirement:
-  // "عايز طريقة الحفظ فى شيت امان متكونش لحظية ومتكونش مجرد الخروج من الخلية انما الحفظ يكون بتخصيص زرار للحفظ بعد ما اخلص كل المطلوب اضغط حفظ"
-  // "اى تعديل فى ورقة امان سواء حذف او ترحيل او استدعاء بيتم من الورقة المخصصة لشيت امان وليس من الفاتورة نفسها فى كل مرة"
+  // Automatic LOCAL-ONLY save on any change in the movement sheet (never pushes to Google Sheets until Print / Final Save)
+  useEffect(() => {
+    if (!hasUnsavedChanges || isLoadingSheets || isInitialPostponedLoading || isSaving) return;
+
+    const savedAtLabel = new Date().toLocaleTimeString("ar-EG", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+
+    // 1. Immediate browser localStorage persistence so edits survive instant reload/close
+    try {
+      localStorage.setItem(
+        localDraftKey,
+        JSON.stringify({
+          rows: tableRows,
+          postponedList,
+          savedAtLabel,
+          updatedAt: Date.now(),
+        })
+      );
+      setLocalAutoSavedAt(savedAtLabel);
+    } catch (err) {
+      console.warn("Local draft storage failed:", err);
+    }
+
+    // 2. Debounced local server database save (syncWithSheets: false — strictly NO Google Sheets sync)
+    const timer = window.setTimeout(() => {
+      const activeRowsToRecord = tableRows
+        .filter((r) => r.arabicName && r.arabicName.trim().length > 0)
+        .map((r, idx) => {
+          const det = resolveAmanDetails(r, invoices, services, governmentFines);
+          return {
+            ...r,
+            birthDate: formatCleanBirthDate(r.birthDate),
+            notes: det.statusText,
+            isReviewed: Boolean(r.isReviewed),
+            serviceType: det.serviceType,
+            hasFine: det.hasFine,
+            fineName: det.fineName,
+            fineAmount: det.fineAmount,
+            fines: det.fines,
+            index: idx + 1,
+          };
+        });
+
+      saveLocalAmanReport(activeRowsToRecord, false, postponedList).catch((err) => {
+        console.warn("Local auto-save to server DB notice:", err);
+      });
+    }, 450);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    tableRows,
+    postponedList,
+    hasUnsavedChanges,
+    isLoadingSheets,
+    isInitialPostponedLoading,
+    isSaving,
+    localDraftKey,
+    invoices,
+    services,
+    governmentFines,
+  ]);
+
   const handleCellBlur = (_rowIndex: number) => {
-    // No auto-save on blur. Edits remain in state until user clicks the dedicated Save button.
+    // Auto-saved locally via effect above; Google Sheets sync happens on Print or Final Save.
   };
 
-  // Dedicated Save Aman Sheet Handler:
+  // Dedicated Final Save to Google Sheets Handler (called automatically before Print or manually via Save button):
   const handleSaveAmanSheet = async (): Promise<boolean> => {
     setIsSaving(true);
     try {
@@ -784,10 +893,10 @@ export default function AmanReport({
           };
         });
 
-      // 1. Save both active rows and postponed list in server database
+      // 1. Save both active rows and postponed list in server database + sync flag
       await saveLocalAmanReport(activeRowsToRecord, true, postponedList);
 
-      // 2. Sync to Google Sheets dedicated tab if webhook configured
+      // 2. Final push to Google Sheets dedicated tab if webhook configured
       if (settings?.googleSheetWebhookUrl) {
         try {
           await syncAmanReportToGoogleSheets({
@@ -801,12 +910,18 @@ export default function AmanReport({
         }
       }
 
+      try {
+        localStorage.removeItem(localDraftKey);
+      } catch {
+        // ignore storage errors
+      }
       setHasUnsavedChanges(false);
-      showSaveNotice(`تم حفظ وتحديث كشف حركة مواطنين وقائمة الأسماء المرحلة في ورقة الشيت بنجاح (${activeRowsToRecord.length} عميل) 💾✅`);
+      setLocalAutoSavedAt(null);
+      showSaveNotice(`تم الحفظ النهائي لكشف حركة مواطنين على جوجل شيت بنجاح (${activeRowsToRecord.length} عميل) 💾✅`);
       return true;
     } catch (err: any) {
       console.error("Save aman sheet failed:", err);
-      showSaveNotice(`خطأ أثناء حفظ كشف حركة مواطنين: ${err.message} ⚠️`);
+      showSaveNotice(`خطأ أثناء الحفظ النهائي لكشف حركة مواطنين: ${err.message} ⚠️`);
       return false;
     } finally {
       setIsSaving(false);
@@ -948,26 +1063,12 @@ export default function AmanReport({
 
       setTableRows(cleanedFinalRows);
 
-      // Save to local database
-      await saveLocalAmanReport(cleanedFinalRows, true);
+      // Save strictly locally (NO Google Sheets push until Print / Final Save)
+      await saveLocalAmanReport(cleanedFinalRows, false, postponedList);
 
-      // Sync to Google Sheets if connected
-      if (settings?.googleSheetWebhookUrl) {
-        try {
-          await syncAmanReportToGoogleSheets({
-            dateFrom,
-            dateTo,
-            amanRows: cleanedFinalRows,
-            webhookUrl: settings.googleSheetWebhookUrl,
-          });
-        } catch (syncErr: any) {
-          console.warn("Google Sheet sync notice during refresh from invoices:", syncErr);
-        }
-      }
-
-      setHasUnsavedChanges(false);
+      setHasUnsavedChanges(true);
       showSaveNotice(
-        `تم تحديث كشف حركة مواطنين مباشرة من بيانات الفواتير بنجاح! 🔄 (${updatedCount} اسم تم تحديث بياناتهم${newCount > 0 ? `، و ${newCount} اسم جديد أُضيف للكشف` : ""})`
+        `تم تحديث الكشف من الفواتير وحفظه محلياً بنجاح! 🔄 (${updatedCount} اسم تم تحديث بياناتهم${newCount > 0 ? `، و ${newCount} اسم جديد أُضيف للكشف` : ""}) — سيُحفظ على جوجل شيت عند الطباعة.`
       );
     } catch (err: any) {
       console.error("Refresh Aman from invoices failed:", err);
@@ -1037,10 +1138,8 @@ export default function AmanReport({
     }
     setTableRows(newTableRows);
 
-    // User explicit requirement:
-    // "فى كشف امان عايز لما اعمل قص وترحيل او استرجاع لاتقم بالتحديث اللحظى انما اظهر زرار حفظ التغيرات فى كشف زى بالظبط لما بضيف اسم او امسح اسم فى نهاية التعديلات اضغط باليد على زرار حفظ التغيرات فى كشف امان"
     setHasUnsavedChanges(true);
-    showSaveNotice(`تم قص (${cutName}) ونقله للمؤجلين مؤقتاً ✂️. اضغط "حفظ التغييرات في كشف حركة مواطنين 💾" بعد الانتهاء لتثبيت الكشف والشيت.`);
+    showSaveNotice(`تم قص (${cutName}) ونقله للمؤجلين وحفظ التعديل محلياً تلقائياً ✂️ — سيُحفظ نهائياً على جوجل شيت عند الطباعة.`);
   };
 
   // Open direct Insert Customer from Invoices modal (search by invoice number, name, phone, national ID)
@@ -1332,10 +1431,8 @@ export default function AmanReport({
     setIsPostponedModalOpen(false);
     setTargetInsertRowIndex(null);
 
-    // User explicit requirement:
-    // "فى كشف امان عايز لما اعمل قص وترحيل او استرجاع لاتقم بالتحديث اللحظى انما اظهر زرار حفظ التغيرات فى كشف زى بالظبط لما بضيف اسم او امسح اسم فى نهاية التعديلات اضغط باليد على زرار حفظ التغيرات فى كشف امان"
     setHasUnsavedChanges(true);
-    showSaveNotice(`تم استرجاع وإدراج (${item.arabicName}) في كشف حركة مواطنين مؤقتاً 📥. اضغط "حفظ التغييرات في كشف حركة مواطنين 💾" بعد الانتهاء لتثبيت الكشف والشيت.`);
+    showSaveNotice(`تم استرجاع وإدراج (${item.arabicName}) وحفظ التعديل محلياً تلقائياً 📥 — سيُحفظ نهائياً على جوجل شيت عند الطباعة.`);
   };
 
   const handleDeletePostponedItem = async (id: string, name: string) => {
@@ -1484,15 +1581,11 @@ export default function AmanReport({
     return `${scaledSize}px`;
   };
 
-  // User explicit requirement:
-  // "عايز قبل الضغط على زرار طباعه يسألنى عايز تظهر فى الورقة تاريخ اليوم فى الطباعه ام بتاريخ اخر لان اوقات بنحتاج طباعه الكشف وسنستخدمة بعد يوم او يومين"
-  // + "فى كشف حركة المواطنين عند الضغط على طباعه قم بحفظ التغيرات ان كانت لم تحفظ"
+  // Always perform final save to Google Sheets FIRST whenever Print is clicked
   const handleOpenPrintModal = async () => {
     if (isSaving) return;
-    if (hasUnsavedChanges) {
-      const saved = await handleSaveAmanSheet();
-      if (!saved) return;
-    }
+    const saved = await handleSaveAmanSheet();
+    if (!saved) return;
     setIsPrintDateModalOpen(true);
   };
 
@@ -2069,23 +2162,23 @@ export default function AmanReport({
 
           {/* Action Buttons */}
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Dedicated Save Aman Sheet Button (User requirement: الحفظ بزر مخصص بعد الانتهاء وليس بمجرد الخروج من الخلية) */}
+            {/* Dedicated Final Save to Google Sheets Button */}
             <button
               type="button"
               disabled={isSaving}
               onClick={handleSaveAmanSheet}
               className={`px-4 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs ${
                 hasUnsavedChanges
-                  ? "bg-emerald-600 hover:bg-emerald-700 text-white ring-2 ring-emerald-400 shadow-md animate-pulse"
+                  ? "bg-emerald-600 hover:bg-emerald-700 text-white ring-2 ring-emerald-400 shadow-md"
                   : "bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300"
               }`}
-              title="حفظ وتثبيت كافة التعديلات في ورقة كشف حركة مواطنين وشيت الإكسيل"
+              title="حفظ نهائي ورفع التعديلات إلى جوجل شيت الآن (التعديلات محفوظة محلياً تلقائياً)"
             >
               <Save className={`w-4 h-4 ${isSaving ? "animate-spin text-emerald-300" : ""}`} />
-              <span>{isSaving ? "جاري الحفظ..." : "حفظ التغييرات في كشف حركة مواطنين 💾"}</span>
+              <span>{isSaving ? "جاري الحفظ على جوجل شيت..." : "حفظ نهائي على جوجل شيت 💾"}</span>
               {hasUnsavedChanges && (
                 <span className="bg-amber-300 text-amber-950 px-1.5 py-0.5 rounded-full text-[10px] font-black">
-                  تعديلات غير محفوظة
+                  محفوظ محلياً{localAutoSavedAt ? ` ${localAutoSavedAt}` : ""}
                 </span>
               )}
             </button>
@@ -2144,14 +2237,10 @@ export default function AmanReport({
               disabled={isSaving}
               onClick={handleOpenPrintModal}
               className="px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
-              title={
-                hasUnsavedChanges
-                  ? "سيتم حفظ التغييرات غير المحفوظة تلقائياً ثم فتح نافذة الطباعة"
-                  : "طباعة الكشف مع التاريخ المحدد أعلى الورقة"
-              }
+              title="سيتم الحفظ النهائي على جوجل شيت أولاً ثم فتح نافذة الطباعة"
             >
               <Printer className="w-4 h-4" />
-              {hasUnsavedChanges ? "حفظ وطباعة الكشف A4 (35 صف)" : "طباعة الكشف A4 (35 صف)"}
+              {isSaving ? "جاري الحفظ النهائي..." : "حفظ على جوجل شيت وطباعة A4 (35 صف)"}
             </button>
           </div>
 
@@ -2160,9 +2249,9 @@ export default function AmanReport({
         {/* Tip & hint note */}
         <div className="bg-blue-50/70 border border-blue-100 rounded-xl px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-blue-900">
           <div className="flex items-center gap-2">
-            <span className="font-bold">💡 الحفظ والمراجعة في كشف حركة مواطنين:</span>
+            <span className="font-bold">💡 الحفظ التلقائي المحلي والطباعة:</span>
             <span>
-              يمكنك التعديل أو إدراج أي عميل من الفواتير برقم الفاتورة ووضع علامة الصح (✓) للمراجعة، ثم الضغط على الحفظ أو الطباعة مباشرةً (يتم الحفظ تلقائياً قبل الطباعة).
+              أي تعديل في الكشف يُحفظ تلقائياً بشكل محلي (بدون إرسال لجوجل شيت)، وعند الضغط على «طباعة» يتم الحفظ النهائي على جوجل شيت أولاً قبل الطباعة.
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">

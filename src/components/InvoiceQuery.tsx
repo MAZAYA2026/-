@@ -5,8 +5,9 @@ import { calculateWorkingDaysDeliveryDate, getArabicDayName, recalculateCustomer
 import { generateWhatsAppWelcomeMessage, generateWhatsAppReadyMessage, generateWhatsAppPartialReadyMessage, buildInvoiceTemplateVariables, dispatchWhatsAppViaMojeebSmart, invoiceHasPassportService } from "../lib/whatsapp";
 import { getInvoiceDeferredSummary } from "../lib/deferred";
 import { playDeferredAlertSound, playDeferredDeliveryBlockedSound } from "../lib/audio";
-import { Search, Edit3, Trash2, Printer, Send, CheckCircle, PackageOpen, X, MapPin, Calendar, Info, RefreshCw, AlertCircle, Save, AlertTriangle, CheckSquare, Square, Clock, MessageSquare, Check, Sparkles, Banknote, CheckCircle2, UserCheck, Volume2, Lock, ShieldAlert } from "lucide-react";
+import { Search, Edit3, Trash2, Printer, Send, CheckCircle, PackageOpen, X, MapPin, Calendar, Info, RefreshCw, AlertCircle, Save, AlertTriangle, CheckSquare, Square, Clock, MessageSquare, Check, Sparkles, Banknote, CheckCircle2, UserCheck, Volume2, Lock, ShieldAlert, Keyboard } from "lucide-react";
 import ThermalReceipt from "./ThermalReceipt";
+import OnScreenEnglishKeyboard from "./OnScreenEnglishKeyboard";
 import { getCustomerTheme, getArabicOrdinalLabel, getServiceItemTheme } from "../lib/customerVisualThemes";
 
 interface InvoiceQueryProps {
@@ -54,6 +55,7 @@ export default function InvoiceQuery({
   // Edit Invoice modal state
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
   const [editCustomers, setEditCustomers] = useState<CustomerInput[]>([]);
+  const [editEnKeyboardIdx, setEditEnKeyboardIdx] = useState<number | null>(null);
 
   // Print Receipt modal state
   const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);
@@ -1834,11 +1836,20 @@ export default function InvoiceQuery({
                   </div>
 
                   {/* English Name on its own separate full-width row */}
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-slate-700 font-cairo flex items-center justify-between">
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-700 font-cairo flex items-center justify-between gap-2">
                       <span>الاسم بالإنجليزي (حروف كبيرة):</span>
-                      <span className="text-[10px] text-slate-400 font-mono">CAPITAL</span>
-                    </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditEnKeyboardIdx((prev) => (prev === cIdx ? null : cIdx))
+                        }
+                        className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10.5px] font-black flex items-center gap-1 cursor-pointer"
+                      >
+                        <Keyboard className="w-3.5 h-3.5" />
+                        <span>{editEnKeyboardIdx === cIdx ? "إخفاء لوحة الحروف" : "لوحة الحروف A-Z"}</span>
+                      </button>
+                    </div>
                     <input 
                       type="text" 
                       value={cust.englishName} 
@@ -1847,6 +1858,28 @@ export default function InvoiceQuery({
                       placeholder="MOHAMED AHMED..."
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3.5 py-2.5 text-xs font-bold font-mono tracking-wide text-slate-800 focus:outline-hidden focus:border-blue-500 focus:bg-white"
                     />
+                    {editEnKeyboardIdx === cIdx && (
+                      <OnScreenEnglishKeyboard
+                        compact
+                        targetLabel={cust.arabicName || `عميل #${cIdx + 1}`}
+                        onInsertChar={(ch) =>
+                          handleEditCustomerField(
+                            cIdx,
+                            "englishName",
+                            ((cust.englishName || "") + ch).toUpperCase()
+                          )
+                        }
+                        onBackspace={() =>
+                          handleEditCustomerField(
+                            cIdx,
+                            "englishName",
+                            (cust.englishName || "").slice(0, -1)
+                          )
+                        }
+                        onClear={() => handleEditCustomerField(cIdx, "englishName", "")}
+                        onClose={() => setEditEnKeyboardIdx(null)}
+                      />
+                    )}
                     <p className="text-[10.5px] text-slate-500 font-cairo">
                       تعديل الاسم الإنجليزي هنا خاص بهذه الفاتورة فقط ولن يغيّر الترجمة الثابتة المحفوظة على الشيت.
                     </p>

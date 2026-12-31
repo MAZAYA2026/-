@@ -144,9 +144,48 @@ export interface ParsedEgyptianNationalId {
   birthDate: string; // YYYY-MM-DD
   birthYear: number | null;
   age: number | null;
+  ageMonths: number | null;
   govCode: string; // e.g., "88" for born abroad
   isBornAbroad: boolean;
   gender: "" | "male" | "female";
+}
+
+export function formatArabicAgeYearsMonths(
+  years: number | null | undefined,
+  months?: number | null
+): string {
+  if (years === null || years === undefined || Number.isNaN(years)) return "";
+
+  const formatYears = (y: number): string => {
+    if (y === 0) return "";
+    if (y === 1) return "سنة";
+    if (y === 2) return "سنتان";
+    if (y >= 3 && y <= 10) return `${y} سنوات`;
+    return `${y} سنة`;
+  };
+
+  const formatMonths = (m: number): string => {
+    if (m <= 0) return "0 شهر";
+    if (m === 1) return "شهر";
+    if (m === 2) return "شهران";
+    if (m >= 3 && m <= 10) return `${m} شهور`;
+    return `${m} شهراً`;
+  };
+
+  const hasMonths = months !== null && months !== undefined && !Number.isNaN(months);
+  const safeMonths = hasMonths ? Math.max(0, Math.min(11, Math.floor(months!))) : null;
+
+  if (years === 0) {
+    if (safeMonths === null) return "أقل من سنة";
+    if (safeMonths === 0) return "أقل من شهر";
+    return safeMonths === 1 ? "شهر واحد" : formatMonths(safeMonths);
+  }
+
+  const yearsLabel = formatYears(years);
+  if (safeMonths === null) return yearsLabel;
+  if (safeMonths === 1) return `${yearsLabel} وشهر`;
+  if (safeMonths === 2) return `${yearsLabel} وشهران`;
+  return `${yearsLabel} و ${formatMonths(safeMonths)}`;
 }
 
 export function parseEgyptianNationalId(
@@ -161,6 +200,7 @@ export function parseEgyptianNationalId(
       birthDate: "",
       birthYear: null,
       age: null,
+      ageMonths: null,
       govCode: "",
       isBornAbroad: false,
       gender: "",
@@ -176,6 +216,7 @@ export function parseEgyptianNationalId(
       birthDate: "",
       birthYear: null,
       age: null,
+      ageMonths: null,
       govCode: "",
       isBornAbroad: false,
       gender: "",
@@ -192,6 +233,7 @@ export function parseEgyptianNationalId(
       birthDate: "",
       birthYear: null,
       age: null,
+      ageMonths: null,
       govCode: "",
       isBornAbroad: false,
       gender: "",
@@ -205,10 +247,16 @@ export function parseEgyptianNationalId(
   let age = now.getFullYear() - birthYear;
   const currentMonth = now.getMonth() + 1;
   const currentDay = now.getDate();
-  if (currentMonth < mm || (currentMonth === mm && currentDay < dd)) {
+  let ageMonths = currentMonth - mm;
+  if (currentDay < dd) {
+    ageMonths -= 1;
+  }
+  if (ageMonths < 0) {
     age -= 1;
+    ageMonths += 12;
   }
   const safeAge = age >= 0 && age <= 130 ? age : null;
+  const safeAgeMonths = safeAge !== null ? Math.max(0, Math.min(11, ageMonths)) : null;
 
   const govCode = digits.slice(7, 9);
   const isBornAbroad = govCode === (abroadGovCode || "88");
@@ -221,6 +269,7 @@ export function parseEgyptianNationalId(
     birthDate,
     birthYear,
     age: safeAge,
+    ageMonths: safeAgeMonths,
     govCode,
     isBornAbroad,
     gender,
@@ -229,31 +278,40 @@ export function parseEgyptianNationalId(
 
 export function calculateAgeAndYearFromBirthDate(birthDate?: string): {
   age: number | null;
+  ageMonths: number | null;
   birthYear: number | null;
 } {
-  if (!birthDate) return { age: null, birthYear: null };
+  if (!birthDate) return { age: null, ageMonths: null, birthYear: null };
   const clean = birthDate.trim();
   const iso = clean.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-  if (!iso) return { age: null, birthYear: null };
+  if (!iso) return { age: null, ageMonths: null, birthYear: null };
   const year = Number(iso[1]);
   const month = Number(iso[2]);
   const day = Number(iso[3]);
   if (!year || month < 1 || month > 12 || day < 1 || day > 31) {
-    return { age: null, birthYear: null };
+    return { age: null, ageMonths: null, birthYear: null };
   }
   const now = new Date();
   let age = now.getFullYear() - year;
-  if (now.getMonth() + 1 < month || (now.getMonth() + 1 === month && now.getDate() < day)) {
-    age -= 1;
+  let ageMonths = now.getMonth() + 1 - month;
+  if (now.getDate() < day) {
+    ageMonths -= 1;
   }
+  if (ageMonths < 0) {
+    age -= 1;
+    ageMonths += 12;
+  }
+  const safeAge = age >= 0 && age <= 130 ? age : null;
   return {
-    age: age >= 0 && age <= 130 ? age : null,
+    age: safeAge,
+    ageMonths: safeAge !== null ? Math.max(0, Math.min(11, ageMonths)) : null,
     birthYear: year,
   };
 }
 
 export interface CustomerDemographics {
   age: number | null;
+  ageMonths: number | null;
   birthYear: number | null;
   gender: "" | "male" | "female";
   isBornAbroad: boolean;
@@ -271,6 +329,7 @@ export function resolveCustomerDemographics(
   if (parsedNid.valid) {
     return {
       age: parsedNid.age,
+      ageMonths: parsedNid.ageMonths,
       birthYear: parsedNid.birthYear,
       gender: parsedNid.gender,
       isBornAbroad: parsedNid.isBornAbroad,
@@ -300,6 +359,7 @@ export function resolveCustomerDemographics(
 
   return {
     age,
+    ageMonths: fromBd.ageMonths,
     birthYear,
     gender: review.gender || "",
     isBornAbroad: Boolean(review.bornAbroad),
@@ -397,6 +457,10 @@ export const EDUCATION_QUALIFIED_OPTIONS: {
   { value: "five_trips", label: "خمس سفريات" },
   { value: "valid_residency", label: "إقامة سارية" },
   { value: "employee_or_retired", label: "موظف أو بالمعاش" },
+  { value: "son_gov_employee", label: "الابن موظف حكومي" },
+  { value: "husband_gov_employee", label: "الزوج موظف حكومي" },
+  { value: "husband_retired", label: "الزوج بالمعاش" },
+  { value: "husband_qualified", label: "الزوج حاصل على مؤهل" },
 ];
 
 export const ABROAD_BIRTH_PROOF_OPTIONS: {
@@ -436,7 +500,11 @@ export function isQualifiedEducationProof(proof?: PassportEducationProof): boole
     proof === "dual_nationality" ||
     proof === "five_trips" ||
     proof === "valid_residency" ||
-    proof === "employee_or_retired"
+    proof === "employee_or_retired" ||
+    proof === "son_gov_employee" ||
+    proof === "husband_gov_employee" ||
+    proof === "husband_retired" ||
+    proof === "husband_qualified"
   );
 }
 

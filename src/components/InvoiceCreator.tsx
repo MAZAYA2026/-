@@ -12,6 +12,7 @@ import { getCustomerTheme, getArabicOrdinalLabel, getServiceItemTheme } from "..
 import PassportReviewSelector from "./PassportReviewSelector";
 import {
   evaluatePassportRequirements,
+  formatArabicAgeYearsMonths,
   getAutoProfessionForAge,
   parseEgyptianNationalId,
   resolvePassportReviewRules,
@@ -3409,7 +3410,7 @@ export default function InvoiceCreator({
                                       <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px]">
                                         {parsedNidForSummary.gender === "male" ? "ذكر" : "أنثى"}
                                         {parsedNidForSummary.age !== null
-                                          ? ` · ${parsedNidForSummary.age === 0 ? "أقل من سنة" : `${parsedNidForSummary.age} سنة`}`
+                                          ? ` · السن: ${formatArabicAgeYearsMonths(parsedNidForSummary.age, parsedNidForSummary.ageMonths)}`
                                           : ""}
                                       </span>
                                     )}
@@ -3578,8 +3579,8 @@ export default function InvoiceCreator({
                                                 {parsedNid.gender === "male" ? "ذكر" : "أنثى"}
                                               </span>
                                               {parsedNid.age !== null && (
-                                                <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white">
-                                                  {parsedNid.age === 0 ? "أقل من سنة" : `${parsedNid.age} سنة`}
+                                                <span className="px-2.5 py-0.5 rounded-md bg-slate-900 text-white">
+                                                  السن: {formatArabicAgeYearsMonths(parsedNid.age, parsedNid.ageMonths)}
                                                 </span>
                                               )}
                                               {parsedNid.birthYear !== null && (

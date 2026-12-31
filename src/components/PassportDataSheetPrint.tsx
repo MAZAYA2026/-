@@ -30,6 +30,7 @@ import {
   Plus,
   History,
   RotateCcw,
+  Keyboard,
 } from "lucide-react";
 import {
   AppSettings,
@@ -44,7 +45,7 @@ import {
   PassportReviewRulesConfig,
   Service,
 } from "../types";
-import { playDeferredDeliveryBlockedSound } from "../lib/audio";
+import { playDeferredDeliveryBlockedSound, playLanguageWarningSound } from "../lib/audio";
 import {
   analyzeArabicNameForTranslation,
   normalizeArabic,
@@ -56,12 +57,15 @@ import { recalculateCustomerServicesDeliveryDates } from "../lib/businessDays";
 import { getArabicOrdinalLabel, getCustomerTheme, getServiceItemTheme } from "../lib/customerVisualThemes";
 import { getInvoiceDeferredSummary } from "../lib/deferred";
 import PassportReviewSelector from "./PassportReviewSelector";
+import OnScreenEnglishKeyboard from "./OnScreenEnglishKeyboard";
 import {
   evaluatePassportRequirements,
   formatPassportReviewLabels,
   getAutoProfessionForAge,
+  parseEgyptianNationalId,
   resolvePassportReviewRules,
   syncPassportReviewForDemographics,
+  validatePassportCustomerReview,
 } from "../lib/passportReviewRules";
 
 interface PassportDataSheetPrintProps {
@@ -476,12 +480,12 @@ function PassportA5SheetCard({
             {/* DIVIDER BETWEEN ARABIC NAME AND ENGLISH NAME */}
             <div className="border-t-[1.5px] border-dashed border-black/35" />
 
-            {/* ROW 4: "الاسم بالإنجليزي" LABEL ABOVE (+ OPTIONAL PARENTHETICAL NOTE) + ENGLISH NAME RECTANGLE */}
+            {/* ROW 4: "الاسم بالإنجليزي" SINGLE COMPACT LINE + ENGLISH NAME RECTANGLE */}
             <div className="space-y-1">
-              <div className="text-[12px] font-black text-black leading-none pr-0.5 flex flex-wrap items-center gap-1.5">
+              <div className="text-[12px] font-black text-black leading-none pr-0.5 flex items-center gap-1.5 whitespace-nowrap overflow-hidden">
                 <span>الاسم بالإنجليزي</span>
                 {englishNameNoteText && (
-                  <span className="text-[12px] font-black text-black">
+                  <span className="text-[11px] font-black text-black truncate">
                     ({englishNameNoteText})
                   </span>
                 )}
@@ -490,13 +494,22 @@ function PassportA5SheetCard({
                 {(() => {
                   const engText = (record.englishName || "").trim();
                   const isArabicText = /[\u0600-\u06FF]/.test(engText);
+                  const engLen = engText.length;
+                  const sizeClass =
+                    engLen > 42
+                      ? "text-[14px]"
+                      : engLen > 34
+                        ? "text-[16px]"
+                        : engLen > 26
+                          ? "text-[18px]"
+                          : "text-[20px]";
                   return (
                     <div
                       dir={isArabicText ? "rtl" : "ltr"}
                       className={
                         isArabicText
-                          ? "text-[20px] font-black text-black leading-snug text-right break-words"
-                          : "text-[20px] font-black font-mono text-black uppercase tracking-[0.06em] leading-snug text-left break-words"
+                          ? `${sizeClass} font-black text-black leading-tight text-right whitespace-nowrap overflow-hidden text-ellipsis`
+                          : `${sizeClass} font-black font-mono text-black uppercase tracking-[0.04em] leading-tight text-left whitespace-nowrap overflow-hidden text-ellipsis`
                       }
                     >
                       {engText ? (isArabicText ? engText : engText.toUpperCase()) : "—"}
@@ -659,6 +672,18 @@ export default function PassportDataSheetPrint({
   const [draftPassportReview, setDraftPassportReview] = useState<PassportCustomerReview>({});
   const [slotValues, setSlotValues] = useState<string[]>([]);
   const [lastEditSource, setLastEditSource] = useState<"slots" | "full">("slots");
+  const [showOnScreenEnglishKeyboard, setShowOnScreenEnglishKeyboard] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("mazaya_show_onscreen_en_kbd_v1");
+      return saved === "false" ? false : true;
+    } catch {
+      return true;
+    }
+  });
+  const [activeEnglishTarget, setActiveEnglishTarget] = useState<
+    { type: "slot"; index: number } | { type: "full" }
+  >({ type: "slot", index: 0 });
+  const [editModalKeyboardIdx, setEditModalKeyboardIdx] = useState<number | null>(null);
   const [savingCompletion, setSavingCompletion] = useState<boolean>(false);
   const [completionFeedback, setCompletionFeedback] = useState<{
     type: "success" | "error";
@@ -931,13 +956,19 @@ export default function PassportDataSheetPrint({
 
     if (hasLatin) {
       const upper = activePreviewRecord.englishName.toUpperCase();
+      const splitSlots = splitEnglishAcrossTokens(upper, tokens.length);
       setDraftEnglish(upper);
-      setSlotValues(splitEnglishAcrossTokens(upper, tokens.length));
+      setSlotValues(splitSlots);
       setLastEditSource("full");
+      const firstEmpty = splitSlots.findIndex((s) => !s.trim());
+      setActiveEnglishTarget(
+        tokens.length > 0 ? { type: "slot", index: firstEmpty >= 0 ? firstEmpty : 0 } : { type: "full" }
+      );
     } else {
       setDraftEnglish("");
       setSlotValues(tokens.map(() => ""));
       setLastEditSource("slots");
+      setActiveEnglishTarget(tokens.length > 0 ? { type: "slot", index: 0 } : { type: "full" });
     }
 
     if (preserveFeedbackRef.current) {
@@ -1097,27 +1128,244 @@ export default function PassportDataSheetPrint({
     if (completionFeedback) setCompletionFeedback(null);
   };
 
+  const toggleOnScreenEnglishKeyboard = () => {
+    setShowOnScreenEnglishKeyboard((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("mazaya_show_onscreen_en_kbd_v1", String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleOnScreenInsertChar = (char: string) => {
+    if (activeEnglishTarget.type === "slot" && activeEnglishTarget.index < activeTokens.length) {
+      const idx = activeEnglishTarget.index;
+      const current = slotValues[idx] || "";
+      const inputEl = slotInputRefs.current[idx];
+      if (inputEl && document.activeElement === inputEl) {
+        const start = inputEl.selectionStart ?? current.length;
+        const end = inputEl.selectionEnd ?? current.length;
+        const nextVal = current.slice(0, start) + char + current.slice(end);
+        handleSlotChange(idx, nextVal);
+        const caret = start + char.length;
+        window.requestAnimationFrame(() => {
+          try {
+            inputEl.setSelectionRange(caret, caret);
+          } catch {
+            // ignore
+          }
+        });
+      } else {
+        handleSlotChange(idx, current + char);
+      }
+    } else {
+      const current = draftEnglish || "";
+      const inputEl = fullEnglishInputRef.current;
+      if (inputEl && document.activeElement === inputEl) {
+        const start = inputEl.selectionStart ?? current.length;
+        const end = inputEl.selectionEnd ?? current.length;
+        const nextVal = current.slice(0, start) + char + current.slice(end);
+        handleFullEnglishChange(nextVal);
+        const caret = start + char.length;
+        window.requestAnimationFrame(() => {
+          try {
+            inputEl.setSelectionRange(caret, caret);
+          } catch {
+            // ignore
+          }
+        });
+      } else {
+        handleFullEnglishChange(current + char);
+      }
+    }
+  };
+
+  const handleOnScreenBackspace = () => {
+    if (activeEnglishTarget.type === "slot" && activeEnglishTarget.index < activeTokens.length) {
+      const idx = activeEnglishTarget.index;
+      const current = slotValues[idx] || "";
+      if (!current) return;
+      const inputEl = slotInputRefs.current[idx];
+      if (inputEl && document.activeElement === inputEl) {
+        const start = inputEl.selectionStart ?? current.length;
+        const end = inputEl.selectionEnd ?? current.length;
+        if (end > start) {
+          const nextVal = current.slice(0, start) + current.slice(end);
+          handleSlotChange(idx, nextVal);
+          window.requestAnimationFrame(() => {
+            try {
+              inputEl.setSelectionRange(start, start);
+            } catch {
+              // ignore
+            }
+          });
+        } else if (start > 0) {
+          const nextVal = current.slice(0, start - 1) + current.slice(end);
+          handleSlotChange(idx, nextVal);
+          window.requestAnimationFrame(() => {
+            try {
+              inputEl.setSelectionRange(start - 1, start - 1);
+            } catch {
+              // ignore
+            }
+          });
+        }
+      } else {
+        handleSlotChange(idx, current.slice(0, -1));
+      }
+    } else {
+      const current = draftEnglish || "";
+      if (!current) return;
+      const inputEl = fullEnglishInputRef.current;
+      if (inputEl && document.activeElement === inputEl) {
+        const start = inputEl.selectionStart ?? current.length;
+        const end = inputEl.selectionEnd ?? current.length;
+        if (end > start) {
+          const nextVal = current.slice(0, start) + current.slice(end);
+          handleFullEnglishChange(nextVal);
+          window.requestAnimationFrame(() => {
+            try {
+              inputEl.setSelectionRange(start, start);
+            } catch {
+              // ignore
+            }
+          });
+        } else if (start > 0) {
+          const nextVal = current.slice(0, start - 1) + current.slice(end);
+          handleFullEnglishChange(nextVal);
+          window.requestAnimationFrame(() => {
+            try {
+              inputEl.setSelectionRange(start - 1, start - 1);
+            } catch {
+              // ignore
+            }
+          });
+        }
+      } else {
+        handleFullEnglishChange(current.slice(0, -1));
+      }
+    }
+  };
+
+  const handleOnScreenClearActive = () => {
+    if (activeEnglishTarget.type === "slot" && activeEnglishTarget.index < activeTokens.length) {
+      handleSlotChange(activeEnglishTarget.index, "");
+    } else {
+      handleFullEnglishChange("");
+    }
+  };
+
+  const handleOnScreenNextSlot = () => {
+    if (activeTokens.length === 0) return;
+    if (activeEnglishTarget.type === "slot") {
+      const nextIdx = (activeEnglishTarget.index + 1) % activeTokens.length;
+      setActiveEnglishTarget({ type: "slot", index: nextIdx });
+      slotInputRefs.current[nextIdx]?.focus();
+    } else {
+      setActiveEnglishTarget({ type: "slot", index: 0 });
+      slotInputRefs.current[0]?.focus();
+    }
+  };
+
   const handleSaveInlineCompletion = async (advanceToNext: boolean) => {
     if (!activePreviewRecord || savingCompletion) return;
 
     const cleanNid = normalizeDigits(draftNationalId).replace(/\D/g, "").slice(0, 14);
     const cleanEnglish = draftEnglish.replace(/\s+/g, " ").trim().toUpperCase();
+    const resolvedProfession = (draftProfession.trim() || activePreviewRecord.profession || "").trim();
 
-    if (cleanNid.length > 0 && cleanNid.length !== 14) {
-      setCompletionFeedback({
-        type: "error",
-        text: `الرقم القومي يجب أن يتكون من 14 رقماً بالكامل (المُدخل حالياً ${cleanNid.length} رقم).`,
-      });
-      nationalIdInputRef.current?.focus();
-      return;
+    // STRICT VALIDATION: Block saving and alert if ANY required field or translation word is missing
+    const missingItems: string[] = [];
+    let firstFocusTarget: "nid" | "english" | number | null = null;
+
+    const parsedNid = parseEgyptianNationalId(cleanNid, passportRules.abroadGovCode);
+    if (cleanNid.length !== 14) {
+      missingItems.push(
+        cleanNid.length === 0
+          ? "الرقم القومي (14 رقماً)"
+          : `الرقم القومي غير مكتمل (${cleanNid.length}/14 رقم)`
+      );
+      if (firstFocusTarget === null) firstFocusTarget = "nid";
+    } else if (!parsedNid.valid) {
+      missingItems.push("الرقم القومي غير صحيح (تأكد من القرن وتاريخ الميلاد)");
+      if (firstFocusTarget === null) firstFocusTarget = "nid";
     }
 
     if (cleanEnglish && /[\u0600-\u06FF]/.test(cleanEnglish)) {
+      missingItems.push("الاسم الإنجليزي يحتوي على حروف عربية (يجب كتابته بالإنجليزية فقط)");
+      if (firstFocusTarget === null) firstFocusTarget = "english";
+    } else if (draftEnglishOption !== "previous") {
+      if (!cleanEnglish) {
+        missingItems.push("الترجمة الإنجليزية للاسم");
+        if (firstFocusTarget === null) firstFocusTarget = activeTokens.length > 0 ? 0 : "english";
+      } else if (activeTokens.length > 0) {
+        const englishWords = cleanEnglish.split(/\s+/).filter(Boolean);
+        const missingSlotIndices: number[] = [];
+        activeTokens.forEach((_, idx) => {
+          const slotWord = (slotValues[idx] || "").trim();
+          if (!slotWord) {
+            missingSlotIndices.push(idx);
+          }
+        });
+        if (missingSlotIndices.length > 0 || englishWords.length < activeTokens.length) {
+          const missingArabicWords =
+            missingSlotIndices.length > 0
+              ? missingSlotIndices.map((idx) => activeTokens[idx]?.word).filter(Boolean)
+              : activeTokens.slice(englishWords.length).map((t) => t.word);
+          missingItems.push(
+            missingArabicWords.length > 0
+              ? `ترجمة إنجليزية ناقصة لـ (${missingArabicWords.join("، ")})`
+              : `الترجمة الإنجليزية غير مكتملة (${englishWords.length}/${activeTokens.length} كلمات)`
+          );
+          if (firstFocusTarget === null) {
+            firstFocusTarget = missingSlotIndices[0] ?? englishWords.length;
+          }
+        }
+      }
+    }
+
+    if (!resolvedProfession) {
+      missingItems.push("المهنة المطلوبة");
+    }
+
+    const previewBirthDate =
+      cleanNid.length === 14 ? extractBirthDateSmart(cleanNid) : activePreviewRecord.birthDate || "";
+    const syncedReviewCheck = syncPassportReviewForDemographics(
+      {
+        nationalId: cleanNid,
+        birthDate: previewBirthDate,
+        passportReview: draftPassportReview,
+      },
+      passportRules
+    );
+    const reviewValidationErrors = validatePassportCustomerReview(
+      {
+        nationalId: cleanNid,
+        birthDate: previewBirthDate,
+        passportReview: syncedReviewCheck,
+      },
+      passportRules
+    );
+    if (reviewValidationErrors.length > 0) {
+      missingItems.push(...reviewValidationErrors);
+    }
+
+    if (missingItems.length > 0) {
+      playLanguageWarningSound(true);
       setCompletionFeedback({
         type: "error",
-        text: "الاسم الإنجليزي يحتوي على حروف عربية! يرجى كتابة الاسم بحروف إنجليزية فقط.",
+        text: `⚠️ يوجد بيان ناقص — لم يتم الحفظ! يرجى استكمال الآتي أولاً: ${missingItems.join(" • ")}`,
       });
-      fullEnglishInputRef.current?.focus();
+      if (firstFocusTarget === "nid") {
+        nationalIdInputRef.current?.focus();
+      } else if (typeof firstFocusTarget === "number") {
+        slotInputRefs.current[firstFocusTarget]?.focus();
+      } else if (firstFocusTarget === "english") {
+        fullEnglishInputRef.current?.focus();
+      }
       return;
     }
 
@@ -1306,6 +1554,53 @@ export default function PassportDataSheetPrint({
       const includeSaturday = settings?.includeSaturdayAsWeekend !== false;
 
       const clonedCustomers: CustomerInput[] = JSON.parse(JSON.stringify(editCustomers));
+
+      // Validate that all required fields & translations are complete before saving full invoice edits
+      const missingEditIssues: string[] = [];
+      clonedCustomers.forEach((cust, cIdx) => {
+        const custLabel = cust.arabicName?.trim() || `العميل #${cIdx + 1}`;
+        const hasPassportSrv = (cust.services || []).some((s) => {
+          const matched = services.find((srv) => srv.id === s.serviceId || srv.name === s.serviceId);
+          return (matched?.name || s.serviceId || "").trim().startsWith("#");
+        });
+        if (!cust.arabicName?.trim()) {
+          missingEditIssues.push(`${custLabel}: الاسم بالعربي`);
+        }
+        if (hasPassportSrv) {
+          const cleanNid = normalizeDigits(cust.nationalId || "").replace(/\D/g, "");
+          const parsedNid = parseEgyptianNationalId(cleanNid, passportRules.abroadGovCode);
+          if (cleanNid.length !== 14 || !parsedNid.valid) {
+            missingEditIssues.push(`${custLabel}: الرقم القومي (14 رقماً صحيحاً)`);
+          }
+          if (!cust.profession?.trim()) {
+            missingEditIssues.push(`${custLabel}: المهنة`);
+          }
+          const engOpt = cust.englishNameOption || "different_from_previous";
+          const engVal = (cust.englishName || "").trim();
+          const isPlaceholderEng =
+            !engVal ||
+            engVal === "الترجمة مختلفة عن الجواز السابق" ||
+            engVal === "من واقع تفويض العميل" ||
+            /[\u0600-\u06FF]/.test(engVal);
+          if (engOpt !== "previous" && isPlaceholderEng) {
+            missingEditIssues.push(`${custLabel}: الترجمة الإنجليزية للاسم`);
+          }
+          const revErrs = validatePassportCustomerReview(cust, passportRules);
+          if (revErrs.length > 0) {
+            missingEditIssues.push(`${custLabel}: ${revErrs[0]}`);
+          }
+        }
+      });
+
+      if (missingEditIssues.length > 0) {
+        playLanguageWarningSound(true);
+        setInvoiceEditError(
+          `⚠️ يوجد بيان ناقص — لم يتم الحفظ! يرجى استكمال: ${missingEditIssues.join(" • ")}`
+        );
+        setSavingInvoiceEdit(false);
+        return;
+      }
+
       clonedCustomers.forEach((cust) => {
         cust.services.forEach((s) => {
           const matched = services.find((srv) => srv.id === s.serviceId || srv.name === s.serviceId);
@@ -2324,6 +2619,19 @@ export default function PassportDataSheetPrint({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
+                              onClick={toggleOnScreenEnglishKeyboard}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 border cursor-pointer transition-colors ${
+                                showOnScreenEnglishKeyboard
+                                  ? "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+                                  : "bg-white hover:bg-indigo-50 text-indigo-900 border-indigo-300"
+                              }`}
+                              title="إظهار أو إخفاء لوحة الحروف الإنجليزية على الشاشة بدون تغيير لغة الكيبورد"
+                            >
+                              <Keyboard className="w-3.5 h-3.5" />
+                              <span>{showOnScreenEnglishKeyboard ? "إخفاء لوحة الحروف A-Z" : "لوحة الحروف A-Z"}</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={handleApplyAllSuggestions}
                               className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer"
                             >
@@ -2365,9 +2673,9 @@ export default function PassportDataSheetPrint({
                           ))}
                         </div>
 
-                        {/* Word-by-Word Interactive Slots with ALL Saved Variants */}
+                        {/* Word-by-Word Interactive Slots on ONE SINGLE HORIZONTAL ROW */}
                         {activeTokens.length > 0 && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          <div className="flex flex-nowrap items-stretch gap-1.5 overflow-x-auto pb-1">
                             {activeTokens.map((token, idx) => {
                               const currentVal = slotValues[idx] || "";
                               const variants =
@@ -2377,33 +2685,44 @@ export default function PassportDataSheetPrint({
                                     ? [token.english]
                                     : [];
                               const cleanTyped = currentVal.trim().toUpperCase();
+                              const isSlotMissing = draftEnglishOption !== "previous" && !cleanTyped;
                               const isNewAltSpelling =
                                 token.found &&
                                 cleanTyped.length >= 2 &&
                                 !/[\u0600-\u06FF]/.test(cleanTyped) &&
                                 !variants.map((v) => v.toUpperCase()).includes(cleanTyped);
 
+                              const isActiveTarget =
+                                showOnScreenEnglishKeyboard &&
+                                activeEnglishTarget.type === "slot" &&
+                                activeEnglishTarget.index === idx;
+
                               return (
                                 <div
                                   key={`${token.word}-${idx}`}
-                                  className={`p-2.5 rounded-xl border bg-white space-y-1.5 ${
-                                    isNewAltSpelling
-                                      ? "border-amber-400 ring-1 ring-amber-200"
-                                      : token.found
-                                        ? "border-emerald-200"
-                                        : "border-slate-200"
+                                  onClick={() => setActiveEnglishTarget({ type: "slot", index: idx })}
+                                  className={`flex-1 min-w-[112px] p-1.5 rounded-lg border bg-white space-y-1 transition-all ${
+                                    isActiveTarget
+                                      ? "border-indigo-600 ring-2 ring-indigo-200 bg-indigo-50/20"
+                                      : isNewAltSpelling
+                                        ? "border-amber-400 ring-1 ring-amber-200"
+                                        : isSlotMissing
+                                          ? "border-rose-300 bg-rose-50/20"
+                                          : token.found
+                                            ? "border-emerald-200"
+                                            : "border-slate-200"
                                   }`}
                                 >
                                   <div className="flex items-center justify-between gap-1">
-                                    <span className="text-xs font-black text-slate-900">
+                                    <span className="text-[11px] font-black text-slate-900 truncate" title={token.word}>
                                       {idx + 1}. {token.word}
                                     </span>
                                     {token.found ? (
-                                      <span className="text-[9.5px] font-black px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                        {variants.length > 1 ? `${variants.length} مقترحات` : "مسجل"}
+                                      <span className="text-[9px] font-black px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                        {variants.length > 1 ? `${variants.length}` : "✓"}
                                       </span>
                                     ) : (
-                                      <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                      <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
                                         جديد
                                       </span>
                                     )}
@@ -2416,11 +2735,13 @@ export default function PassportDataSheetPrint({
                                     type="text"
                                     dir="ltr"
                                     value={currentVal}
+                                    onFocus={() => setActiveEnglishTarget({ type: "slot", index: idx })}
                                     onChange={(e) => handleSlotChange(idx, e.target.value)}
                                     onKeyDown={(e) => {
                                       if (e.key === "Enter") {
                                         e.preventDefault();
                                         if (idx + 1 < activeTokens.length) {
+                                          setActiveEnglishTarget({ type: "slot", index: idx + 1 });
                                           slotInputRefs.current[idx + 1]?.focus();
                                         } else {
                                           void handleSaveInlineCompletion(true);
@@ -2428,18 +2749,18 @@ export default function PassportDataSheetPrint({
                                       }
                                     }}
                                     placeholder={variants[0] || "ENGLISH..."}
-                                    className="w-full bg-slate-50 focus:bg-white border border-slate-300 focus:border-indigo-600 rounded-lg px-2.5 py-1.5 text-xs font-mono font-black uppercase text-slate-950 outline-hidden"
+                                    className="w-full bg-slate-50 focus:bg-white border border-slate-300 focus:border-indigo-600 rounded-md px-2 py-1 text-[11.5px] font-mono font-black uppercase text-slate-950 outline-hidden"
                                   />
 
                                   {/* Clickable saved English variants + related suggestions */}
                                   {(variants.length > 0 || token.relatedSuggestions.length > 0) && (
-                                    <div className="flex flex-wrap gap-1 pt-0.5">
+                                    <div className="flex flex-wrap gap-1">
                                       {variants.map((variant, vIdx) => (
                                         <button
                                           key={`var-${vIdx}`}
                                           type="button"
                                           onClick={() => handleUseSuggestionForSlot(idx, variant)}
-                                          className={`px-2 py-0.5 rounded-md text-[10.5px] font-mono font-black border cursor-pointer transition-colors ${
+                                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-black border cursor-pointer transition-colors ${
                                             cleanTyped === variant.toUpperCase()
                                               ? "bg-indigo-600 text-white border-indigo-600"
                                               : vIdx === 0
@@ -2455,12 +2776,12 @@ export default function PassportDataSheetPrint({
                                           {variant}
                                         </button>
                                       ))}
-                                      {token.relatedSuggestions.slice(0, 2).map((rel, rIdx) => (
+                                      {token.relatedSuggestions.slice(0, 1).map((rel, rIdx) => (
                                         <button
                                           key={`rel-${rIdx}`}
                                           type="button"
                                           onClick={() => handleUseSuggestionForSlot(idx, rel.english)}
-                                          className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer"
+                                          className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer"
                                           title={`مقترح قريب (${rel.arabic})`}
                                         >
                                           {rel.english}
@@ -2470,8 +2791,8 @@ export default function PassportDataSheetPrint({
                                   )}
 
                                   {isNewAltSpelling && (
-                                    <div className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
-                                      + سيُحفظ «{cleanTyped}» كمقترح بديل لـ «{token.word}»
+                                    <div className="text-[9.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded px-1 py-0.5 truncate" title={`سيُحفظ «${cleanTyped}» كمقترح بديل لـ «${token.word}»`}>
+                                      + بديل للقاموس
                                     </div>
                                   )}
                                 </div>
@@ -2480,19 +2801,17 @@ export default function PassportDataSheetPrint({
                           </div>
                         )}
 
-                        {/* Full Assembled English Name Box */}
-                        <div className="space-y-1">
-                          <label className="text-[11px] font-black text-slate-700 flex items-center justify-between">
-                            <span>الاسم الإنجليزي الكامل (كما سيظهر في ورقة A5):</span>
-                            <span className="text-[10px] text-slate-500">
-                              أي كتابة مختلفة تُحفظ تلقائياً كمقترح جديد في القاموس
-                            </span>
+                        {/* Full Assembled English Name Box — Compact Single Row */}
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                          <label className="text-[11px] font-black text-slate-800 shrink-0 whitespace-nowrap">
+                            الاسم الإنجليزي الكامل (A5):
                           </label>
                           <input
                             ref={fullEnglishInputRef}
                             type="text"
                             dir="ltr"
                             value={draftEnglish}
+                            onFocus={() => setActiveEnglishTarget({ type: "full" })}
                             onChange={(e) => handleFullEnglishChange(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === "Enter") {
@@ -2501,9 +2820,31 @@ export default function PassportDataSheetPrint({
                               }
                             }}
                             placeholder="MOHAMED AHMED ALI..."
-                            className="w-full bg-white border-2 border-indigo-300 focus:border-indigo-600 rounded-xl px-3.5 py-2.5 text-sm font-mono font-black uppercase tracking-wider text-slate-950 outline-hidden"
+                            className={`flex-1 bg-white border-2 rounded-xl px-3 py-1.5 text-sm font-mono font-black uppercase tracking-wider text-slate-950 outline-hidden ${
+                              showOnScreenEnglishKeyboard && activeEnglishTarget.type === "full"
+                                ? "border-indigo-600 ring-2 ring-indigo-200"
+                                : "border-indigo-300 focus:border-indigo-600"
+                            }`}
                           />
                         </div>
+
+                        {/* Interactive On-Screen English Keyboard (No OS Keyboard Language Switching Needed) */}
+                        {showOnScreenEnglishKeyboard && (
+                          <OnScreenEnglishKeyboard
+                            compact
+                            targetLabel={
+                              activeEnglishTarget.type === "slot" &&
+                              activeTokens[activeEnglishTarget.index]
+                                ? `${activeEnglishTarget.index + 1}. ${activeTokens[activeEnglishTarget.index].word}`
+                                : "الاسم الإنجليزي الكامل"
+                            }
+                            onInsertChar={handleOnScreenInsertChar}
+                            onBackspace={handleOnScreenBackspace}
+                            onClear={handleOnScreenClearActive}
+                            onNextSlot={activeTokens.length > 1 ? handleOnScreenNextSlot : undefined}
+                            onClose={toggleOnScreenEnglishKeyboard}
+                          />
+                        )}
 
                         {/* STEP 3: Interactive Document & Legal Status Review (Education / Travel Validity / Born Abroad 88 / Military) */}
                         <PassportReviewSelector
@@ -2523,6 +2864,23 @@ export default function PassportDataSheetPrint({
                             if (completionFeedback) setCompletionFeedback(null);
                           }}
                         />
+
+                        {/* Inline Save Error Alert directly above Save buttons so employee never misses missing-field warning */}
+                        {completionFeedback?.type === "error" && (
+                          <div className="rounded-xl px-3.5 py-2.5 text-xs font-black bg-rose-50 border-2 border-rose-400 text-rose-900 flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2">
+                              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                              <span>{completionFeedback.text}</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setCompletionFeedback(null)}
+                              className="p-0.5 hover:bg-rose-100 rounded cursor-pointer shrink-0"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
 
                         {/* Save Buttons */}
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -2784,7 +3142,19 @@ export default function PassportDataSheetPrint({
                           </select>
                         </div>
                         <div className="space-y-1">
-                          <label className="text-[11px] font-bold text-slate-700">الاسم بالإنجليزي:</label>
+                          <div className="flex items-center justify-between gap-1">
+                            <label className="text-[11px] font-bold text-slate-700">الاسم بالإنجليزي:</label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditModalKeyboardIdx((prev) => (prev === cIdx ? null : cIdx))
+                              }
+                              className="text-[10px] font-black text-indigo-700 hover:text-indigo-900 flex items-center gap-1 cursor-pointer"
+                            >
+                              <Keyboard className="w-3 h-3" />
+                              <span>{editModalKeyboardIdx === cIdx ? "إخفاء الحروف" : "لوحة الحروف A-Z"}</span>
+                            </button>
+                          </div>
                           <input
                             type="text"
                             dir="ltr"
@@ -2795,6 +3165,30 @@ export default function PassportDataSheetPrint({
                             placeholder="MOHAMED AHMED..."
                             className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono font-black uppercase"
                           />
+                          {editModalKeyboardIdx === cIdx && (
+                            <div className="pt-1">
+                              <OnScreenEnglishKeyboard
+                                compact
+                                targetLabel={cust.arabicName || `عميل #${cIdx + 1}`}
+                                onInsertChar={(ch) =>
+                                  handleEditCustomerField(
+                                    cIdx,
+                                    "englishName",
+                                    ((cust.englishName || "") + ch).toUpperCase()
+                                  )
+                                }
+                                onBackspace={() =>
+                                  handleEditCustomerField(
+                                    cIdx,
+                                    "englishName",
+                                    (cust.englishName || "").slice(0, -1)
+                                  )
+                                }
+                                onClear={() => handleEditCustomerField(cIdx, "englishName", "")}
+                                onClose={() => setEditModalKeyboardIdx(null)}
+                              />
+                            </div>
+                          )}
                         </div>
                       </div>
 

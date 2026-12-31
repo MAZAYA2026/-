@@ -753,15 +753,17 @@ export async function deletePotentialCustomerOnServer(id: string): Promise<void>
   }
 }
 
+export type OcrProvider = "gemini" | "openai";
+
 export async function scanDocumentWithAI(params: {
   image?: string;
   frontImage?: string;
   backImage?: string;
   documentType: "national_id_both" | "national_id_front" | "national_id_back";
-  preferredProvider?: "openai";
+  preferredProvider?: OcrProvider;
 }): Promise<{
   status: string;
-  provider?: "openai";
+  provider?: OcrProvider;
   model?: string;
   pipeline?: string;
   rawText?: {
@@ -858,9 +860,10 @@ export async function scanDocumentWithAI(params: {
 export async function parseExtractedIdTextWithAI(params: {
   frontText?: string;
   backText?: string;
+  preferredProvider?: OcrProvider;
 }): Promise<{
   status: string;
-  provider?: "openai";
+  provider?: OcrProvider;
   model?: string;
   extracted: {
     arabicName?: string;
@@ -883,7 +886,7 @@ export async function parseExtractedIdTextWithAI(params: {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error || "تعذر تحليل النص المستخرج عبر OpenAI، يرجى إعادة المحاولة.");
+    throw new Error(data.error || "تعذر تحليل النص المستخرج حالياً، يرجى إعادة المحاولة.");
   }
   return data;
 }

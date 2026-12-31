@@ -24,6 +24,7 @@ import {
   MILITARY_IN_AGE_PROOFS,
   MILITARY_NOT_REQUIRED_PROOFS,
   evaluatePassportRequirements,
+  formatArabicAgeYearsMonths,
   formatPassportReviewLabels,
   getAutoProfessionForAge,
   getMilitaryYouthRules,
@@ -352,7 +353,7 @@ export default function PassportReviewSelector({
               </span>
               {demographics.age !== null && (
                 <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-black">
-                  السن: {demographics.age === 0 ? "أقل من سنة (طفل)" : `${demographics.age} سنة`}
+                  السن: {formatArabicAgeYearsMonths(demographics.age, demographics.ageMonths)}
                 </span>
               )}
               {demographics.birthYear !== null && (

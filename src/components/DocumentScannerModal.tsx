@@ -1,11 +1,12 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Camera, Upload, RefreshCw, CheckCircle2, AlertCircle, X, User, ArrowRight, Video, Zap, Clipboard, FileText, Copy, ChevronDown, ChevronUp } from "lucide-react";
-import { scanDocumentWithAI, parseExtractedIdTextWithAI } from "../lib/api";
+import { Camera, Upload, RefreshCw, CheckCircle2, AlertCircle, X, User, ArrowRight, Video, Zap, Clipboard, FileText, Copy, ChevronDown, ChevronUp, Keyboard, Sparkles } from "lucide-react";
+import { scanDocumentWithAI, parseExtractedIdTextWithAI, OcrProvider } from "../lib/api";
 import { PotentialCustomer, DictionaryItem, DEFAULT_APPLICANT_CAPACITIES } from "../types";
 import { breakdownArabicName } from "../lib/dictionary";
 import { extractBirthDateFromNationalId, normalizeDigits } from "../lib/fastCustomerParser";
+import OnScreenEnglishKeyboard from "./OnScreenEnglishKeyboard";
 
-// Client-side image optimizer: keeps crisp high-resolution JPEG (up to 2200px, quality 0.96) without destructive contrast clipping so OpenAI Vision original-detail OCR reads every Arabic dot, hamza, and digit accurately
+// Client-side image optimizer: keeps crisp high-resolution JPEG (up to 2200px, quality 0.96) without destructive contrast clipping so AI Vision OCR reads every Arabic dot, hamza, and digit accurately
 async function optimizeImageForOcr(fileOrBase64: File | string, maxDimension = 2200, quality = 0.96): Promise<string> {
   return new Promise((resolve) => {
     const processImg = (img: HTMLImageElement) => {
@@ -88,6 +89,14 @@ export default function DocumentScannerModal({
 }: DocumentScannerModalProps) {
   const [idStep, setIdStep] = useState<IdStep>("front");
 
+  const [ocrProvider, setOcrProvider] = useState<OcrProvider>(() => {
+    try {
+      const saved = localStorage.getItem("mazaya_id_ocr_provider");
+      if (saved === "openai" || saved === "gemini") return saved;
+    } catch {}
+    return "gemini";
+  });
+  const [lastUsedProvider, setLastUsedProvider] = useState<OcrProvider | null>(null);
   const [lastUsedModel, setLastUsedModel] = useState<string | null>(null);
   const [nidVerificationState, setNidVerificationState] = useState<"matched" | "from_back" | "mismatch" | null>(null);
   const [mismatchBackNid, setMismatchBackNid] = useState<string>("");
@@ -96,6 +105,19 @@ export default function DocumentScannerModal({
   const [showRawTextPanel, setShowRawTextPanel] = useState<boolean>(false);
   const [isReparsingText, setIsReparsingText] = useState<boolean>(false);
   const [copiedRawText, setCopiedRawText] = useState<boolean>(false);
+
+  const ocrProviderLabel = (p: OcrProvider) => (p === "gemini" ? "Gemini" : "OpenAI");
+
+  const handleSelectOcrProvider = (nextProvider: OcrProvider) => {
+    if (nextProvider === ocrProvider || isScanning) return;
+    setOcrProvider(nextProvider);
+    try {
+      localStorage.setItem("mazaya_id_ocr_provider", nextProvider);
+    } catch {}
+    // Invalidate any speculative front scan started with the previous provider
+    frontScanIdRef.current++;
+    frontScanPromiseRef.current = null;
+  };
 
   // Media / Camera State
   const [useCamera, setUseCamera] = useState<boolean>(false);
@@ -125,6 +147,7 @@ export default function DocumentScannerModal({
   // Extracted Data Form
   const [arabicName, setArabicName] = useState<string>("");
   const [englishName, setEnglishName] = useState<string>("");
+  const [showEnKeyboard, setShowEnKeyboard] = useState<boolean>(false);
   const [nationalId, setNationalId] = useState<string>("");
   const [birthDate, setBirthDate] = useState<string>("");
   const [profession, setProfession] = useState<string>("");
@@ -240,12 +263,13 @@ export default function DocumentScannerModal({
   };
 
   // Start silent background OCR on the front photo immediately while user flips the card (zero UI blocking)
-  const startBackgroundFrontScan = (frontBase64: string) => {
+  const startBackgroundFrontScan = (frontBase64: string, providerOverride?: OcrProvider) => {
+    const activeProv = providerOverride || ocrProvider;
     const scanId = ++frontScanIdRef.current;
     frontScanPromiseRef.current = scanDocumentWithAI({
       frontImage: frontBase64,
       documentType: "national_id_front",
-      preferredProvider: "openai",
+      preferredProvider: activeProv,
     })
       .then((res) => (frontScanIdRef.current === scanId ? res : null))
       .catch((err) => {
@@ -254,12 +278,15 @@ export default function DocumentScannerModal({
       });
   };
 
-  // Batch OCR: Merge already-running Front scan with fast Back-only scan in parallel via OpenAI
+  // Batch OCR: Merge already-running Front scan with fast Back-only scan in parallel via selected provider (Gemini / OpenAI)
   const runBatchOcr = async (
     frontBase64: string,
     backBase64: string | null,
-    forceFreshRetry: boolean = false
+    forceFreshRetry: boolean = false,
+    providerOverride?: OcrProvider
   ) => {
+    const activeProv = providerOverride || ocrProvider;
+    const activeLabel = ocrProviderLabel(activeProv);
     stopCamera();
     setIsScanning(true);
     setErrorNotice(null);
@@ -267,12 +294,13 @@ export default function DocumentScannerModal({
     setMismatchBackNid("");
     setScanMessage(
       backBase64
-        ? "المرحلة 1: استخراج النص الكامل من وجه وظهر البطاقة ثم تعبئة الخانات عبر OpenAI..."
-        : "المرحلة 1: استخراج النص الكامل من وجه البطاقة ثم تعبئة الخانات عبر OpenAI..."
+        ? `جاري استخراج النص الكامل من وجه وظهر البطاقة وتعبئة الخانات عبر ${activeLabel}...`
+        : `جاري استخراج النص الكامل من وجه البطاقة وتعبئة الخانات عبر ${activeLabel}...`
     );
 
     try {
-      const existingFrontPromise = forceFreshRetry ? null : frontScanPromiseRef.current;
+      const existingFrontPromise =
+        forceFreshRetry || providerOverride ? null : frontScanPromiseRef.current;
       const frontPromise = existingFrontPromise
         ? existingFrontPromise.then((res) =>
             res
@@ -280,24 +308,25 @@ export default function DocumentScannerModal({
               : scanDocumentWithAI({
                   frontImage: frontBase64,
                   documentType: "national_id_front",
-                  preferredProvider: "openai",
+                  preferredProvider: activeProv,
                 })
           )
         : scanDocumentWithAI({
             frontImage: frontBase64,
             documentType: "national_id_front",
-            preferredProvider: "openai",
+            preferredProvider: activeProv,
           });
 
       const backPromise = backBase64
         ? scanDocumentWithAI({
             backImage: backBase64,
             documentType: "national_id_back",
-            preferredProvider: "openai",
+            preferredProvider: activeProv,
           })
         : Promise.resolve(null);
 
       const [frontRes, backRes] = await Promise.all([frontPromise, backPromise]);
+      setLastUsedProvider(frontRes?.provider || backRes?.provider || activeProv);
       setLastUsedModel(frontRes?.model || backRes?.model || null);
       setRawFrontText(frontRes?.rawText?.front || "");
       setRawBackText(backRes?.rawText?.back || "");
@@ -450,7 +479,7 @@ export default function DocumentScannerModal({
     };
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, [isOpen, idStep, isScanning, frontImage]);
+  }, [isOpen, idStep, isScanning, frontImage, ocrProvider]);
 
   // Read front side only if employee chooses to skip back
   const handleReadFrontOnly = async () => {
@@ -484,6 +513,7 @@ export default function DocumentScannerModal({
     setPhone("");
     setApplicantCapacity("");
     setErrorNotice(null);
+    setLastUsedProvider(null);
     setLastUsedModel(null);
     setNidVerificationState(null);
     setMismatchBackNid("");
@@ -495,7 +525,7 @@ export default function DocumentScannerModal({
     setIsScanning(false);
   };
 
-  // Re-parse structured ID fields directly from the extracted/edited text via OpenAI
+  // Re-parse structured ID fields directly from the extracted/edited text via active provider
   const handleReparseFromRawText = async () => {
     if ((!rawFrontText.trim() && !rawBackText.trim()) || isReparsingText) return;
     setIsReparsingText(true);
@@ -504,6 +534,7 @@ export default function DocumentScannerModal({
       const res = await parseExtractedIdTextWithAI({
         frontText: rawFrontText.trim() || undefined,
         backText: rawBackText.trim() || undefined,
+        preferredProvider: ocrProvider,
       });
       const ext = res.extracted || {};
       if (ext.arabicName) {
@@ -522,11 +553,14 @@ export default function DocumentScannerModal({
       if (ext.profession) {
         setProfession(ext.profession);
       }
+      if (res.provider) {
+        setLastUsedProvider(res.provider);
+      }
       if (res.model) {
         setLastUsedModel(res.model);
       }
     } catch (err: any) {
-      setErrorNotice(err?.message || "تعذر إعادة تحليل النص المستخرج عبر OpenAI.");
+      setErrorNotice(err?.message || `تعذر إعادة تحليل النص المستخرج عبر ${ocrProviderLabel(ocrProvider)}.`);
     } finally {
       setIsReparsingText(false);
     }
@@ -610,9 +644,37 @@ export default function DocumentScannerModal({
           </div>
 
           <div className="flex items-center gap-2.5">
-            <span className="px-3 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-xs font-extrabold">
-              OpenAI Vision
-            </span>
+            <div
+              className="inline-flex items-center rounded-xl bg-slate-900/70 border border-white/15 p-0.5 text-xs font-extrabold"
+              role="group"
+              aria-label="اختيار محرك قراءة البطاقة"
+            >
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => handleSelectOcrProvider("gemini")}
+                className={`px-3 py-1 rounded-lg flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50 ${
+                  ocrProvider === "gemini"
+                    ? "bg-indigo-500 text-white shadow-xs"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Gemini</span>
+              </button>
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => handleSelectOcrProvider("openai")}
+                className={`px-3 py-1 rounded-lg transition-all cursor-pointer disabled:opacity-50 ${
+                  ocrProvider === "openai"
+                    ? "bg-emerald-500 text-white shadow-xs"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <span>OpenAI</span>
+              </button>
+            </div>
 
             <button
               type="button"
@@ -715,11 +777,11 @@ export default function DocumentScannerModal({
                 <button
                   type="button"
                   onClick={() => {
-                    void runBatchOcr(frontImage, backImage, true);
+                    void runBatchOcr(frontImage, backImage, true, ocrProvider);
                   }}
                   className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-extrabold whitespace-nowrap cursor-pointer shadow-xs transition-colors self-end sm:self-center"
                 >
-                  إعادة القراءة عبر OpenAI الآن
+                  إعادة القراءة عبر {ocrProviderLabel(ocrProvider)} الآن
                 </button>
               )}
             </div>
@@ -954,7 +1016,8 @@ export default function DocumentScannerModal({
                 <div className="flex flex-wrap items-center gap-2 font-bold">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                   <span>
-                    تم استخراج بيانات البطاقة بنجاح عبر OpenAI{lastUsedModel ? ` (${lastUsedModel})` : ""}!
+                    تم استخراج بيانات البطاقة بنجاح عبر {ocrProviderLabel(lastUsedProvider || ocrProvider)}
+                    {lastUsedModel ? ` (${lastUsedModel})` : ""}!
                   </span>
                   {nidVerificationState === "matched" && (
                     <span className="inline-flex items-center gap-1 bg-emerald-600 text-white px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold">
@@ -969,17 +1032,37 @@ export default function DocumentScannerModal({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {frontImage && (
-                    <button
-                      type="button"
-                      disabled={isScanning}
-                      onClick={() => {
-                        void runBatchOcr(frontImage, backImage, true);
-                      }}
-                      className="px-2.5 py-1 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 rounded-lg flex items-center gap-1 font-bold text-[11px] cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? "animate-spin" : ""}`} />
-                      <span>إعادة القراءة عبر OpenAI</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={isScanning}
+                        onClick={() => {
+                          void runBatchOcr(frontImage, backImage, true, ocrProvider);
+                        }}
+                        className="px-2.5 py-1 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 rounded-lg flex items-center gap-1 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? "animate-spin" : ""}`} />
+                        <span>إعادة القراءة عبر {ocrProviderLabel(ocrProvider)}</span>
+                      </button>
+                      {(() => {
+                        const altProvider: OcrProvider =
+                          (lastUsedProvider || ocrProvider) === "gemini" ? "openai" : "gemini";
+                        return (
+                          <button
+                            type="button"
+                            disabled={isScanning}
+                            onClick={() => {
+                              handleSelectOcrProvider(altProvider);
+                              void runBatchOcr(frontImage, backImage, true, altProvider);
+                            }}
+                            className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg flex items-center gap-1 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>تجربة عبر {ocrProviderLabel(altProvider)}</span>
+                          </button>
+                        );
+                      })()}
+                    </>
                   )}
                   <button
                     type="button"
@@ -1066,16 +1149,37 @@ export default function DocumentScannerModal({
 
                 {/* English Name */}
                 <div className="space-y-1.5">
-                  <label className="text-xs sm:text-sm font-extrabold text-black block">
-                    الاسم بالإنجليزي (مترجم تلقائياً)
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs sm:text-sm font-extrabold text-black block">
+                      الاسم بالإنجليزي (مترجم تلقائياً)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowEnKeyboard((v) => !v)}
+                      className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10.5px] font-black flex items-center gap-1 cursor-pointer"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      <span>{showEnKeyboard ? "إخفاء الحروف" : "لوحة الحروف A-Z"}</span>
+                    </button>
+                  </div>
                   <input
                     type="text"
+                    dir="ltr"
                     value={englishName}
                     onChange={(e) => setEnglishName(e.target.value.toUpperCase())}
                     placeholder="FULL ENGLISH NAME..."
                     className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm sm:text-base font-mono font-bold text-black placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
+                  {showEnKeyboard && (
+                    <OnScreenEnglishKeyboard
+                      compact
+                      targetLabel="الاسم بالإنجليزي"
+                      onInsertChar={(ch) => setEnglishName((prev) => (prev + ch).toUpperCase())}
+                      onBackspace={() => setEnglishName((prev) => prev.slice(0, -1))}
+                      onClear={() => setEnglishName("")}
+                      onClose={() => setShowEnKeyboard(false)}
+                    />
+                  )}
                 </div>
 
                 {/* National ID */}
@@ -1221,7 +1325,9 @@ export default function DocumentScannerModal({
                   >
                     <span className="flex items-center gap-2">
                       <FileText className="w-4 h-4 text-indigo-600" />
-                      <span>النص الكامل المستخرج من البطاقة عبر OpenAI (اضغط للعرض أو التعديل)</span>
+                      <span>
+                        النص الكامل المستخرج من البطاقة عبر {ocrProviderLabel(lastUsedProvider || ocrProvider)} (اضغط للعرض أو التعديل)
+                      </span>
                     </span>
                     {showRawTextPanel ? (
                       <ChevronUp className="w-4 h-4 text-slate-500" />
@@ -1281,7 +1387,7 @@ export default function DocumentScannerModal({
                           <span>
                             {isReparsingText
                               ? "جاري تحديث الخانات..."
-                              : "إعادة استخراج الخانات من النص عبر OpenAI"}
+                              : `إعادة استخراج الخانات من النص عبر ${ocrProviderLabel(ocrProvider)}`}
                           </span>
                         </button>
                       </div>

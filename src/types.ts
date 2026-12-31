@@ -35,6 +35,10 @@ export type PassportEducationProof =
   | "five_trips"
   | "valid_residency"
   | "employee_or_retired"
+  | "son_gov_employee"
+  | "husband_gov_employee"
+  | "husband_retired"
+  | "husband_qualified"
   | "no_qualification"
   | "not_required_minor";
 

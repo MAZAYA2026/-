@@ -40,7 +40,7 @@ import {
 } from "lucide-react";
 
 const CAMERA_REMINDER_STORAGE_KEY = "mazaya_camera_photo_reminder_v1";
-const CAMERA_REMINDER_DELAY_MS = 5 * 60 * 1000; // 5 minutes
+const CAMERA_REMINDER_DELAY_MS = 2 * 60 * 1000; // 2 minutes
 
 interface CameraPhotoReminderState {
   invoiceId: number;
@@ -108,11 +108,11 @@ export default function App() {
     }
   };
 
+  // Trigger camera photo reminder after 2 minutes from passport invoice completion
   useEffect(() => {
     if (!cameraReminder || cameraReminder.triggered) return;
     const remainingMs = Math.max(0, cameraReminder.dueAt - Date.now());
     const timer = window.setTimeout(() => {
-      playCameraReminderSound(true);
       setCameraReminder((prev) => {
         if (!prev || prev.invoiceId !== cameraReminder.invoiceId) return prev;
         const next: CameraPhotoReminderState = { ...prev, triggered: true };
@@ -127,6 +127,16 @@ export default function App() {
 
     return () => window.clearTimeout(timer);
   }, [cameraReminder?.invoiceId, cameraReminder?.dueAt, cameraReminder?.triggered]);
+
+  // Continuous audible ring while the camera reminder modal is active until the employee clicks "تم" or "مؤجل"
+  useEffect(() => {
+    if (!cameraReminder?.triggered) return;
+    playCameraReminderSound(true);
+    const ringInterval = window.setInterval(() => {
+      playCameraReminderSound(true);
+    }, 2200);
+    return () => window.clearInterval(ringInterval);
+  }, [cameraReminder?.triggered, cameraReminder?.invoiceId]);
 
   const openFirstContactModal = (preset?: FirstContactPreset) => {
     setFirstContactPreset(preset || null);
@@ -772,7 +782,7 @@ export default function App() {
         }
       />
 
-      {/* 5-Minute Post-Passport-Invoice Camera Photo Reminder (Visual + Audible) */}
+      {/* 2-Minute Post-Passport-Invoice Camera Photo Reminder (Visual + Continuous Ring until Done or Postponed) */}
       {cameraReminder?.triggered && (
         <div
           dir="rtl"
@@ -784,8 +794,9 @@ export default function App() {
                 <Camera className="w-8 h-8 text-white" />
               </div>
               <div>
-                <div className="text-xs font-extrabold text-amber-100 uppercase tracking-wide">
-                  تنبيه تصوير عميل الجوازات (بعد 5 دقائق)
+                <div className="text-xs font-extrabold text-amber-100 uppercase tracking-wide flex items-center gap-1.5">
+                  <Volume2 className="w-3.5 h-3.5 animate-pulse" />
+                  <span>تنبيه تصوير عميل الجوازات (بعد دقيقتين) — رنين مستمر</span>
                 </div>
                 <h3 className="text-lg sm:text-xl font-black text-white mt-0.5">
                   هل تم تصوير آخر عميل بالكاميرا؟
@@ -795,7 +806,7 @@ export default function App() {
 
             <div className="p-6 space-y-4">
               <p className="text-sm font-bold text-slate-700 leading-relaxed">
-                مرّت 5 دقائق على إتمام فاتورة الجوازات الأخيرة. يرجى التأكد فوراً من تصوير العميل بالكاميرا قبل انصرافه:
+                مرّت دقيقتان على تنفيذ فاتورة الجوازات الأخيرة. يرجى التأكد فوراً من تصوير العميل بالكاميرا قبل انصرافه (يستمر الرنين حتى الضغط على «تم» أو «مؤجل»):
               </p>
 
               <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 space-y-1.5">
@@ -817,7 +828,7 @@ export default function App() {
                   className="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-black flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
                 >
                   <CheckCircle2 className="w-5 h-5 shrink-0" />
-                  <span>نعم، تم التصوير بالكاميرا</span>
+                  <span>تم (تم التصوير بالكاميرا)</span>
                 </button>
                 <button
                   type="button"
@@ -825,25 +836,14 @@ export default function App() {
                     const now = Date.now();
                     persistCameraReminder({
                       ...cameraReminder,
-                      dueAt: now + 2 * 60 * 1000,
+                      dueAt: now + CAMERA_REMINDER_DELAY_MS,
                       triggered: false,
                     });
                   }}
                   className="py-3 px-4 bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <Clock className="w-4 h-4 shrink-0" />
-                  <span>تذكيري بعد دقيقتين</span>
-                </button>
-              </div>
-
-              <div className="flex justify-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => playCameraReminderSound(true)}
-                  className="text-xs font-bold text-slate-500 hover:text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  <span>إعادة تشغيل صوت التنبيه</span>
+                  <span>مؤجل (تذكير بعد دقيقتين)</span>
                 </button>
               </div>
             </div>

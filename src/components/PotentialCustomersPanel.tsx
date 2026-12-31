@@ -12,9 +12,11 @@ import {
   CheckSquare,
   Square,
   Zap,
-  MessageCircle
+  MessageCircle,
+  Keyboard
 } from "lucide-react";
 import { PotentialCustomer, DictionaryItem, AppSettings } from "../types";
+import OnScreenEnglishKeyboard from "./OnScreenEnglishKeyboard";
 import { 
   savePotentialCustomers, 
   updatePotentialCustomerOnServer, 
@@ -51,6 +53,7 @@ export default function PotentialCustomersPanel({
   // Modals state
   const [isFastModalOpen, setIsFastModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<PotentialCustomer | null>(null);
+  const [showEnKeyboard, setShowEnKeyboard] = useState(false);
 
   // Syncing state
   const [isSyncing, setIsSyncing] = useState(false);
@@ -763,14 +766,45 @@ export default function PotentialCustomersPanel({
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 block">الاسم بالإنجليزي</label>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-bold text-slate-700 block">الاسم بالإنجليزي</label>
+                    <button
+                      type="button"
+                      onClick={() => setShowEnKeyboard((v) => !v)}
+                      className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10.5px] font-black flex items-center gap-1 cursor-pointer"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      <span>{showEnKeyboard ? "إخفاء الحروف" : "لوحة الحروف A-Z"}</span>
+                    </button>
+                  </div>
                   <input
                     type="text"
+                    dir="ltr"
                     value={editingCustomer.englishName || ""}
                     onChange={(e) => setEditingCustomer({ ...editingCustomer, englishName: e.target.value.toUpperCase() })}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold"
                   />
+                  {showEnKeyboard && (
+                    <OnScreenEnglishKeyboard
+                      compact
+                      targetLabel="الاسم بالإنجليزي"
+                      onInsertChar={(ch) =>
+                        setEditingCustomer({
+                          ...editingCustomer,
+                          englishName: ((editingCustomer.englishName || "") + ch).toUpperCase(),
+                        })
+                      }
+                      onBackspace={() =>
+                        setEditingCustomer({
+                          ...editingCustomer,
+                          englishName: (editingCustomer.englishName || "").slice(0, -1),
+                        })
+                      }
+                      onClear={() => setEditingCustomer({ ...editingCustomer, englishName: "" })}
+                      onClose={() => setShowEnKeyboard(false)}
+                    />
+                  )}
                 </div>
 
                 <div className="space-y-1">

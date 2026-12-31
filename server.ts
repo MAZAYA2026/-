@@ -3639,12 +3639,32 @@ app.post("/api/db/settings", async (req, res) => {
 let lastWorkingOpenAiOcrModel: string | null = null;
 const openAiModelBlockedUntil = new Map<string, number>();
 
-// 1. AI Document Scanner (Egyptian National ID — OpenAI Vision OCR Only)
+let geminiOcrClientCache: { key: string; client: GoogleGenAI } | null = null;
+function getGeminiOcrClient(): GoogleGenAI | null {
+  const key = (process.env.GEMINI_API_KEY || "").trim();
+  if (!key || key === "MY_GEMINI_API_KEY") return null;
+  if (geminiOcrClientCache && geminiOcrClientCache.key === key) {
+    return geminiOcrClientCache.client;
+  }
+  const client = new GoogleGenAI({
+    apiKey: key,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+  geminiOcrClientCache = { key, client };
+  return client;
+}
+
+// 1. AI Document Scanner (Egyptian National ID — Gemini Interactions API & OpenAI Vision OCR)
 // Supports single-side ("national_id_front", "national_id_back") and dual-side ("national_id_both" in parallel).
-// Uses OpenAI Vision API exclusively (server-side OPENAI_API_KEY).
 app.post("/api/ocr/scan-document", async (req, res) => {
   const startedAt = Date.now();
-  const { image, frontImage, backImage, documentType } = req.body || {};
+  const { image, frontImage, backImage, documentType, preferredProvider } = req.body || {};
+  const activeProvider: "gemini" | "openai" =
+    preferredProvider === "gemini" ? "gemini" : "openai";
   const isBackOnly = documentType === "national_id_back" && !frontImage && !image && typeof backImage === "string" && backImage.trim().length > 0;
   const primaryImage = isBackOnly ? undefined : (frontImage || image);
 
@@ -3702,10 +3722,18 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
   const envPreferredOpenAiModel = (process.env.OPENAI_OCR_MODEL || "").trim();
   const preferredOpenAiModel = envPreferredOpenAiModel || "gpt-5.4";
+  const geminiOcrClient = activeProvider === "gemini" ? getGeminiOcrClient() : null;
+  const geminiOcrModel = (process.env.GEMINI_OCR_MODEL || "").trim() || "gemini-helium";
 
-  if (!openAiKey) {
+  if (activeProvider === "gemini" && !geminiOcrClient) {
     return res.status(503).json({
-      error: "ميزة قراءة البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم (Settings > Secrets)."
+      error: "ميزة قراءة البطاقة عبر Gemini تتطلب ضبط مفتاح GEMINI_API_KEY في إعدادات الخادم (Settings > Secrets)."
+    });
+  }
+
+  if (activeProvider === "openai" && !openAiKey) {
+    return res.status(503).json({
+      error: "ميزة قراءة البطاقة عبر OpenAI تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم (Settings > Secrets)."
     });
   }
 
@@ -4348,7 +4376,138 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     };
   };
 
-  // STAGE 1: Pure Verbatim Image-to-Text Extraction via OpenAI Vision (zero JSON overhead, zero truncation)
+  // Unified Gemini engine via Interactions API (gemini-helium) supporting multimodal image OCR & strict JSON schema
+  const callGeminiEngine = async (params: {
+    systemInstruction: string;
+    prompt: string;
+    img?: { mimeType: string; data: string };
+    strictSchema?: { name: string; schema: Record<string, any> };
+    reasoningEffort?: "low" | "medium" | "high";
+    timeoutMs?: number;
+  }): Promise<{ text: string; modelUsed: string; errorMessage?: string }> => {
+    if (!geminiOcrClient) {
+      return {
+        text: "",
+        modelUsed: "",
+        errorMessage: "مفتاح GEMINI_API_KEY غير مضبوط في إعدادات الخادم (Settings > Secrets).",
+      };
+    }
+
+    const thinkingLevel = params.reasoningEffort || "low";
+    const interactionInput: any = params.img
+      ? [
+          {
+            type: "image",
+            mime_type: params.img.mimeType,
+            data: params.img.data,
+          },
+          {
+            type: "text",
+            text: params.prompt,
+          },
+        ]
+      : params.prompt;
+
+    const requestPayload: Record<string, any> = {
+      model: geminiOcrModel,
+      system_instruction: params.systemInstruction,
+      input: interactionInput,
+      generation_config: {
+        thinking_level: thinkingLevel,
+      },
+      store: false,
+    };
+
+    if (params.strictSchema) {
+      requestPayload.response_format = {
+        type: "text",
+        mime_type: "application/json",
+        schema: params.strictSchema.schema,
+      };
+    }
+
+    let lastErrMessage = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const interaction: any = await geminiOcrClient.interactions.create(requestPayload as any);
+        let outputText =
+          typeof interaction?.output_text === "string" ? interaction.output_text.trim() : "";
+
+        if (!outputText && Array.isArray(interaction?.outputs)) {
+          outputText = interaction.outputs
+            .filter((o: any) => o?.type === "text" && typeof o?.text === "string")
+            .map((o: any) => o.text)
+            .join("")
+            .trim();
+        }
+
+        if (outputText) {
+          return { text: outputText, modelUsed: geminiOcrModel };
+        }
+        lastErrMessage = "أعاد Gemini استجابة فارغة أثناء قراءة البطاقة، يرجى إعادة المحاولة.";
+      } catch (err: any) {
+        const rawErr = String(err?.message || err || "");
+        const status = Number(err?.status || err?.code || 0);
+        const isTransient =
+          status === 503 ||
+          status === 504 ||
+          /503|UNAVAILABLE|DEADLINE_EXCEEDED|ECONNRESET|ETIMEDOUT|high demand/i.test(rawErr);
+
+        if (isTransient && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 700));
+          continue;
+        }
+
+        if (
+          status === 401 ||
+          status === 403 ||
+          /API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED/i.test(rawErr)
+        ) {
+          return {
+            text: "",
+            modelUsed: "",
+            errorMessage:
+              "مفتاح GEMINI_API_KEY غير صالح أو لا يملك صلاحية الوصول لـ Gemini. يرجى مراجعة إعدادات الأسرار (Settings > Secrets).",
+          };
+        }
+        if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(rawErr)) {
+          return {
+            text: "",
+            modelUsed: "",
+            errorMessage:
+              "تم تجاوز حد استخدام Gemini API مؤقتاً، يرجى الانتظار قليلاً أو التبديل إلى OpenAI.",
+          };
+        }
+
+        console.error("[Gemini OCR Error]", rawErr);
+        lastErrMessage = "تعذر قراءة البطاقة عبر Gemini حالياً، يرجى إعادة المحاولة.";
+        break;
+      }
+    }
+
+    return {
+      text: "",
+      modelUsed: "",
+      errorMessage: lastErrMessage || "تعذر قراءة البطاقة عبر Gemini حالياً، يرجى إعادة المحاولة.",
+    };
+  };
+
+  const callAiEngine = async (params: {
+    systemInstruction: string;
+    prompt: string;
+    img?: { mimeType: string; data: string };
+    strictSchema?: { name: string; schema: Record<string, any> };
+    reasoningEffort?: "low" | "medium" | "high";
+    forceModel?: string;
+    timeoutMs?: number;
+  }): Promise<{ text: string; modelUsed: string; errorMessage?: string }> => {
+    if (activeProvider === "gemini") {
+      return callGeminiEngine(params);
+    }
+    return callOpenAiEngine(params);
+  };
+
+  // STAGE 1: Pure Verbatim Image-to-Text Extraction (zero JSON overhead, zero truncation)
   const extractRawTextFromIdImage = async (
     img: { mimeType: string; data: string },
     side: "front" | "back"
@@ -4375,7 +4534,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
         ? "استخرج كل النصوص والأرقام المطبوعة على وجه بطاقة الرقم القومي المصرية سطراً بسطر من أعلى لأسفل حرفياً بدون حذف أي كلمة من الاسم أو العنوان أو أي رقم من الأرقام الـ 14 للرقم القومي. اكتب النص المستخرج فقط بدون أي مقدمات أو تعليقات."
         : "استخرج كل النصوص والأرقام المطبوعة على ظهر بطاقة الرقم القومي المصرية سطراً بسطر من أعلى لأسفل حرفياً بدون حذف أو اختصار أي كلمة من أسطر المهنة أو المؤهل أو الرقم القومي العلوي (14 رقماً) أو سطر النوع والديانة والحالة الاجتماعية. اكتب النص المستخرج فقط بدون أي مقدمات أو تعليقات.";
 
-    const res = await callOpenAiEngine({
+    const res = await callAiEngine({
       systemInstruction,
       prompt,
       img,
@@ -4424,7 +4583,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
         ? `فيما يلي النص الكامل المستخرج حرفياً من وجه بطاقة الرقم القومي المصرية:\n"""\n${rawTranscript}\n"""\n\nقسّم النص أعلاه بدقة تامة إلى الحقول المطلوبة بدون حذف أي مقطع من الاسم الرباعي/الخماسي وبدون نقص أي رقم من الرقم القومي الـ 14 رقماً.`
         : `فيما يلي النص الكامل المستخرج حرفياً من ظهر بطاقة الرقم القومي المصرية:\n"""\n${rawTranscript}\n"""\n\nقسّم النص أعلاه بدقة تامة إلى الحقول المطلوبة مع استخراج كامل أسطر المهنة/المؤهل بدون بتر واستخراج الرقم القومي العلوي (14 رقماً).`;
 
-    const res = await callOpenAiEngine({
+    const res = await callAiEngine({
       systemInstruction,
       prompt,
       strictSchema,
@@ -4471,7 +4630,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
 
     const prompt = `النص الأولي المستخرج من الصورة كان:\n"""\n${rawTranscript}\n"""\n\nملاحظات التدقيق الإلزامي (افحص الصورة الأصلية بدقة عالية وأصلح النقص بالكامل):\n${verificationHint}`;
 
-    const res = await callOpenAiEngine({
+    const res = await callAiEngine({
       systemInstruction,
       prompt,
       img,
@@ -4495,23 +4654,25 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   ): Promise<{
     data: Record<string, any>;
     rawText: string;
-    provider: "openai";
+    provider: "gemini" | "openai";
     modelUsed?: string;
     errorMessage?: string;
   }> => {
-    // Stage 1: Pure verbatim text extraction from image via OpenAI Vision
+    // Stage 1: Pure verbatim text extraction from image
     const stage1 = await extractRawTextFromIdImage(img, side);
     if (stage1.errorMessage || !stage1.rawText) {
       return {
         data: {},
         rawText: "",
-        provider: "openai",
+        provider: activeProvider,
         modelUsed: stage1.modelUsed,
-        errorMessage: stage1.errorMessage || "تعذر استخراج النص من صورة البطاقة عبر OpenAI.",
+        errorMessage:
+          stage1.errorMessage ||
+          `تعذر استخراج النص من صورة البطاقة عبر ${activeProvider === "gemini" ? "Gemini" : "OpenAI"}.`,
       };
     }
 
-    // Stage 2: Dedicated OpenAI structured parsing from the extracted text
+    // Stage 2: Dedicated structured parsing from the extracted text
     const stage2 = await parseTranscriptWithOpenAi(stage1.rawText, side, stage1.modelUsed || undefined);
     const baseData: Record<string, any> = stage2.data || {};
     const activeModel = stage2.modelUsed || stage1.modelUsed;
@@ -4587,7 +4748,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
               nationalId: bestNid,
             },
             rawText: finalRawText,
-            provider: "openai",
+            provider: activeProvider,
             modelUsed: stage3.modelUsed || activeModel,
           };
         }
@@ -4601,7 +4762,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
           nationalId: nid1,
         },
         rawText: finalRawText,
-        provider: "openai",
+        provider: activeProvider,
         modelUsed: activeModel,
       };
     } else {
@@ -4669,7 +4830,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
               nationalIdFromBack: bestNidBack,
             },
             rawText: finalRawText,
-            provider: "openai",
+            provider: activeProvider,
             modelUsed: stage3.modelUsed || activeModel,
           };
         }
@@ -4683,20 +4844,20 @@ app.post("/api/ocr/scan-document", async (req, res) => {
           nationalIdFromBack: nidBack1,
         },
         rawText: finalRawText,
-        provider: "openai",
+        provider: activeProvider,
         modelUsed: activeModel,
       };
     }
   };
 
   try {
-    // Run front and back concurrently: Stage 1 (Verbatim Image-to-Text via OpenAI) -> Stage 2 (Structured Parsing via OpenAI) -> Stage 3 (Targeted Visual Verification if needed)
+    // Run front and back concurrently: Stage 1 (Verbatim Image-to-Text) -> Stage 2 (Structured Parsing) -> Stage 3 (Targeted Visual Verification if needed)
     const tasks: Promise<{
       side: "front" | "back";
       res: {
         data: Record<string, any>;
         rawText: string;
-        provider: "openai";
+        provider: "gemini" | "openai";
         modelUsed?: string;
         errorMessage?: string;
       };
@@ -4715,7 +4876,7 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     const results = await Promise.all(tasks);
     const extracted: any = {};
     const rawTextResult: { front?: string; back?: string } = {};
-    const provider: "openai" = "openai";
+    const provider: "gemini" | "openai" = activeProvider;
     let modelUsed = "";
     let anySuccess = false;
     let firstError = "";
@@ -4784,7 +4945,12 @@ app.post("/api/ocr/scan-document", async (req, res) => {
     }
 
     const elapsedMs = Date.now() - startedAt;
-    const finalModelLabel = modelUsed || lastWorkingOpenAiOcrModel || preferredOpenAiModel;
+    const finalModelLabel =
+      modelUsed ||
+      (provider === "gemini"
+        ? geminiOcrModel
+        : lastWorkingOpenAiOcrModel || preferredOpenAiModel);
+    const providerDisplay = provider === "gemini" ? "Gemini" : "OpenAI";
     console.log(
       `[OCR 2-Stage Text->Parse] Done in ${elapsedMs}ms via ${provider} (${finalModelLabel}) type=${documentType || (isBackOnly ? "national_id_back" : hasBack ? "national_id_both" : "national_id_front")} nameWords=${(extracted.arabicName || "").split(/\s+/).filter(Boolean).length} nidLen=${(extracted.nationalId || "").length} profLen=${(extracted.profession || "").length}`
     );
@@ -4793,11 +4959,14 @@ app.post("/api/ocr/scan-document", async (req, res) => {
       status: "success",
       provider,
       model: finalModelLabel,
-      pipeline: "openai_text_extract_then_parse",
+      pipeline:
+        provider === "gemini"
+          ? "gemini_text_extract_then_parse"
+          : "openai_text_extract_then_parse",
       rawText: rawTextResult,
       extracted,
       documentType: documentType || (isBackOnly ? "national_id_back" : hasBack ? "national_id_both" : "national_id_front"),
-      message: "تم استخراج النص وبيانات البطاقة بنجاح عبر OpenAI"
+      message: `تم استخراج النص وبيانات البطاقة بنجاح عبر ${providerDisplay}`
     });
   } catch (err: any) {
     console.error("AI OCR Document Scanner Error:", err?.message || err);
@@ -4805,21 +4974,16 @@ app.post("/api/ocr/scan-document", async (req, res) => {
   }
 });
 
-// 1A-1B. Re-parse Edited/Extracted Egyptian National ID Text via OpenAI
+// 1A-1B. Re-parse Edited/Extracted Egyptian National ID Text via Gemini or OpenAI
 app.post("/api/ocr/parse-text", async (req, res) => {
-  const { frontText, backText } = req.body || {};
+  const { frontText, backText, preferredProvider } = req.body || {};
+  const activeProvider: "gemini" | "openai" =
+    preferredProvider === "gemini" ? "gemini" : "openai";
   const cleanFrontText = typeof frontText === "string" ? frontText.trim().slice(0, 6000) : "";
   const cleanBackText = typeof backText === "string" ? backText.trim().slice(0, 6000) : "";
 
   if (!cleanFrontText && !cleanBackText) {
     return res.status(400).json({ error: "يرجى إدخال نص البطاقة لتحليله." });
-  }
-
-  const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
-  if (!openAiKey) {
-    return res.status(503).json({
-      error: "ميزة تحليل نص البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم."
-    });
   }
 
   const toLatinDigits = (value: unknown): string =>
@@ -4835,11 +4999,6 @@ app.post("/api/ocr/parse-text", async (req, res) => {
     const sub = digits.match(/[23]\d{13}/);
     return sub ? sub[0] : "";
   };
-
-  const preferredModel = (process.env.OPENAI_OCR_MODEL || "").trim() || lastWorkingOpenAiOcrModel || "gpt-5.4";
-  const candidateModels = Array.from(
-    new Set([preferredModel, "gpt-5.4", "gpt-5.2", "gpt-5", "gpt-4.1", "gpt-4o", "gpt-4o-mini"])
-  );
 
   const schema = {
     type: "object",
@@ -4861,6 +5020,86 @@ app.post("/api/ocr/parse-text", async (req, res) => {
   ]
     .filter(Boolean)
     .join("\n");
+
+  const systemMsg =
+    "You extract structured Egyptian National ID fields (fullArabicName, 14-digit nationalId, nationalIdFromBack, fullProfession) verbatim from Arabic OCR text without dropping any words or digits.";
+
+  if (activeProvider === "gemini") {
+    const geminiClient = getGeminiOcrClient();
+    if (!geminiClient) {
+      return res.status(503).json({
+        error: "ميزة تحليل نص البطاقة عبر Gemini تتطلب ضبط مفتاح GEMINI_API_KEY في إعدادات الخادم (Settings > Secrets).",
+      });
+    }
+    const geminiOcrModel = (process.env.GEMINI_OCR_MODEL || "").trim() || "gemini-helium";
+    try {
+      const interaction: any = await geminiClient.interactions.create({
+        model: geminiOcrModel,
+        system_instruction: systemMsg,
+        input: prompt,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema,
+        },
+        generation_config: {
+          thinking_level: "low",
+        },
+        store: false,
+      } as any);
+
+      const content = String(interaction?.output_text || "").trim();
+      const parsed = JSON.parse(content || "{}");
+      const frontNid =
+        toLatinDigits(parsed.nationalId || "").replace(/\D/g, "").slice(0, 14) ||
+        extractNidFromText(cleanFrontText);
+      const backNid =
+        toLatinDigits(parsed.nationalIdFromBack || "").replace(/\D/g, "").slice(0, 14) ||
+        extractNidFromText(cleanBackText);
+      const resolvedNid =
+        frontNid.length === 14 ? frontNid : backNid.length === 14 ? backNid : frontNid || backNid;
+
+      const extracted: Record<string, any> = {
+        arabicName: String(parsed.fullArabicName || "").replace(/\s+/g, " ").trim(),
+        nationalId: resolvedNid,
+        nationalIdFromBack: backNid,
+        profession: String(parsed.fullProfession || "").replace(/\s+/g, " ").trim(),
+      };
+
+      if (resolvedNid.length === 14) {
+        const nidInfo = parseEgyptianNationalId(resolvedNid);
+        if (nidInfo) {
+          extracted.birthDate = nidInfo.birthDate;
+          extracted.calculatedAge = nidInfo.age;
+          extracted.gender = nidInfo.gender;
+        }
+      }
+
+      return res.json({
+        status: "success",
+        provider: "gemini",
+        model: geminiOcrModel,
+        extracted,
+      });
+    } catch (err: any) {
+      console.error("[Gemini OCR Parse Text Error]", err?.message || err);
+      return res.status(502).json({
+        error: "تعذر تحليل النص عبر Gemini حالياً، يرجى إعادة المحاولة.",
+      });
+    }
+  }
+
+  const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+  if (!openAiKey) {
+    return res.status(503).json({
+      error: "ميزة تحليل نص البطاقة تتطلب إضافة مفتاح OPENAI_API_KEY في إعدادات الخادم."
+    });
+  }
+
+  const preferredModel = (process.env.OPENAI_OCR_MODEL || "").trim() || lastWorkingOpenAiOcrModel || "gpt-5.4";
+  const candidateModels = Array.from(
+    new Set([preferredModel, "gpt-5.4", "gpt-5.2", "gpt-5", "gpt-4.1", "gpt-4o", "gpt-4o-mini"])
+  );
 
   for (const model of candidateModels) {
     const isReasoning = /^(o1|o3|o4|gpt-5)/i.test(model);
